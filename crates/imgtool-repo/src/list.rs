@@ -4,6 +4,7 @@ use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
 
 use crate::error::Error;
+use crate::reader::check_still_there;
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
 
@@ -41,7 +42,11 @@ pub struct DamagedBackup {
 
 impl Repository {
     /// Reads all manifests, but does not check whether the content of the backups is intact.
+    ///
+    /// Holds the shared readers lock meanwhile, and fails with [`Error::Locked`] while
+    /// something is being removed.
     pub fn backups(&self) -> Result<BackupList, Error> {
+        let _lock = self.lock_for_reading()?;
         let mut list = BackupList {
             valid: Vec::new(),
             damaged: Vec::new(),
@@ -62,7 +67,8 @@ impl Repository {
     /// Reads the manifest of one backup.
     pub fn manifest(&self, id: &ObjectId) -> Result<Manifest, Error> {
         let name = ObjectName::Manifest(*id);
-        let file = files::read_file(self.storage(), &name, MAX_MANIFEST_LEN)?;
+        let file = files::read_file(self.storage(), &name, MAX_MANIFEST_LEN)
+            .map_err(|error| check_still_there(self, error))?;
         Manifest::parse(&file, self.id(), *id, self.config().chunk_size())
             .map_err(|error| Error::format(name, error))
     }

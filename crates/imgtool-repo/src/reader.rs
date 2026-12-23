@@ -1,6 +1,8 @@
 //! Reading and verifying blobs.
 
+use std::fmt;
 use std::io::ErrorKind;
+use std::sync::Mutex;
 
 use imgtool_format::blob::{BlobId, BlobType};
 use imgtool_format::header::ObjectId;
@@ -9,25 +11,55 @@ use imgtool_format::index::{Index, MAX_INDEX_LEN};
 use crate::error::{Error, MissingObject, StorageOp};
 use crate::mem_index::{BlobLocation, MemIndex};
 use crate::repository::{Repository, files};
-use crate::storage::{ObjectKind, ObjectName};
+use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName};
 
 /// Reads blobs of a repository as it was when the reader was created.
-#[derive(Debug)]
 pub struct BlobReader<'r> {
     pub(crate) repository: &'r Repository,
     pub(crate) index: MemIndex,
+    /// Held until drop; `None` inside a session, which the writer lock protects. The mutex is
+    /// never locked: it only keeps the reader `Sync`, which a lock handle is not.
+    _lock: Option<Mutex<Box<dyn LockHandle>>>,
+}
+
+impl fmt::Debug for BlobReader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlobReader")
+            .field("repository", &self.repository)
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Repository {
     /// Loads the index, which needs up to 64 bytes of memory per stored blob.
+    ///
+    /// The reader holds the shared readers lock until it is dropped, so that nothing it may
+    /// read is removed. Fails with [`Error::Locked`] while something is being removed.
     pub fn reader(&self) -> Result<BlobReader<'_>, Error> {
-        let ids = files::list_files(self.storage(), ObjectKind::Index)?;
-        let ids: Vec<_> = ids.into_iter().map(|(id, _)| id).collect();
-        let index = MemIndex::load(&ids, |id| read_index(self, id))?;
-        Ok(BlobReader {
-            repository: self,
-            index,
-        })
+        let lock = self.lock_for_reading()?;
+        let mut reader = BlobReader::load(self).map_err(|error| check_still_there(self, error))?;
+        reader._lock = Some(Mutex::new(lock));
+        Ok(reader)
+    }
+
+    pub(crate) fn lock_for_reading(&self) -> Result<Box<dyn LockHandle>, Error> {
+        self.storage()
+            .lock(LockName::Readers, LockMode::Shared)
+            .map_err(|source| Error::storage(StorageOp::Lock, source))?
+            .ok_or(Error::Locked)
+    }
+}
+
+/// A file is also not found if the whole repository disappeared, for example with its share.
+/// That is a storage failure, not a missing file.
+pub(crate) fn check_still_there(repository: &Repository, error: Error) -> Error {
+    if !matches!(error, Error::Missing { .. }) {
+        return error;
+    }
+    match repository.storage().len(&ObjectName::Config) {
+        Ok(_) => error,
+        Err(source) => Error::storage(StorageOp::OpenRead, source),
     }
 }
 
@@ -47,9 +79,21 @@ fn read_index(repository: &Repository, id: ObjectId) -> Result<Option<Index>, Er
 }
 
 impl<'r> BlobReader<'r> {
+    /// Takes no lock.
+    fn load(repository: &'r Repository) -> Result<Self, Error> {
+        let ids = files::list_files(repository.storage(), ObjectKind::Index)?;
+        let ids: Vec<_> = ids.into_iter().map(|(id, _)| id).collect();
+        let index = MemIndex::load(&ids, |id| read_index(repository, id))?;
+        Ok(Self {
+            repository,
+            index,
+            _lock: None,
+        })
+    }
+
     /// Also checks which packs exist, so that the index knows what a backup can rely on.
     pub(crate) fn load_for_writing(repository: &'r Repository) -> Result<Self, Error> {
-        let mut reader = repository.reader()?;
+        let mut reader = Self::load(repository)?;
         // After the index files, so that every pack they list was already published.
         let packs = files::list_files(repository.storage(), ObjectKind::Pack)?;
         reader.index.confirm_packs(packs);
@@ -62,6 +106,7 @@ impl<'r> BlobReader<'r> {
     /// pack of the first copy.
     pub fn read_blob(&self, id: &BlobId) -> Result<Vec<u8>, Error> {
         self.first_usable(id, |location| self.read_copy(location))
+            .map_err(|error| check_still_there(self.repository, error))
     }
 
     fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {
@@ -86,6 +131,7 @@ impl<'r> BlobReader<'r> {
     /// Checks that a blob of this type is in a pack that exists with the right length.
     pub(crate) fn expect_stored(&self, id: &BlobId, blob_type: BlobType) -> Result<(), Error> {
         self.first_usable(id, |location| self.check_copy(location, blob_type))
+            .map_err(|error| check_still_there(self.repository, error))
     }
 
     fn check_copy(&self, location: &BlobLocation, blob_type: BlobType) -> Result<(), Error> {
