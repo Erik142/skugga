@@ -11,7 +11,7 @@ use imgtool_format::index::{Index, MAX_INDEX_LEN};
 use crate::error::{Error, MissingObject, StorageOp};
 use crate::mem_index::{BlobLocation, MemIndex};
 use crate::repository::{Repository, files};
-use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName};
+use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile};
 
 /// Reads blobs of a repository as it was when the reader was created.
 pub struct BlobReader<'r> {
@@ -63,8 +63,25 @@ pub(crate) fn check_still_there(repository: &Repository, error: Error) -> Error 
     }
 }
 
+/// Reads part of a file that should be long enough for it.
+pub(crate) fn read_at(
+    file: &mut dyn ReadFile,
+    name: ObjectName,
+    offset: u64,
+    buf: &mut [u8],
+) -> Result<(), Error> {
+    file.read_exact_at(offset, buf)
+        .map_err(|source| match source.kind() {
+            ErrorKind::UnexpectedEof => Error::Corrupt {
+                object: name,
+                detail: "pack is too short",
+            },
+            _ => Error::storage(StorageOp::Read, source),
+        })
+}
+
 /// Returns `None` for a damaged file, because other files may list the same blobs.
-fn read_index(repository: &Repository, id: ObjectId) -> Result<Option<Index>, Error> {
+pub(crate) fn read_index(repository: &Repository, id: ObjectId) -> Result<Option<Index>, Error> {
     let name = ObjectName::Index(id);
     let chunk_size = repository.config().chunk_size();
     let index = files::read_file(repository.storage(), &name, MAX_INDEX_LEN).and_then(|file| {
@@ -115,14 +132,7 @@ impl<'r> BlobReader<'r> {
         let mut pack = files::open_file(self.repository.storage(), &name)?;
         // The index only accepts lengths within the limits, at most a few MiB.
         let mut record = vec![0; entry.info.record_len() as usize];
-        pack.read_exact_at(entry.offset.into(), &mut record)
-            .map_err(|source| match source.kind() {
-                ErrorKind::UnexpectedEof => Error::Corrupt {
-                    object: name,
-                    detail: "pack is too short",
-                },
-                _ => Error::storage(StorageOp::Read, source),
-            })?;
+        read_at(pack.as_mut(), name, entry.offset.into(), &mut record)?;
         entry
             .decode_blob(&record, self.repository.config().chunk_size())
             .map_err(|error| Error::format(name, error))
