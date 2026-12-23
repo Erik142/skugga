@@ -98,7 +98,19 @@ pub trait Storage: fmt::Debug + Send + Sync {
 
     fn remove(&self, name: &ObjectName) -> io::Result<()>;
 
+    /// Removes all files in `tmp/`. The caller holds the exclusive writer lock.
+    ///
+    /// The default removes those that [`list`](Self::list) finds. Storage in which `tmp/` can
+    /// also hold files with other names must remove them as well.
+    fn clear_tmp(&self) -> io::Result<()> {
+        let files = self.list(ObjectKind::Tmp)?;
+        files.iter().try_for_each(|file| self.remove(&file.name))
+    }
+
     /// Takes a lock without waiting. Returns `None` if another holder prevents it.
+    ///
+    /// A shared lock needs no write access if the lock file exists. If it does not exist and the
+    /// file system is read-only, the returned handle stands for no lock.
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>>;
 }
 

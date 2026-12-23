@@ -104,6 +104,43 @@ fn existing_tmp_file_is_not_overwritten() {
 }
 
 #[test]
+fn clear_tmp_removes_files_of_any_name_but_no_directories() {
+    let (dir, storage) = storage();
+    storage.clear_tmp().unwrap();
+    for relative in [&format!("tmp/{HEX}"), "tmp/.DS_Store", "tmp/dir/file"] {
+        put(&dir, relative);
+    }
+
+    storage.clear_tmp().unwrap();
+
+    let left = entries(&dir.path().join("tmp")).unwrap();
+    let left: Vec<_> = left.iter().map(DirEntry::file_name).collect();
+    assert_eq!(left, ["dir"]);
+    assert!(dir.path().join("tmp/dir/file").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_tmp_does_not_follow_links() {
+    use std::os::unix::fs::symlink;
+    let (dir, storage) = storage();
+    let outside = tempfile::tempdir().unwrap();
+    put(&outside, "file");
+    let tmp = dir.path().join("tmp");
+
+    symlink(outside.path(), &tmp).unwrap();
+    let error = storage.clear_tmp().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotADirectory);
+
+    fs::remove_file(&tmp).unwrap();
+    fs::create_dir(&tmp).unwrap();
+    symlink(outside.path(), tmp.join("link")).unwrap();
+    storage.clear_tmp().unwrap();
+    assert_eq!(entries(&tmp).unwrap().len(), 0);
+    assert!(outside.path().join("file").exists());
+}
+
+#[test]
 fn missing_repository_directory_is_an_error_and_never_recreated() {
     let (dir, storage) = storage();
     let root = dir.path().to_owned();
@@ -112,10 +149,12 @@ fn missing_repository_directory_is_an_error_and_never_recreated() {
     let create = storage.create_tmp(&ID).err().unwrap();
     let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
     let list = storage.list(ObjectKind::Manifest);
+    let clear = storage.clear_tmp();
 
     assert_eq!(create.kind(), ErrorKind::NotFound);
     assert_eq!(lock.err().unwrap().kind(), ErrorKind::NotFound);
     assert_eq!(list.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(clear.unwrap_err().kind(), ErrorKind::NotFound);
     assert!(!root.exists());
 }
 
@@ -140,4 +179,82 @@ fn locks_exclude_each_other_until_dropped() {
 
     let mut writer = take(LockName::Writer, Exclusive).unwrap();
     writer.confirm().unwrap();
+}
+
+/// Runs `action` while nobody may write to the repository.
+#[cfg(unix)]
+fn without_write_access<T>(dir: &TempDir, action: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    let locks = dir.path().join("locks");
+    let set = |path: &Path, mode| {
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let files = [locks.join("readers"), locks.join("writer")];
+    files.iter().for_each(|file| set(file, 0o444));
+    [&locks, dir.path()].iter().for_each(|dir| set(dir, 0o555));
+    let result = action();
+    // Otherwise the directory could not be deleted.
+    [dir.path(), &locks].iter().for_each(|dir| set(dir, 0o755));
+    files.iter().for_each(|file| set(file, 0o644));
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_lock_needs_no_write_access() {
+    use LockMode::{Exclusive, Shared};
+    let (dir, storage) = storage();
+    let take = |mode| storage.lock(LockName::Readers, mode);
+    let holder = take(Exclusive).unwrap();
+    assert!(holder.is_some());
+
+    let contended = without_write_access(&dir, || take(Shared).map(|lock| lock.is_some()));
+    assert!(!contended.unwrap(), "the exclusive lock was ignored");
+
+    drop(holder);
+    let (shared, exclusive) = without_write_access(&dir, || (take(Shared), take(Exclusive)));
+    let shared = shared.unwrap();
+    assert!(shared.is_some());
+    assert_eq!(exclusive.err().unwrap().kind(), ErrorKind::PermissionDenied);
+    // The lock is real: with write access, it keeps an exclusive one away.
+    assert!(take(Exclusive).unwrap().is_none());
+    drop(shared);
+    assert!(take(Exclusive).unwrap().is_some());
+}
+
+/// Somebody else may be able to create the lock file, so there is no safe way to go on.
+#[cfg(unix)]
+#[test]
+fn shared_lock_is_refused_if_its_file_may_not_be_created() {
+    let (dir, storage) = storage();
+    let take = || storage.lock(LockName::Readers, LockMode::Shared);
+    let without_directory = without_write_access(&dir, take);
+    fs::create_dir(dir.path().join("locks")).unwrap();
+    let without_file = without_write_access(&dir, take);
+    for result in [without_directory, without_file] {
+        assert_eq!(result.err().unwrap().kind(), ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn shared_lock_is_only_skipped_on_a_read_only_file_system() {
+    let (dir, _) = storage();
+    let path = dir.path().join("readers");
+    let open = |kind: ErrorKind| open_shared_lock(&path, || Err(kind.into()));
+
+    assert!(open(ErrorKind::ReadOnlyFilesystem).unwrap().is_none());
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::NotFound,
+        ErrorKind::StorageFull,
+        ErrorKind::Other,
+    ] {
+        assert_eq!(open(kind).unwrap_err().kind(), kind);
+    }
+
+    // An existing file is always used.
+    fs::write(&path, b"").unwrap();
+    assert!(open(ErrorKind::ReadOnlyFilesystem).unwrap().is_some());
 }

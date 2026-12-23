@@ -1,13 +1,15 @@
 //! Write sessions.
 
+use imgtool_format::Feature;
 use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobType};
+use imgtool_format::header::FileHeader;
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
 use crate::pack_writer::PackWriter;
 use crate::reader::BlobReader;
-use crate::repository::{Repository, files};
-use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName};
+use crate::repository::Repository;
+use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 
 /// Settings of one session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,14 +64,15 @@ pub struct Session<'r> {
 }
 
 impl Repository {
-    /// Starts writing. Fails with [`Error::Locked`] while another session is open.
+    /// Starts writing. Fails with [`Error::Locked`] while another session is open, and with
+    /// [`Error::Unsupported`] if a newer program with a higher minor version of the format
+    /// created the repository.
     pub fn start_session(&self, options: &SessionOptions) -> Result<Session<'_>, Error> {
-        let lock = self
-            .storage()
-            .lock(LockName::Writer, LockMode::Exclusive)
-            .map_err(|source| Error::storage(StorageOp::Lock, source))?
-            .ok_or(Error::Locked)?;
-        remove_leftovers(self)?;
+        let lock = self.lock_for_writing()?;
+        // Without the lock, the files could belong to a session that is still running.
+        self.storage()
+            .clear_tmp()
+            .map_err(|source| Error::storage(StorageOp::Remove, source))?;
         Ok(Session {
             blobs: BlobReader::load_for_writing(self)?,
             packs: PackWriter::new(self, options.index_interval),
@@ -78,18 +81,20 @@ impl Repository {
             report: SessionReport::default(),
         })
     }
-}
 
-/// Removes unpublished files of interrupted sessions. The caller holds the writer lock, without
-/// which they could belong to a session that is still running.
-fn remove_leftovers(repository: &Repository) -> Result<(), Error> {
-    let storage = repository.storage();
-    for (id, _) in files::list_files(storage, ObjectKind::Tmp)? {
-        storage
-            .remove(&ObjectName::Tmp(id))
-            .map_err(|source| Error::storage(StorageOp::Remove, source))?;
+    /// Takes the writer lock, unless this version must not write to the repository because it
+    /// could drop information it does not know (format.md section 10).
+    pub(crate) fn lock_for_writing(&self) -> Result<Box<dyn LockHandle>, Error> {
+        let minor_version = self.config().minor_version();
+        if minor_version > FileHeader::new(self.id(), self.id()).minor_version {
+            let what = Feature::MinorVersion(minor_version);
+            return Err(Error::Unsupported { what });
+        }
+        self.storage()
+            .lock(LockName::Writer, LockMode::Exclusive)
+            .map_err(|source| Error::storage(StorageOp::Lock, source))?
+            .ok_or(Error::Locked)
     }
-    Ok(())
 }
 
 impl Session<'_> {

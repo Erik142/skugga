@@ -121,6 +121,34 @@ fn pack_entries(packs: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// No session creates directories in `tmp/`, so they are left alone.
+fn remove_unless_directory(entry: &DirEntry) -> io::Result<()> {
+    if entry.file_type()?.is_dir() {
+        return Ok(());
+    }
+    fs::remove_file(entry.path())
+}
+
+/// Opens a lock file for a shared lock, which needs no write access unless the file is absent.
+///
+/// Returns `None` if the file does not exist and its file system is read-only, as on read-only
+/// media, where nothing can be removed. A share that only this host mounts read-only looks the
+/// same, and is then not protected from other hosts. Mere lack of permission to create the file
+/// is an error, because another user may have it and remove what is being read.
+fn open_shared_lock(
+    path: &Path,
+    create: impl FnOnce() -> io::Result<File>,
+) -> io::Result<Option<File>> {
+    let result = match File::open(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => create(),
+        result => result,
+    };
+    match result {
+        Err(error) if error.kind() == ErrorKind::ReadOnlyFilesystem => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 fn create_dir_if_absent(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
@@ -180,18 +208,41 @@ impl Storage for LocalStorage {
         fs::remove_file(self.path(name))
     }
 
+    fn clear_tmp(&self) -> io::Result<()> {
+        // A share that disappeared must not look like a repository without leftovers.
+        fs::metadata(&self.root)?;
+        let tmp = self.root.join("tmp");
+        // Files of any name are removed, so a link must not lead out of the repository.
+        match fs::symlink_metadata(&tmp) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        entries(&tmp)?.iter().try_for_each(remove_unless_directory)
+    }
+
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
         let path = self.resolve(match name {
             LockName::Writer => "locks/writer",
             LockName::Readers => "locks/readers",
         });
-        self.create_parents(&path)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        let open_writable = || {
+            self.create_parents(&path)?;
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+        };
+        let file = match mode {
+            LockMode::Shared => open_shared_lock(&path, open_writable)?,
+            LockMode::Exclusive => Some(open_writable()?),
+        };
+        let Some(file) = file else {
+            return Ok(Some(Box::new(NoLock)));
+        };
         let result = match mode {
             LockMode::Shared => file.try_lock_shared(),
             LockMode::Exclusive => file.try_lock(),
@@ -218,6 +269,15 @@ impl ReadFile for File {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.seek(SeekFrom::Start(offset))?;
         self.read_exact(buf)
+    }
+}
+
+/// Stands for a shared lock that a read-only file system has no file for.
+struct NoLock;
+
+impl LockHandle for NoLock {
+    fn confirm(&mut self) -> io::Result<()> {
+        Err(ErrorKind::ReadOnlyFilesystem.into())
     }
 }
 
