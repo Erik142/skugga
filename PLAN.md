@@ -165,7 +165,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test commit`
 - Gate: host    Risk/notes: the largest task. Limit checks may be tested through injected lower limits.
 
-#### T-07 — Session guards: locks, cancel, leftovers, newer minor version          [ ] todo
+#### T-07 — Session guards: locks, cancel, leftovers, newer minor version          [ ] committed, review pending
 - Type: slice
 - Requirements: FR-04, FR-14, FR-15, FR-16, FR-17
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
@@ -323,3 +323,7 @@ Without commits, run T-01 to T-12 in id order.
 - Say whether region map "bitmap length" counts padding (implemented: no).
 - Unenforced, no rule in format.md: partition_count vs stream count; duplicate raw-extent roles; duplicate partition numbers; allocation unit < sector size; "all sectors" content with unused units.
 - Index/tombstone (from T-05): self-superseding index is ignored; duplicate pack ids and superseded ids are accepted.
+
+### Open items
+- NFR-01 holds at 1e6 entries down to 16 blobs per pack; at 4 it is 71 B/blob (from T-05/06 QA).
+- No test covers the flush after the manifest rename.
