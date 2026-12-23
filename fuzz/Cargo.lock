@@ -93,6 +93,7 @@ dependencies = [
 name = "imgtool-fuzz"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "imgtool-format",
  "libfuzzer-sys",
 ]
