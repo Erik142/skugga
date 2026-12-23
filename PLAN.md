@@ -78,7 +78,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test create`; `cargo +nightly fuzz run fuzz_config -- -max_total_time=60`
 - Gate: host    Risk/notes: first crate downloads need network; blake3 and proptest are not in the local cache.
 
-#### T-02 — Blob identity, compression and pack file layout          [ ] committed, review pending
+#### T-02 — Blob identity, compression and pack file layout          [x] done
 - Type: slice
 - Requirements: FR-03, FR-05, FR-07, FR-08, FR-18
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -97,7 +97,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test blob_pack`
 - Gate: host    Risk/notes: repository-level repair by record walk is not required in M1.
 
-#### T-03 — Manifest and region map layout          [ ] committed, review pending
+#### T-03 — Manifest and region map layout          [x] done
 - Type: slice
 - Requirements: FR-03, FR-18, FR-19, FR-20
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
