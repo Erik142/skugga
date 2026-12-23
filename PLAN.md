@@ -114,7 +114,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test manifest_map`
 - Gate: host    Risk/notes: counts are compared with remaining bytes before any buffer is reserved.
 
-#### T-04 — Fault-injecting storage and interrupted creation          [ ] todo
+#### T-04 — Fault-injecting storage and interrupted creation          [x] done
 - Type: enabling (enables AC-13, AC-15, AC-16, AC-18, AC-19, AC-22, AC-25, BR-03)
 - Requirements: FR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
