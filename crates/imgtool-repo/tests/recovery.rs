@@ -207,6 +207,77 @@ fn rebuild_supersedes_damaged_indexes_without_modifying_files() {
     assert!(matches!(result, Err(Error::Missing { .. })), "{result:?}");
 }
 
+/// A flipped bit can make an index look like one of a newer version, which must not be ignored.
+#[test]
+fn rebuild_supersedes_an_index_with_a_flipped_header_bit() {
+    for position in [8, 48, 52] {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = create(dir.path(), PACK_SIZE);
+        let chunks = noise_chunks(0..2);
+        let id = back_up(&repository, "", &chunks).unwrap();
+        let damaged = names(dir.path(), ObjectKind::Index)[0];
+        flip(dir.path(), &damaged, position);
+
+        let report = rebuild(&repository);
+
+        assert_eq!(report.superseded_indexes, [damaged], "byte {position}");
+        assert_eq!(read_chunks(&repository, &id).unwrap(), chunks);
+    }
+}
+
+#[test]
+fn intact_index_of_a_newer_version_is_never_superseded() {
+    for position in [8, 48, 52] {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = create(dir.path(), PACK_SIZE);
+        back_up(&repository, "", &noise_chunks(0..2)).unwrap();
+        let index = names(dir.path(), ObjectKind::Index)[0];
+        let mut file = fs::read(path(dir.path(), &index)).unwrap();
+        file.truncate(file.len() - TRAILER_LEN);
+        file[position] ^= 2;
+        header::seal(&mut file);
+        fs::write(path(dir.path(), &index), file).unwrap();
+        let before = published(dir.path());
+
+        let results = [
+            repository.rebuild_index(&CancelToken::default()).map(drop),
+            repository.reader().map(drop),
+            repository
+                .start_session(&SessionOptions::default())
+                .map(drop),
+        ];
+
+        for result in results {
+            let refused = matches!(result, Err(Error::Unsupported { .. }));
+            assert!(refused, "byte {position}: {result:?}");
+        }
+        assert_eq!(published(dir.path()), before);
+    }
+}
+
+/// The index may be intact and unreadable only now, so it stays in force.
+#[test]
+fn rebuild_continues_without_an_unreadable_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let chunks = noise_chunks(0..2);
+    let id = back_up(&create(dir.path(), PACK_SIZE), "", &chunks).unwrap();
+    let index = names(dir.path(), ObjectKind::Index)[0];
+    let storage = FaultStorage::new(dir.path());
+    let faults = storage.faults();
+    let repository = Repository::open_in(Box::new(storage)).unwrap();
+    faults.fail_reads_of(index);
+
+    let report = rebuild(&repository);
+
+    assert_eq!(report.superseded_indexes, []);
+    let [unreadable] = &report.unreadable_indexes[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(unreadable.file, index);
+    assert!(matches!(unreadable.error, Error::Storage { .. }));
+    assert_eq!(read_chunks(&repository, &id).unwrap(), chunks);
+}
+
 #[test]
 fn rebuild_is_refused_while_a_session_is_open() {
     let dir = tempfile::tempdir().unwrap();

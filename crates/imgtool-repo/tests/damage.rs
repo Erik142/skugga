@@ -10,13 +10,16 @@ use imgtool_format::header::ObjectId;
 use imgtool_format::pack::PackEntry;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::error::MissingObject;
-use imgtool_repo::reader::BlobReader;
+use imgtool_repo::reader::{BlobReader, DamagedIndex};
 use imgtool_repo::session::SessionOptions;
 use imgtool_repo::storage::{LocalStorage, LockMode, LockName, ObjectKind, ObjectName, Storage};
 use imgtool_repo::{Error, Repository};
 use proptest::prelude::*;
 
-use common::fixture::{CHUNK_SIZE, back_up, create, noise, noise_chunks, packs, store};
+use common::fault_storage::{FaultStorage, Faults};
+use common::fixture::{
+    CHUNK_SIZE, back_up, backup_ids, create, noise, noise_chunks, packs, read_chunks, store,
+};
 
 const PACK_SIZE: u32 = 4 << 20;
 
@@ -272,4 +275,134 @@ fn vanished_storage_is_not_reported_as_missing() {
         assert!(matches!(result, Err(Error::Storage { .. })), "{result:?}");
     }
     assert!(!root.exists(), "nothing may be created in its place");
+}
+
+/// Opens a repository through storage with switchable faults.
+fn open_with_faults(root: &Path) -> (Repository, Faults) {
+    let storage = FaultStorage::new(root);
+    let faults = storage.faults();
+    (Repository::open_in(Box::new(storage)).unwrap(), faults)
+}
+
+/// Two backups without a common chunk, and the index and manifest of the first.
+fn two_backups(root: &Path) -> ([ObjectId; 2], ObjectName, ObjectName) {
+    let repository = create(root, PACK_SIZE);
+    let first = back_up(&repository, "first", &noise_chunks(0..2)).unwrap();
+    let index = names(root, ObjectKind::Index)[0];
+    let second = back_up(&repository, "second", &noise_chunks(2..4)).unwrap();
+    ([first, second], index, ObjectName::Manifest(first))
+}
+
+/// `index` is the one that cannot be read; it lists the first backup.
+fn assert_unreadable_index_is_bypassed(
+    repository: &Repository,
+    backups: [ObjectId; 2],
+    index: ObjectName,
+) {
+    let assert_reported = |damaged: &[DamagedIndex]| {
+        let [damaged] = damaged else {
+            panic!("{damaged:?}");
+        };
+        assert_eq!(damaged.file, index);
+        let error = &damaged.error;
+        assert!(matches!(error, Error::Storage { .. }), "{error:?}");
+    };
+    assert_reported(repository.reader().unwrap().damaged_indexes());
+    let session = repository.start_session(&SessionOptions::default());
+    assert_reported(session.unwrap().damaged_indexes());
+
+    let read = |id| read_chunks(repository, id);
+    assert_eq!(read(&backups[1]).unwrap(), noise_chunks(2..4));
+    let result = read(&backups[0]);
+    assert!(
+        matches!(&result, Err(Error::Corrupt { object, .. }) if *object == index),
+        "{result:?}"
+    );
+    // A session stores again what only that index lists, here the whole first backup.
+    let chunks = noise_chunks(0..2);
+    let new = back_up(repository, "new", &chunks).unwrap();
+    assert_eq!(read(&new).unwrap(), chunks);
+    assert_eq!(read(&backups[0]).unwrap(), chunks);
+}
+
+#[test]
+fn index_with_a_read_error_does_not_block_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backups, index, _) = two_backups(dir.path());
+    let (repository, faults) = open_with_faults(dir.path());
+    faults.fail_reads_of(index);
+    assert_unreadable_index_is_bypassed(&repository, backups, index);
+}
+
+#[cfg(unix)]
+#[test]
+fn files_without_read_permission_do_not_block_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (backups, index, manifest) = two_backups(dir.path());
+    let deny = |name: ObjectName| {
+        let path = dir.path().join(name.to_string());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
+    };
+    let repository = Repository::open(dir.path()).unwrap();
+    deny(index);
+    assert_unreadable_index_is_bypassed(&repository, backups, index);
+
+    let before = backup_ids(&repository).len();
+    deny(manifest);
+    let list = repository.backups().unwrap();
+    assert_eq!(list.valid.len(), before - 1);
+    let [damaged] = &list.damaged[..] else {
+        panic!("{:?}", list.damaged);
+    };
+    assert_eq!(damaged.file, manifest);
+    assert!(
+        matches!(&damaged.error, Error::Storage { source, .. }
+            if source.kind() == std::io::ErrorKind::PermissionDenied),
+        "{:?}",
+        damaged.error
+    );
+}
+
+/// If everything fails, no single file is to blame.
+#[test]
+fn storage_lost_while_loading_is_not_reported_as_damage() {
+    type Load = fn(&Repository) -> Result<(), Error>;
+    let loads: [Load; 2] = [
+        |repository| repository.backups().map(drop),
+        |repository| repository.reader().map(drop),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    two_backups(dir.path());
+    for load in loads {
+        let (repository, faults) = open_with_faults(dir.path());
+        let before = faults.log().len();
+        load(&repository).unwrap();
+        let operations = faults.log().len() - before;
+        for steps in 0..operations {
+            let (repository, faults) = open_with_faults(dir.path());
+            faults.stop_after(before + steps);
+            let result = load(&repository);
+            assert!(
+                matches!(result, Err(Error::Storage { .. })),
+                "{steps}: {result:?}"
+            );
+        }
+    }
+}
+
+/// Which bytes of a file header say that a newer version wrote it: version, suite and flags.
+const FEATURE_BYTES: [usize; 3] = [8, 48, 52];
+
+#[test]
+fn flipped_header_bit_of_an_index_does_not_block_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backups, index, _) = two_backups(dir.path());
+    let repository = Repository::open(dir.path()).unwrap();
+    for position in FEATURE_BYTES {
+        flip(dir.path(), &index, position, 2);
+        let chunks = read_chunks(&repository, &backups[1]);
+        assert_eq!(chunks.unwrap(), noise_chunks(2..4), "byte {position}");
+        flip(dir.path(), &index, position, 2);
+    }
 }

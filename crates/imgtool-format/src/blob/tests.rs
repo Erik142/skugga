@@ -179,3 +179,17 @@ fn unknown_record_values_are_corrupt() {
         assert_corrupt(decode(&changed), name);
     }
 }
+
+#[test]
+fn owned_record_equals_the_borrowed_one() {
+    let chunk_size = ChunkSize::DEFAULT;
+    // The first is stored raw, the second compressed.
+    for (raw, encoding) in [(vec![1], Encoding::Raw), (vec![1; 1000], Encoding::Zstd)] {
+        let blob = Blob::new(BlobType::Data, &raw, chunk_size).unwrap();
+        let borrowed = blob.compress();
+        let owned = blob.compress_owned();
+        assert_eq!(owned.info().encoding, encoding);
+        assert_eq!(owned.info().id, blob.id());
+        assert_eq!(owned.into_record(), borrowed);
+    }
+}

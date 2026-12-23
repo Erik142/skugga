@@ -1,6 +1,8 @@
 //! Storage in a directory: a local disk, a mounted share or a UNC path.
 
-use std::fs::{self, DirEntry, File, OpenOptions, TryLockError};
+mod platform;
+
+use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -12,27 +14,40 @@ use super::{
 };
 use crate::error::{Error, StorageOp};
 
+/// The writer lock file is empty, or holds the byte that [`LockHandle::confirm`] writes. In a
+/// longer file, that write would destroy something.
+const MAX_WRITER_LOCK_LEN: u64 = 1;
+
 /// A repository directory on a file system.
 #[derive(Debug)]
 pub struct LocalStorage {
     root: PathBuf,
+    /// Whether only the owner gets access to new files; `None` to do as `repo.cfg` does.
+    owner_only: Option<bool>,
 }
 
 impl LocalStorage {
     /// Uses an existing repository directory. Nothing is accessed yet.
+    ///
+    /// On Unix, new files and directories are for the owner only, unless others have access to
+    /// `repo.cfg`; then the umask decides.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            owner_only: None,
+        }
     }
 
     /// Prepares a directory for a new repository: it must be empty, and is created if absent.
     ///
     /// The parent must exist, so that the path of a share that is not mounted is refused
-    /// instead of being created on the local disk.
-    pub fn new_empty(root: impl Into<PathBuf>) -> Result<Self, Error> {
+    /// instead of being created on the local disk. `owner_only` is explained at
+    /// [`CreateOptions`](crate::CreateOptions::owner_only).
+    pub fn new_empty(root: impl Into<PathBuf>, owner_only: bool) -> Result<Self, Error> {
         let root = root.into();
         let entries = match fs::read_dir(&root) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                create_dir_if_absent(&root)
+                create_dir_if_absent(&root, owner_only)
                     .map_err(|source| Error::storage(StorageOp::CreateDirectory, source))?;
                 fs::read_dir(&root)
             }
@@ -42,7 +57,10 @@ impl LocalStorage {
         if entries.next().is_some() {
             return Err(Error::NotEmpty);
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            owner_only: Some(owner_only),
+        })
     }
 
     fn path(&self, name: &ObjectName) -> PathBuf {
@@ -55,6 +73,23 @@ impl LocalStorage {
         path
     }
 
+    fn is_owner_only(&self) -> bool {
+        self.owner_only.unwrap_or_else(|| {
+            let config = fs::metadata(self.path(&ObjectName::Config));
+            config.map_or(true, |metadata| platform::is_owner_only(&metadata))
+        })
+    }
+
+    /// Options that write to a file and, if they create it, give it the right permissions.
+    fn write_options(&self) -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options.write(true);
+        if self.is_owner_only() {
+            platform::restrict_file(&mut options);
+        }
+        options
+    }
+
     /// Creates the directories between the repository and `path`, but never the repository
     /// directory itself: if a share disappears, nothing may be created in its place.
     fn create_parents(&self, path: &Path) -> io::Result<()> {
@@ -63,7 +98,24 @@ impl LocalStorage {
             .skip(1)
             .take_while(|dir| *dir != self.root)
             .collect();
-        parents.into_iter().rev().try_for_each(create_dir_if_absent)
+        let owner_only = self.is_owner_only();
+        let mut parents = parents.into_iter().rev();
+        parents.try_for_each(|dir| create_dir_if_absent(dir, owner_only))
+    }
+
+    /// Opens a lock file for writing, and creates it if it does not exist.
+    fn open_writable_lock(&self, path: &Path) -> io::Result<File> {
+        self.create_parents(path)?;
+        let mut options = self.write_options();
+        platform::refuse_links(&mut options);
+        options.read(true).create(true).truncate(false).open(path)
+    }
+
+    fn create_file_if_absent(&self, path: &Path) -> io::Result<()> {
+        match self.write_options().create_new(true).open(path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            result => result.map(drop),
+        }
     }
 
     /// The entries of all directories that can hold files of this kind.
@@ -121,6 +173,17 @@ fn pack_entries(packs: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// Returns whether a directory exists, and an error if something else is there. A link counts as
+/// something else, because it can lead out of the repository.
+fn is_directory(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(ErrorKind::NotADirectory.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// No session creates directories in `tmp/`, so they are left alone.
 fn remove_unless_directory(entry: &DirEntry) -> io::Result<()> {
     if entry.file_type()?.is_dir() {
@@ -139,7 +202,9 @@ fn open_shared_lock(
     path: &Path,
     create: impl FnOnce() -> io::Result<File>,
 ) -> io::Result<Option<File>> {
-    let result = match File::open(path) {
+    let mut options = OpenOptions::new();
+    platform::refuse_links(&mut options);
+    let result = match options.read(true).open(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => create(),
         result => result,
     };
@@ -149,17 +214,25 @@ fn open_shared_lock(
     }
 }
 
-fn create_dir_if_absent(path: &Path) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        result => result,
+/// Checks an open lock file. The path may lead to a device, or be a hard link to the file of
+/// another program.
+fn expect_lock_file(file: &File, max_len: u64) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > max_len {
+        let detail = "the lock file is not a regular file or is too long";
+        return Err(io::Error::new(ErrorKind::InvalidData, detail));
     }
+    Ok(())
 }
 
-fn create_file_if_absent(path: &Path) -> io::Result<()> {
-    match File::create_new(path) {
+fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    if owner_only {
+        platform::restrict_directory(&mut builder);
+    }
+    match builder.create(path) {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        result => result.map(drop),
+        result => result,
     }
 }
 
@@ -167,7 +240,8 @@ impl Storage for LocalStorage {
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         let path = self.path(&ObjectName::Tmp(*id));
         self.create_parents(&path)?;
-        Ok(Box::new(File::create_new(path)?))
+        let file = self.write_options().create_new(true).open(path)?;
+        Ok(Box::new(file))
     }
 
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
@@ -220,30 +294,20 @@ impl Storage for LocalStorage {
         fs::metadata(&self.root)?;
         let tmp = self.root.join("tmp");
         // Files of any name are removed, so a link must not lead out of the repository.
-        match fs::symlink_metadata(&tmp) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Err(ErrorKind::NotADirectory.into()),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
+        if !is_directory(&tmp)? {
+            return Ok(());
         }
         entries(&tmp)?.iter().try_for_each(remove_unless_directory)
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
+        is_directory(&self.root.join("locks"))?;
         let readers = self.resolve("locks/readers");
         let path = match name {
             LockName::Writer => self.resolve("locks/writer"),
             LockName::Readers => readers.clone(),
         };
-        let open_writable = || {
-            self.create_parents(&path)?;
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path)
-        };
+        let open_writable = || self.open_writable_lock(&path);
         let file = match mode {
             LockMode::Shared => open_shared_lock(&path, open_writable)?,
             LockMode::Exclusive => Some(open_writable()?),
@@ -251,6 +315,12 @@ impl Storage for LocalStorage {
         let Some(file) = file else {
             return Ok(Some(Box::new(NoLock)));
         };
+        let max_len = match name {
+            LockName::Writer => MAX_WRITER_LOCK_LEN,
+            // Nothing is ever written to it.
+            LockName::Readers => u64::MAX,
+        };
+        expect_lock_file(&file, max_len)?;
         let result = match mode {
             LockMode::Shared => file.try_lock_shared(),
             LockMode::Exclusive => file.try_lock(),
@@ -261,7 +331,7 @@ impl Storage for LocalStorage {
             Err(TryLockError::Error(error)) => return Err(error),
         }
         if name == LockName::Writer {
-            create_file_if_absent(&readers)?;
+            self.create_file_if_absent(&readers)?;
         }
         Ok(Some(Box::new(file)))
     }
@@ -295,6 +365,7 @@ impl LockHandle for NoLock {
 
 impl LockHandle for File {
     fn confirm(&mut self) -> io::Result<()> {
+        expect_lock_file(self, MAX_WRITER_LOCK_LEN)?;
         self.seek(SeekFrom::Start(0))?;
         self.write_all(&[0])?;
         self.sync_all()

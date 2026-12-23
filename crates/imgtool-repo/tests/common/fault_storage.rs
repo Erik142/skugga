@@ -71,6 +71,7 @@ struct State {
     /// The kind of file there is limited room for, and the bytes left.
     room: Option<(ObjectKind, u64)>,
     damage: Option<(ObjectKind, Damage)>,
+    unreadable: Option<ObjectName>,
     files: HashMap<ObjectName, Written>,
 }
 
@@ -110,6 +111,11 @@ impl Faults {
 
     pub fn damage_on_publish(&self, kind: ObjectKind, damage: Damage) {
         self.state().damage = Some((kind, damage));
+    }
+
+    /// Fails every read of the content of one file, like a bad sector.
+    pub fn fail_reads_of(&self, name: ObjectName) {
+        self.state().unreadable = Some(name);
     }
 
     /// Takes away what was written but not flushed. A rename that happened stays. Returns the
@@ -358,6 +364,9 @@ impl ReadFile for FaultReadFile {
 
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.faults.begin(Op::Read(self.name))?;
+        if self.faults.state().unreadable == Some(self.name) {
+            return Err(io::Error::other("injected fault: unreadable file"));
+        }
         self.inner.read_exact_at(offset, buf)
     }
 }

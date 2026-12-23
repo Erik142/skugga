@@ -2,7 +2,7 @@
 
 pub(crate) mod files;
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,6 +19,10 @@ pub struct CreateOptions {
     pub chunk_size: u32,
     /// A pack file is closed once it reaches this many bytes; at most 1 GiB.
     pub target_pack_size: u32,
+    /// On Unix, gives nobody but the owner access: directories are created with mode 0700 and
+    /// files with 0600. If false, the umask decides. Later sessions follow the mode of
+    /// `repo.cfg`. Has no effect on Windows, or if the caller supplies the storage.
+    pub owner_only: bool,
 }
 
 impl Default for CreateOptions {
@@ -26,6 +30,7 @@ impl Default for CreateOptions {
         Self {
             chunk_size: ChunkSize::DEFAULT.bytes(),
             target_pack_size: DEFAULT_PACK_SIZE,
+            owner_only: true,
         }
     }
 }
@@ -45,7 +50,7 @@ impl Repository {
     pub fn create(path: &Path, options: &CreateOptions) -> Result<Self, Error> {
         // The options are checked before the directory is touched.
         let config = new_config(options)?;
-        let storage = LocalStorage::new_empty(path)?;
+        let storage = LocalStorage::new_empty(path, options.owner_only)?;
         Self::publish_config(Box::new(storage), config)
     }
 
@@ -76,9 +81,7 @@ impl Repository {
 
     /// Opens the repository in the given storage.
     pub fn open_in(storage: Box<dyn Storage>) -> Result<Self, Error> {
-        let file = read_config(storage.as_ref())?;
-        let config =
-            Config::parse(&file).map_err(|error| Error::format(ObjectName::Config, error))?;
+        let config = parse_config(&read_config(storage.as_ref())?)?;
         Ok(Self { storage, config })
     }
 
@@ -89,6 +92,24 @@ impl Repository {
     /// Bytes per chunk.
     pub const fn chunk_size(&self) -> u32 {
         self.config.chunk_size().bytes()
+    }
+
+    /// Checks that the storage still holds this repository.
+    ///
+    /// A share that is unmounted can leave an empty directory at its path. Without this check
+    /// it would look like a repository without backups, and new ones would go to the local disk.
+    pub(crate) fn expect_present(&self) -> Result<(), Error> {
+        let gone = |source| Error::storage(StorageOp::OpenRead, source);
+        let file = read_config(self.storage()).map_err(|error| match error {
+            Error::NotARepository => gone(ErrorKind::NotFound.into()),
+            error => error,
+        })?;
+        let config = parse_config(&file)?;
+        if config.repository_id() != self.id() {
+            let detail = "another repository is in its place";
+            return Err(gone(io::Error::new(ErrorKind::NotFound, detail)));
+        }
+        Ok(())
     }
 
     pub(crate) const fn config(&self) -> &Config {
@@ -126,6 +147,10 @@ pub(crate) fn random_id() -> Result<ObjectId, Error> {
         source: error.into(),
     })?;
     Ok(ObjectId::from_bytes(bytes))
+}
+
+fn parse_config(file: &[u8]) -> Result<Config, Error> {
+    Config::parse(file).map_err(|error| Error::format(ObjectName::Config, error))
 }
 
 fn read_config(storage: &dyn Storage) -> Result<Vec<u8>, Error> {

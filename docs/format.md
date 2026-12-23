@@ -49,6 +49,8 @@ Starts every file except lock files.
 
 **Trailer (40 bytes)**, ends config, index, manifest and tombstone files: 32-byte BLAKE3 hash of all preceding bytes, then `IMGTEND1`. A reader verifies the trailer before interpreting the payload.
 
+If a file ends with `IMGTEND1` and the hash does not match, it is damaged, whatever its header says: a flipped bit in the version, suite or flags must not pass for a newer format. A later format that hashes differently therefore needs another end marker.
+
 ## 4. Sections (config and manifest payload)
 
 | Off | Size | Field |
@@ -240,7 +242,9 @@ Not implemented in version 1.0. Reserved so that it needs no redesign:
 - Id kind 2 uses keyed BLAKE3, because plain hashes would let an observer test whether known content is present.
 - Nonce and tag are stored inside a blob's stored bytes; index and manifest payloads are encrypted as a whole. Headers and sizes remain visible, so size patterns leak.
 
-**Until then:** checksums detect accidental damage, not tampering. Someone with write access to the repository can forge a consistent backup.
+**Until then:** checksums detect accidental damage, not tampering. Someone with write access to the repository can forge a consistent backup, including the programs in it. **Write access to the repository therefore equals administrator rights on every machine that is restored from it.** Grant it accordingly.
+
+This does not excuse effects *outside* the repository. That a manipulated repository makes the program write to other files, for example through links, exhaust memory or crash is in scope now, without encryption, and is treated as a defect.
 
 ## 12. Parser limits
 

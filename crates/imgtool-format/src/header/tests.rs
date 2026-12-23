@@ -75,9 +75,9 @@ fn size_limit_is_inclusive() {
     assert!(matches!(above_limit, Err(FormatError::Corrupt { .. })));
 }
 
-#[test]
-fn unsupported_features_are_judged_before_the_trailer() {
-    let rows = [
+/// Headers of a newer format, as a position and the feature that a 2 there stands for.
+fn unsupported_headers() -> [(usize, Feature); 4] {
+    [
         (8, Feature::MajorVersion(3)),
         (9, Feature::MajorVersion(0x0201)),
         (52, Feature::IncompatibleFlags(2)),
@@ -88,11 +88,33 @@ fn unsupported_features_are_judged_before_the_trailer() {
                 value: 2,
             },
         ),
-    ];
-    for (position, what) in rows {
+    ]
+}
+
+#[test]
+fn unsupported_features_are_reported_for_intact_files() {
+    for (position, what) in unsupported_headers() {
+        let mut file = sealed_file();
+        file.truncate(file.len() - TRAILER_LEN);
+        file[position] ^= 2;
+        let without_trailer = file.clone();
+        seal(&mut file);
+        let expected = Err(FormatError::Unsupported { what });
+        assert_eq!(parse(&file), expected, "byte {position}");
+        // A newer format may end its files differently.
+        assert_eq!(parse(&without_trailer), expected, "byte {position}");
+    }
+}
+
+/// The end marker says that the hash before it covers the header, so a mismatch is damage.
+#[test]
+fn flipped_header_bit_is_corrupt_and_not_a_newer_format() {
+    for (position, _) in unsupported_headers() {
         let mut file = sealed_file();
         file[position] ^= 2;
-        assert_eq!(parse(&file), Err(FormatError::Unsupported { what }));
+        let result = parse(&file);
+        let is_corrupt = matches!(result, Err(FormatError::Corrupt { .. }));
+        assert!(is_corrupt, "byte {position}: {result:?}");
     }
 }
 

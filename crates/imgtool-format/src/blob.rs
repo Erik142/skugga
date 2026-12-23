@@ -60,7 +60,8 @@ impl BlobType {
         }
     }
 
-    const fn max_raw_len(self, chunk_size: ChunkSize) -> u32 {
+    /// The largest content a blob of this type can have.
+    pub const fn max_raw_len(self, chunk_size: ChunkSize) -> u32 {
         match self {
             Self::Data => chunk_size.bytes(),
             Self::Map => MAX_MAP_LEN,
@@ -219,11 +220,33 @@ impl<'a> Blob<'a> {
         BlobRecord { info, stored }
     }
 
+    /// Like [`compress`](Self::compress), but the result can be handed to another thread.
+    pub fn compress_owned(&self) -> CompressedBlob {
+        let BlobRecord { info, stored } = self.compress();
+        let stored = Cow::Owned(stored.into_owned());
+        CompressedBlob(BlobRecord { info, stored })
+    }
+
     /// Storing raw is always valid, so a failure of the compressor is not an error.
     fn smaller_zstd(&self) -> Option<(u32, Vec<u8>)> {
         let bytes = zstd::bulk::compress(self.raw, COMPRESSION_LEVEL).ok()?;
         let len = u32::try_from(bytes.len()).ok()?;
         (len < self.raw_len).then_some((len, bytes))
+    }
+}
+
+/// A record that owns its bytes and is known to match its id, because only
+/// [`Blob::compress_owned`] creates one. A parsed [`BlobRecord`] gives no such guarantee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompressedBlob(BlobRecord<'static>);
+
+impl CompressedBlob {
+    pub const fn info(&self) -> &BlobInfo {
+        self.0.info()
+    }
+
+    pub fn into_record(self) -> BlobRecord<'static> {
+        self.0
     }
 }
 

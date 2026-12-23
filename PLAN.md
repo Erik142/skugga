@@ -327,3 +327,8 @@ Without commits, run T-01 to T-12 in id order.
 ### Open items
 - NFR-01 holds at 1e6 entries down to 16 blobs per pack; at 4 it is 71 B/blob (from T-05/06 QA).
 - No test covers the flush after the manifest rename.
+- M2 gate: manifest cross-checks before anything is restored: unique raw-extent roles, position and overlap of extents and streams, sector size, partition count.
+- M2 gate: "success" does not re-read reused blobs. A commit checks that they are indexed and that their packs have the right length, not their content. Decide how verify covers this, and say so in the CLI.
+- Part 2 gate: `tmp/` is checked for being a link and then used by path. Someone who can write to the repository can swap it in between, which matters once an elevated service does the writing.
+- Minors not fixed: unindexed packs from sessions under 8 GiB are never reused; parent directory not fsynced after rename on Unix; index batching duplicated (rebuild/pack_writer); mem_index public only for a test; FIFO at locks/readers would hang a reader; SessionReport.blobs_seen misses blobs skipped via contains; locks/ check-then-use race.
+- NFR-05 30-minute fuzz runs predate the parse_sealed change; only 30 s smoke since.

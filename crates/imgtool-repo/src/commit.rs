@@ -42,6 +42,8 @@ impl Session<'_> {
         packs.finish(&mut blobs.index)?;
         check_references(&manifest, &blobs, cancel)?;
         cancel.check()?;
+        // The lock handle may outlive the path at which the manifest is about to appear.
+        repository.expect_present()?;
         lock.confirm()
             .map_err(|source| Error::storage(StorageOp::ConfirmLock, source))?;
         files::publish_file(repository.storage(), &id, &name, &manifest.encode())?;

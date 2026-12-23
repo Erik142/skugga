@@ -192,16 +192,22 @@ fn unknown_major_version_or_incompatible_flag_is_unsupported() {
         (8, Feature::MajorVersion(2)),
         (52, Feature::IncompatibleFlags(2)),
     ] {
-        // The trailer is left wrong: a newer format may have another one.
-        let changed = |mut file: Vec<u8>| {
+        let expected = FormatError::Unsupported { what };
+        let (index, tombstone) = (sample_index().encode(), tombstone.encode());
+        let change = |file: &mut Vec<u8>| file[position] = 2;
+        let result = parse_index(&resealed(&index, change));
+        assert_eq!(result, Err(expected));
+        let result = parse_tombstone(&resealed(&tombstone, change));
+        assert_eq!(result, Err(expected));
+
+        // The end marker is changed as well: a newer format may have another one.
+        let without_marker = |mut file: Vec<u8>| {
             file[position] = 2;
+            *file.last_mut().unwrap() = b'2';
             file
         };
-        let expected = FormatError::Unsupported { what };
-        let index = parse_index(&changed(sample_index().encode()));
-        assert_eq!(index, Err(expected));
-        let tombstone = parse_tombstone(&changed(tombstone.encode()));
-        assert_eq!(tombstone, Err(expected));
+        assert_eq!(parse_index(&without_marker(index)), Err(expected));
+        assert_eq!(parse_tombstone(&without_marker(tombstone)), Err(expected));
     }
 }
 
@@ -227,14 +233,13 @@ fn any_changed_or_missing_byte_is_refused() {
     for position in 0..index.len() {
         let mut changed = index.clone();
         changed[position] ^= 1;
-        assert!(parse_index(&changed).is_err(), "index byte {position}");
+        assert_corrupt(parse_index(&changed), "index with a changed byte");
         assert_corrupt(parse_index(&index[..position]), "truncated index");
     }
     for position in 0..tombstone.len() {
         let mut changed = tombstone.clone();
         changed[position] ^= 1;
-        let result = parse_tombstone(&changed);
-        assert!(result.is_err(), "tombstone byte {position}");
+        assert_corrupt(parse_tombstone(&changed), "tombstone with a changed byte");
         assert_corrupt(parse_tombstone(&tombstone[..position]), "truncated");
     }
 }

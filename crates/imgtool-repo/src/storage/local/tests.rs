@@ -281,3 +281,94 @@ fn shared_lock_is_only_skipped_on_a_read_only_file_system() {
     fs::write(&path, b"").unwrap();
     assert!(open(ErrorKind::ReadOnlyFilesystem).unwrap().is_some());
 }
+
+/// Without the write, a lock that was lost with the connection would go unnoticed.
+#[test]
+fn confirm_writes_to_the_lock_file() {
+    let (dir, storage) = storage();
+    let path = dir.path().join("locks/writer");
+    let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
+    let mut lock = lock.unwrap().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"");
+
+    for _ in 0..2 {
+        lock.confirm().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), [0]);
+    }
+
+    let mut unwritable: Box<dyn LockHandle> = Box::new(File::open(&path).unwrap());
+    unwritable.confirm().unwrap_err();
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_lock_files_are_refused() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, b"x").unwrap();
+    let absent = outside.path().join("absent");
+
+    for (name, file) in [(LockName::Writer, "writer"), (LockName::Readers, "readers")] {
+        for target in [&victim, &absent] {
+            let (dir, storage) = storage();
+            fs::create_dir(dir.path().join("locks")).unwrap();
+            symlink(target, dir.path().join("locks").join(file)).unwrap();
+            let modes = [LockMode::Exclusive, LockMode::Shared];
+            let refused = modes.map(|mode| storage.lock(name, mode).is_err());
+            assert_eq!(refused, [true, true], "{name:?} {target:?}");
+        }
+    }
+    assert_eq!(fs::read(&victim).unwrap(), b"x");
+    assert!(!absent.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_locks_directory_is_refused() {
+    let (dir, storage) = storage();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("locks")).unwrap();
+    for name in [LockName::Writer, LockName::Readers] {
+        for mode in [LockMode::Exclusive, LockMode::Shared] {
+            let error = storage.lock(name, mode).err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::NotADirectory, "{name:?} {mode:?}");
+        }
+    }
+    assert_eq!(entries(outside.path()).unwrap().len(), 0);
+}
+
+/// A hard link is a regular file, but the file of another program is hardly ever this short.
+#[test]
+fn writer_lock_file_with_content_is_refused_and_kept() {
+    let (dir, storage) = storage();
+    let victim = dir.path().join("victim");
+    fs::write(&victim, b"12").unwrap();
+    fs::create_dir(dir.path().join("locks")).unwrap();
+    let path = dir.path().join("locks/writer");
+    fs::hard_link(&victim, &path).unwrap();
+    let take = || storage.lock(LockName::Writer, LockMode::Exclusive);
+
+    assert_eq!(take().err().unwrap().kind(), ErrorKind::InvalidData);
+
+    // It may also grow after the lock was taken.
+    fs::write(&victim, b"1").unwrap();
+    let mut lock = take().unwrap().unwrap();
+    fs::write(&victim, b"12").unwrap();
+    assert_eq!(lock.confirm().unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(fs::read(&victim).unwrap(), b"12");
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_file_must_be_a_regular_file() {
+    use std::os::unix::net::UnixListener;
+    let (dir, storage) = storage();
+    fs::create_dir_all(dir.path().join("locks/readers")).unwrap();
+    let _socket = UnixListener::bind(dir.path().join("locks/writer"));
+    for name in [LockName::Writer, LockName::Readers] {
+        for mode in [LockMode::Exclusive, LockMode::Shared] {
+            assert!(storage.lock(name, mode).is_err(), "{name:?} {mode:?}");
+        }
+    }
+}

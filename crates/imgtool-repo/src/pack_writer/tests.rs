@@ -96,6 +96,7 @@ fn repository() -> (Repository, Lengths) {
     let options = CreateOptions {
         chunk_size: 4 << 20,
         target_pack_size: 1 << 30,
+        ..CreateOptions::default()
     };
     let repository = Repository::create_in(Box::new(storage.clone()), &options).unwrap();
     (repository, storage)

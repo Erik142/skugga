@@ -1,13 +1,13 @@
 //! Write sessions.
 
 use imgtool_format::Feature;
-use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobType};
+use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobRecord, BlobType, CompressedBlob};
 use imgtool_format::header::FileHeader;
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
 use crate::pack_writer::PackWriter;
-use crate::reader::BlobReader;
+use crate::reader::{BlobReader, DamagedIndex};
 use crate::repository::Repository;
 use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 
@@ -90,6 +90,8 @@ impl Repository {
             let what = Feature::MinorVersion(minor_version);
             return Err(Error::Unsupported { what });
         }
+        // Taking the lock creates its file.
+        self.expect_present()?;
         self.storage()
             .lock(LockName::Writer, LockMode::Exclusive)
             .map_err(|source| Error::storage(StorageOp::Lock, source))?
@@ -98,6 +100,18 @@ impl Repository {
 }
 
 impl Session<'_> {
+    /// Whether the repository already has this blob, so that it need not be compressed. Blobs
+    /// stored by this session count.
+    pub fn contains(&self, id: &BlobId) -> bool {
+        self.blobs.index.is_stored(id)
+    }
+
+    /// Index files that could not be used when the session started. What only they list is
+    /// stored again.
+    pub fn damaged_indexes(&self) -> &[DamagedIndex] {
+        self.blobs.damaged_indexes()
+    }
+
     /// Stores a blob unless the repository already has it, and returns its id.
     ///
     /// A blob that is empty or too large is refused with [`Error::InvalidArgument`], after which
@@ -115,14 +129,47 @@ impl Session<'_> {
         // The limit comes from the configuration.
         let blob = Blob::new(blob_type, raw, chunk_size)
             .map_err(|error| Error::format(ObjectName::Config, error))?;
-        let result = cancel.check().and_then(|()| self.store(&blob));
-        self.ended = result.is_err();
-        result.map(|()| blob.id())
+        self.store(blob.id(), || blob.compress(), cancel)
     }
 
-    fn store(&mut self, blob: &Blob<'_>) -> Result<(), Error> {
-        if !self.blobs.index.is_stored(&blob.id()) {
-            let record = blob.compress();
+    /// Like [`put`](Self::put) for a blob that was compressed before, for example by another
+    /// thread.
+    pub fn put_record(
+        &mut self,
+        blob: CompressedBlob,
+        cancel: &CancelToken,
+    ) -> Result<BlobId, Error> {
+        if self.ended {
+            return Err(Error::SessionEnded);
+        }
+        let info = *blob.info();
+        // The caller may have used another chunk size.
+        let chunk_size = self.blobs.repository.config().chunk_size();
+        if info.raw_len > info.blob_type.max_raw_len(chunk_size) {
+            let detail = "blob is larger than the limit";
+            return Err(Error::InvalidArgument { detail });
+        }
+        self.store(info.id, || blob.into_record(), cancel)
+    }
+
+    fn store<'a>(
+        &mut self,
+        id: BlobId,
+        record: impl FnOnce() -> BlobRecord<'a>,
+        cancel: &CancelToken,
+    ) -> Result<BlobId, Error> {
+        let result = cancel.check().and_then(|()| self.add(&id, record));
+        self.ended = result.is_err();
+        result.map(|()| id)
+    }
+
+    fn add<'a>(
+        &mut self,
+        id: &BlobId,
+        record: impl FnOnce() -> BlobRecord<'a>,
+    ) -> Result<(), Error> {
+        if !self.contains(id) {
+            let record = record();
             self.packs.append(&record, &mut self.blobs.index)?;
             self.report.add_new(record.info());
         }

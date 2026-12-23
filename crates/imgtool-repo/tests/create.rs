@@ -229,6 +229,7 @@ fn config_is_flushed_and_then_published_last() {
     let options = CreateOptions {
         target_pack_size: DEFAULT_PACK_SIZE,
         chunk_size: 64 * KIB,
+        ..CreateOptions::default()
     };
 
     let created = Repository::create_in(Box::new(storage), &options).unwrap();

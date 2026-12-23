@@ -117,7 +117,8 @@ impl FileHeader {
     /// Parses the header at the start of `file`.
     ///
     /// Everything that decides whether this version may read the file is judged first, so a
-    /// newer format is reported as unsupported and not as damaged.
+    /// newer format is reported as unsupported and not as damaged. Bytes that a checksum covers
+    /// should be verified before, because a flipped bit looks the same.
     pub fn parse(file: &[u8], kind: FileKind) -> Result<Self, FormatError> {
         let mut reader = Reader::new(file);
         if reader.array()? != *kind.magic() {
@@ -192,6 +193,10 @@ pub fn seal(file: &mut Vec<u8>) {
 
 /// Checks size, header and trailer of a whole file and returns the header and the payload
 /// between header and trailer.
+///
+/// If the file ends with the end marker of this version, its hash is judged first, so that a
+/// flipped bit in the header is reported as damage and not as a newer format. A file with
+/// another ending is unsupported if its header says so.
 pub fn parse_sealed(
     file: &[u8],
     kind: FileKind,
@@ -200,21 +205,25 @@ pub fn parse_sealed(
     if file.len() > max_len {
         return Err(FormatError::corrupt("file is larger than the limit"));
     }
-    let header = FileHeader::parse(file, kind)?;
-    let (content, trailer) = file
-        .split_last_chunk::<TRAILER_LEN>()
-        .ok_or(FormatError::corrupt("file is too short"))?;
-    let (hash, magic) = trailer.split_at(blake3::OUT_LEN);
-    if magic != TRAILER_MAGIC {
+    let Some((content, hash)) = split_trailer(file) else {
+        FileHeader::parse(file, kind)?;
         return Err(FormatError::corrupt("end marker is missing"));
-    }
+    };
     if blake3::hash(content).as_bytes() != hash {
         return Err(FormatError::corrupt("checksum does not match"));
     }
+    let header = FileHeader::parse(content, kind)?;
     let payload = content
         .get(HEADER_LEN..)
         .ok_or(FormatError::corrupt("file is too short"))?;
     Ok((header, payload))
+}
+
+/// Returns the content and the hash of a file that ends with the end marker.
+fn split_trailer(file: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (content, trailer) = file.split_last_chunk::<TRAILER_LEN>()?;
+    let (hash, magic) = trailer.split_at(blake3::OUT_LEN);
+    (magic == TRAILER_MAGIC).then_some((content, hash))
 }
 
 #[cfg(test)]

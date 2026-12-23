@@ -30,6 +30,7 @@ pub fn create(path: &Path, target_pack_size: u32) -> Repository {
     let options = CreateOptions {
         chunk_size: CHUNK_SIZE,
         target_pack_size,
+        ..CreateOptions::default()
     };
     Repository::create(path, &options).unwrap()
 }

@@ -296,6 +296,7 @@ fn regenerate_golden_repository() {
     let options = CreateOptions {
         chunk_size: CHUNK as u32,
         target_pack_size: 32 << 10,
+        ..CreateOptions::default()
     };
     fs::create_dir_all(root.parent().unwrap()).unwrap();
     let repository = Repository::create(&root, &options).unwrap();

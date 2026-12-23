@@ -4,7 +4,7 @@ use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
 
 use crate::error::Error;
-use crate::reader::check_still_there;
+use crate::reader::{blame_file, check_still_there};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
 
@@ -36,7 +36,8 @@ impl Backup {
 #[derive(Debug)]
 pub struct DamagedBackup {
     pub file: ObjectName,
-    /// [`Error::Corrupt`], or [`Error::Unsupported`] if a newer version wrote it.
+    /// [`Error::Corrupt`], [`Error::Unsupported`] if a newer version wrote it, or the reason why
+    /// the file could not be read.
     pub error: Error,
 }
 
@@ -53,10 +54,13 @@ impl Repository {
         };
         for (id, _) in files::list_files(self.storage(), ObjectKind::Manifest)? {
             let file = ObjectName::Manifest(id);
-            match self.manifest(&id) {
+            let result = self.manifest(&id).map_err(|error| blame_file(self, error));
+            match result {
                 Ok(manifest) => list.valid.push(Backup::new(&manifest)),
-                Err(error) if is_damage(&error) => list.damaged.push(DamagedBackup { file, error }),
-                Err(error) => return Err(error),
+                Err(blamed) => list.damaged.push(DamagedBackup {
+                    file,
+                    error: blamed?,
+                }),
             }
         }
         list.valid
@@ -72,9 +76,4 @@ impl Repository {
         Manifest::parse(&file, self.id(), *id, self.config().chunk_size())
             .map_err(|error| Error::format(name, error))
     }
-}
-
-/// Whether an error concerns only the file that was read, not the whole repository.
-const fn is_damage(error: &Error) -> bool {
-    matches!(error, Error::Corrupt { .. } | Error::Unsupported { .. })
 }

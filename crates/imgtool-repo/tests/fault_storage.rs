@@ -178,6 +178,24 @@ fn lock_confirmation_fails() {
 }
 
 #[test]
+fn one_file_is_unreadable() {
+    let (_dir, storage, faults) = storage();
+    let names = [ObjectName::Index(ID), ObjectName::Index(OTHER)];
+    for name in names {
+        publish(&storage, name, b"content").unwrap();
+    }
+    faults.fail_reads_of(names[0]);
+
+    let read = |name| {
+        let mut file = storage.open_read(&name).unwrap();
+        file.read_exact_at(0, &mut [0; 7])
+    };
+
+    assert_eq!(read(names[0]).unwrap_err().kind(), ErrorKind::Other);
+    read(names[1]).unwrap();
+}
+
+#[test]
 fn published_file_is_truncated_or_altered() {
     for (damage, expected) in [
         (Damage::Truncate, vec![1, 2]),

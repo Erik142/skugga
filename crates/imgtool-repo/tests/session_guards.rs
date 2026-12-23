@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -252,16 +252,22 @@ fn tmp_is_not_touched_without_the_writer_lock() {
     let before = faults.log().len();
     let refused = start(&repository).err();
     assert!(matches!(refused, Some(Error::Locked)), "{refused:?}");
-    let lock = [Op::Lock(LockName::Writer, LockMode::Exclusive)];
-    assert_eq!(faults.log()[before..], lock);
+    // The configuration is only read, to see that the repository is still there.
+    let config_and_lock = [
+        Op::OpenRead(ObjectName::Config),
+        Op::Size(ObjectName::Config),
+        Op::Read(ObjectName::Config),
+        Op::Lock(LockName::Writer, LockMode::Exclusive),
+    ];
+    assert_eq!(faults.log()[before..], config_and_lock);
     assert_eq!(fs::read(&leftover).unwrap(), b"left");
 
     drop(held);
     let before = faults.log().len();
     back_up(&repository, "", &chunks).unwrap();
     assert_eq!(
-        faults.log()[before..=before],
-        lock,
+        faults.log()[before..before + config_and_lock.len()],
+        config_and_lock,
         "the lock is taken first"
     );
     assert!(!leftover.exists());
@@ -389,4 +395,83 @@ fn second_writer_is_refused() {
     assert_eq!(chunks, noise_chunks(0..2));
     // The lock went with the process.
     start(&repository).unwrap();
+}
+
+/// What a share leaves at its path when it is unmounted.
+#[derive(Debug, Clone, Copy)]
+enum Replacement {
+    EmptyMountPoint,
+    OtherRepository,
+}
+
+/// Moves the repository away, as if its share was unmounted. Returns what is there instead.
+fn replace(root: &Path, replacement: Replacement) -> BTreeSet<PathBuf> {
+    fs::rename(root, root.with_extension("gone")).unwrap();
+    fs::create_dir(root).unwrap();
+    if let Replacement::OtherRepository = replacement {
+        create(root, PACK_SIZE);
+        // Taking a lock would create this again.
+        fs::remove_dir_all(root.join("locks")).unwrap();
+    }
+    tree(root)
+}
+
+/// The paths of all files and directories below `root`.
+fn tree(root: &Path) -> BTreeSet<PathBuf> {
+    let entries = fs::read_dir(root).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    paths
+        .flat_map(|path| {
+            let below = if path.is_dir() {
+                tree(&path)
+            } else {
+                BTreeSet::new()
+            };
+            below.into_iter().chain([path])
+        })
+        .collect()
+}
+
+#[test]
+fn nothing_is_read_or_created_in_place_of_a_vanished_repository() {
+    for replacement in [Replacement::EmptyMountPoint, Replacement::OtherRepository] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("repository");
+        let repository = create(&root, PACK_SIZE);
+        let id = back_up(&repository, "", &noise_chunks(0..2)).unwrap();
+        let before = replace(&root, replacement);
+
+        let results = [
+            start(&repository).map(drop),
+            repository.rebuild_index(&CancelToken::default()).map(drop),
+            repository.backups().map(drop),
+            repository.reader().map(drop),
+            repository.manifest(&id).map(drop),
+        ];
+
+        for (number, result) in results.into_iter().enumerate() {
+            let lost = matches!(result, Err(Error::Storage { .. }));
+            assert!(lost, "{replacement:?}, call {number}: {result:?}");
+        }
+        assert_eq!(tree(&root), before, "{replacement:?}");
+    }
+}
+
+#[test]
+fn commit_is_refused_after_the_repository_vanished() {
+    for replacement in [Replacement::EmptyMountPoint, Replacement::OtherRepository] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("repository");
+        let repository = create(&root, PACK_SIZE);
+        let mut session = start(&repository).unwrap();
+        replace(&root, replacement);
+        // Everything the backup needs is stored in the wrong place.
+        let content = store(&mut session, "", &noise_chunks(0..2)).unwrap();
+
+        let result = session.commit(content, &CancelToken::default());
+
+        let lost = matches!(result, Err(Error::Storage { .. }));
+        assert!(lost, "{replacement:?}: {result:?}");
+        assert!(!root.join("manifests").exists(), "{replacement:?}");
+    }
 }

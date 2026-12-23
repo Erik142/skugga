@@ -1,5 +1,6 @@
 //! Reading and verifying blobs.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
 use std::sync::Mutex;
@@ -13,10 +14,19 @@ use crate::mem_index::{BlobLocation, MemIndex};
 use crate::repository::{Repository, files};
 use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile};
 
+/// An index file that cannot be used.
+#[derive(Debug)]
+pub struct DamagedIndex {
+    pub file: ObjectName,
+    /// [`Error::Corrupt`], or the reason why the file could not be read.
+    pub error: Error,
+}
+
 /// Reads blobs of a repository as it was when the reader was created.
 pub struct BlobReader<'r> {
     pub(crate) repository: &'r Repository,
     pub(crate) index: MemIndex,
+    damaged: Vec<DamagedIndex>,
     /// Held until drop; `None` inside a session, which the writer lock protects. The mutex is
     /// never locked: it only keeps the reader `Sync`, which a lock handle is not.
     _lock: Option<Mutex<Box<dyn LockHandle>>>,
@@ -36,6 +46,10 @@ impl Repository {
     ///
     /// The reader holds the shared readers lock until it is dropped, so that nothing it may
     /// read is removed. Fails with [`Error::Locked`] while something is being removed.
+    ///
+    /// Index files that cannot be used are left out and reported by
+    /// [`BlobReader::damaged_indexes`]. One that a newer version wrote is refused with
+    /// [`Error::Unsupported`].
     pub fn reader(&self) -> Result<BlobReader<'_>, Error> {
         let lock = self.lock_for_reading()?;
         let mut reader = BlobReader::load(self).map_err(|error| check_still_there(self, error))?;
@@ -44,6 +58,8 @@ impl Repository {
     }
 
     pub(crate) fn lock_for_reading(&self) -> Result<Box<dyn LockHandle>, Error> {
+        // Taking the lock may create its file.
+        self.expect_present()?;
         self.storage()
             .lock(LockName::Readers, LockMode::Shared)
             .map_err(|source| Error::storage(StorageOp::Lock, source))?
@@ -57,9 +73,16 @@ pub(crate) fn check_still_there(repository: &Repository, error: Error) -> Error 
     if !matches!(error, Error::Missing { .. }) {
         return error;
     }
-    match repository.storage().len(&ObjectName::Config) {
-        Ok(_) => error,
-        Err(source) => Error::storage(StorageOp::OpenRead, source),
+    repository.expect_present().err().unwrap_or(error)
+}
+
+/// Decides what an error in reading one file means: `Ok` if the rest of the repository can still
+/// be used without that file, `Err` if the whole storage failed.
+pub(crate) fn blame_file(repository: &Repository, error: Error) -> Result<Error, Error> {
+    match error {
+        Error::Missing { .. } => repository.expect_present().map(|()| error),
+        Error::Storage { .. } if repository.expect_present().is_err() => Err(error),
+        error => Ok(error),
     }
 }
 
@@ -80,8 +103,12 @@ pub(crate) fn read_at(
         })
 }
 
-/// Returns `None` for a damaged file, because other files may list the same blobs.
-pub(crate) fn read_index(repository: &Repository, id: ObjectId) -> Result<Option<Index>, Error> {
+/// The inner error concerns only this file, and other files may list the same blobs. An index of
+/// a newer version is an outer error, because ignoring it could hide what it changes.
+pub(crate) fn read_index(
+    repository: &Repository,
+    id: ObjectId,
+) -> Result<Result<Index, Error>, Error> {
     let name = ObjectName::Index(id);
     let chunk_size = repository.config().chunk_size();
     let index = files::read_file(repository.storage(), &name, MAX_INDEX_LEN).and_then(|file| {
@@ -89,9 +116,9 @@ pub(crate) fn read_index(repository: &Repository, id: ObjectId) -> Result<Option
             .map_err(|error| Error::format(name, error))
     });
     match index {
-        Ok(index) => Ok(Some(index)),
-        Err(Error::Corrupt { .. }) => Ok(None),
-        Err(error) => Err(error),
+        Ok(index) => Ok(Ok(index)),
+        Err(error @ Error::Unsupported { .. }) => Err(error),
+        Err(error) => blame_file(repository, error).map(Err),
     }
 }
 
@@ -100,10 +127,22 @@ impl<'r> BlobReader<'r> {
     fn load(repository: &'r Repository) -> Result<Self, Error> {
         let ids = files::list_files(repository.storage(), ObjectKind::Index)?;
         let ids: Vec<_> = ids.into_iter().map(|(id, _)| id).collect();
-        let index = MemIndex::load(&ids, |id| read_index(repository, id))?;
+        let mut damaged = Vec::new();
+        let index = MemIndex::load(&ids, |id| {
+            let file = ObjectName::Index(id);
+            let index = read_index(repository, id)?;
+            Ok(index
+                .map_err(|error| damaged.push(DamagedIndex { file, error }))
+                .ok())
+        })?;
+        // Others may have been superseded since.
+        let names = index.damaged().iter().copied().map(ObjectName::Index);
+        let names: HashSet<_> = names.collect();
+        damaged.retain(|index| names.contains(&index.file));
         Ok(Self {
             repository,
             index,
+            damaged,
             _lock: None,
         })
     }
@@ -115,6 +154,12 @@ impl<'r> BlobReader<'r> {
         let packs = files::list_files(repository.storage(), ObjectKind::Pack)?;
         reader.index.confirm_packs(packs);
         Ok(reader)
+    }
+
+    /// Index files that were left out and that no other index supersedes. Blobs that only they
+    /// list cannot be found until [`Repository::rebuild_index`] was called.
+    pub fn damaged_indexes(&self) -> &[DamagedIndex] {
+        &self.damaged
     }
 
     /// Returns the content of a blob after checking that it has this id.
@@ -184,10 +229,10 @@ impl<'r> BlobReader<'r> {
     }
 
     fn not_indexed(&self, id: &BlobId) -> Error {
-        match self.index.damaged() {
+        match &self.damaged[..] {
             [] => missing_blob(id),
             [index, ..] => Error::Corrupt {
-                object: ObjectName::Index(*index),
+                object: index.file,
                 detail: "index is unreadable and may have listed the blob",
             },
         }

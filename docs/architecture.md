@@ -107,14 +107,22 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 Files are immutable once published. Only the prune sweep deletes them.
 
-1. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`.
+1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`.
 2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
 3. Every 8 GiB of new data, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
-4. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
+4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
 5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
 6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success.
 
 A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
+
+**Vanished share.** An unmounted share can leave an empty directory at its path, or another repository can appear there. The check in steps 1 and 4 keeps a backup from going there; listing and opening a reader do the same check, so they fail with `Storage` instead of finding no backups. If the share vanishes during a session, packs may be left in the directory, but no manifest.
+
+**Unusable files.** An index or manifest that is damaged or cannot be read (permissions, read error) is reported with its cause and does not block the others, as long as `repo.cfg` can still be read; otherwise the storage error is returned. Rebuilding the index supersedes damaged index files, but not unreadable ones, which may be intact. An intact index of a newer format version is refused with `Unsupported` and never superseded.
+
+### Access permissions
+
+A backup holds everything that was on the disk. On Unix, repository directories are therefore created with mode 0700 and files with 0600. `CreateOptions::owner_only = false` leaves it to the umask, for example to share a repository with a group. Later sessions follow the mode of `repo.cfg`: if group or others have any access to it, the umask decides. A directory that existed before creation keeps its mode, and existing files are never changed. On Windows, and on a share whose server ignores Unix modes, the access control lists of the directory or share decide.
 
 ### What the storage guarantees
 
@@ -135,6 +143,7 @@ Consequence: with default settings, a power cut on the NAS can at worst lose the
 - `locks/writer`: exclusive for backup and prune. One writer per repository at a time, a deliberate simplification.
 - `locks/readers`: shared for restore, verify and list; exclusive for the prune sweep.
 - Contention returns `Error::Locked` immediately; no waiting by default.
+- Step 4 writes to a file that someone else may have put there. Lock files are therefore opened without following links, a linked `locks/` is refused, and so is a writer lock file that is not a regular file of at most 1 byte.
 
 ## 8. Prune safety (M2; the format reserves what it needs now)
 

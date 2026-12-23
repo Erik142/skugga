@@ -10,7 +10,7 @@ use imgtool_format::pack::{FOOTER_LEN, PackOutline};
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
-use crate::reader::{read_at, read_index};
+use crate::reader::{DamagedIndex, blame_file, read_at, read_index};
 use crate::repository::{Repository, files, random_id};
 use crate::storage::{ObjectKind, ObjectName};
 
@@ -22,6 +22,8 @@ pub struct RebuildReport {
     pub unreadable_packs: Vec<UnreadablePack>,
     /// Damaged index files that readers ignore from now on.
     pub superseded_indexes: Vec<ObjectName>,
+    /// Index files that could not be read. They stay in force, because they may be intact.
+    pub unreadable_indexes: Vec<DamagedIndex>,
 }
 
 /// A pack that a rebuild had to leave out.
@@ -37,7 +39,8 @@ impl Repository {
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session) does. A
     /// pack that cannot be read is reported and left out. If cancelled, no damaged index has
-    /// been superseded.
+    /// been superseded. An index that a newer version wrote is refused with
+    /// [`Error::Unsupported`].
     pub fn rebuild_index(&self, cancel: &CancelToken) -> Result<RebuildReport, Error> {
         rebuild(self, cancel, MAX_INDEX_LEN)
     }
@@ -49,11 +52,8 @@ fn rebuild(
     max_index_len: usize,
 ) -> Result<RebuildReport, Error> {
     let _lock = repository.lock_for_writing()?;
-    let damaged = damaged_indexes(repository, cancel)?;
-    let mut report = RebuildReport {
-        superseded_indexes: damaged.iter().copied().map(ObjectName::Index).collect(),
-        ..RebuildReport::default()
-    };
+    let mut report = RebuildReport::default();
+    let damaged = damaged_indexes(repository, cancel, &mut report)?;
     let mut writer = IndexWriter::new(repository, damaged, max_index_len);
     for (id, _) in files::list_files(repository.storage(), ObjectKind::Pack)? {
         cancel.check()?;
@@ -64,10 +64,7 @@ fn rebuild(
             }
             Err(error) => {
                 // Every pack seems unreadable once the repository has disappeared.
-                repository
-                    .storage()
-                    .len(&ObjectName::Config)
-                    .map_err(|source| Error::storage(StorageOp::Len, source))?;
+                let error = blame_file(repository, error)?;
                 let file = ObjectName::Pack(id);
                 report.unreadable_packs.push(UnreadablePack { file, error });
             }
@@ -78,12 +75,23 @@ fn rebuild(
     Ok(report)
 }
 
-fn damaged_indexes(repository: &Repository, cancel: &CancelToken) -> Result<Vec<ObjectId>, Error> {
+/// Adds all unusable index files to the report and returns those to supersede.
+fn damaged_indexes(
+    repository: &Repository,
+    cancel: &CancelToken,
+    report: &mut RebuildReport,
+) -> Result<Vec<ObjectId>, Error> {
     let mut damaged = Vec::new();
     for (id, _) in files::list_files(repository.storage(), ObjectKind::Index)? {
         cancel.check()?;
-        if read_index(repository, id)?.is_none() {
-            damaged.push(id);
+        let file = ObjectName::Index(id);
+        match read_index(repository, id)? {
+            Ok(_) => {}
+            Err(Error::Corrupt { .. }) => {
+                damaged.push(id);
+                report.superseded_indexes.push(file);
+            }
+            Err(error) => report.unreadable_indexes.push(DamagedIndex { file, error }),
         }
     }
     Ok(damaged)
