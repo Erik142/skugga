@@ -129,7 +129,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test create_interrupted`
 - Gate: host    Risk/notes: a fault mode that silently does nothing makes later tests pass vacuously.
 
-#### T-05 — Index files, tombstones and the in-memory index          [ ] committed, review pending
+#### T-05 — Index files, tombstones and the in-memory index          [x] done
 - Type: slice
 - Requirements: FR-03, FR-06, FR-18, NFR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -145,7 +145,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test index_tombstone`; `cargo test --locked -p imgtool-repo --test index_memory -- --nocapture` (prints bytes per blob)
 - Gate: host    Risk/notes: see the `HashMap` risk above.
 
-#### T-06 — Write blobs, commit a manifest and read it back          [ ] committed, review pending
+#### T-06 — Write blobs, commit a manifest and read it back          [x] done
 - Type: slice
 - Requirements: FR-05, FR-06, FR-09, FR-10, BR-01, BR-02, BR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
