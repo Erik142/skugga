@@ -200,7 +200,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test damage`
 - Gate: host    Risk/notes: public signatures from T-06 do not change.
 
-#### T-09 — Interruption keeps earlier backups          [ ] todo
+#### T-09 — Interruption keeps earlier backups          [ ] committed, review pending
 - Type: slice
 - Requirements: FR-11, FR-21, BR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
@@ -233,7 +233,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test recovery`
 - Gate: host    Risk/notes: none.
 
-#### T-11 — Format conformance: round trip, limits, arbitrary bytes, golden repository          [ ] todo
+#### T-11 — Format conformance: round trip, limits, arbitrary bytes, golden repository          [x] done
 - Type: slice
 - Requirements: FR-18, NFR-02
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
