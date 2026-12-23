@@ -218,7 +218,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test crash_safety --test process_kill -- --nocapture`
 - Gate: host    Risk/notes: a failure here is a protocol bug; fix it in `src`, never by narrowing the sweep.
 
-#### T-10 — Rebuild the index and read an intact duplicate          [ ] todo
+#### T-10 — Rebuild the index and read an intact duplicate          [x] done
 - Type: slice
 - Requirements: FR-22, FR-23
 - Agent: implementer    Priority: P1    Size: S    Parallel group: G3
