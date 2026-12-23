@@ -129,7 +129,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test create_interrupted`
 - Gate: host    Risk/notes: a fault mode that silently does nothing makes later tests pass vacuously.
 
-#### T-05 — Index files, tombstones and the in-memory index          [ ] todo
+#### T-05 — Index files, tombstones and the in-memory index          [ ] committed, review pending
 - Type: slice
 - Requirements: FR-03, FR-06, FR-18, NFR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -322,3 +322,4 @@ Without commits, run T-01 to T-12 in id order.
 ### Format gaps to settle before the M3 freeze (from T-03)
 - Say whether region map "bitmap length" counts padding (implemented: no).
 - Unenforced, no rule in format.md: partition_count vs stream count; duplicate raw-extent roles; duplicate partition numbers; allocation unit < sector size; "all sectors" content with unused units.
+- Index/tombstone (from T-05): self-superseding index is ignored; duplicate pack ids and superseded ids are accepted.
