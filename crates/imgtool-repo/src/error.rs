@@ -19,6 +19,9 @@ pub enum Error {
     NotARepository,
     #[error("the operation was cancelled")]
     Cancelled,
+    /// An earlier call failed or was cancelled, so nothing more can be written.
+    #[error("the session has already ended")]
+    SessionEnded,
     /// Another process is using the repository.
     #[error("the repository is locked by another process")]
     Locked,

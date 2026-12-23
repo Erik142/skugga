@@ -1,5 +1,7 @@
 //! Creating and opening a repository.
 
+pub(crate) mod files;
+
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +33,6 @@ impl Default for CreateOptions {
 /// An open repository.
 #[derive(Debug)]
 pub struct Repository {
-    #[expect(dead_code, reason = "the first users are sessions and readers (T-06)")]
     storage: Box<dyn Storage>,
     config: Config,
 }
@@ -63,17 +64,7 @@ impl Repository {
         ensure_no_config(storage.as_ref())?;
 
         let id = config.repository_id();
-        let mut tmp = storage
-            .create_tmp(&id)
-            .map_err(|source| Error::storage(StorageOp::CreateTmp, source))?;
-        tmp.write_all(&config.encode())
-            .map_err(|source| Error::storage(StorageOp::Write, source))?;
-        tmp.sync()
-            .map_err(|source| Error::storage(StorageOp::Flush, source))?;
-        drop(tmp);
-        storage
-            .publish(&id, &ObjectName::Config)
-            .map_err(|source| Error::storage(StorageOp::Publish, source))?;
+        files::publish_file(storage.as_ref(), &id, &ObjectName::Config, &config.encode())?;
         drop(lock);
         Ok(Self { storage, config })
     }
@@ -98,6 +89,14 @@ impl Repository {
     /// Bytes per chunk.
     pub const fn chunk_size(&self) -> u32 {
         self.config.chunk_size().bytes()
+    }
+
+    pub(crate) const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub(crate) fn storage(&self) -> &dyn Storage {
+        self.storage.as_ref()
     }
 }
 
@@ -130,26 +129,13 @@ pub(crate) fn random_id() -> Result<ObjectId, Error> {
 }
 
 fn read_config(storage: &dyn Storage) -> Result<Vec<u8>, Error> {
-    let mut file =
-        storage
-            .open_read(&ObjectName::Config)
-            .map_err(|source| match source.kind() {
-                // The second kind means that the path leads to a file.
-                ErrorKind::NotFound | ErrorKind::NotADirectory => Error::NotARepository,
-                _ => Error::storage(StorageOp::OpenRead, source),
-            })?;
-    let size = file
-        .size()
-        .map_err(|source| Error::storage(StorageOp::Len, source))?;
-    let len = usize::try_from(size)
-        .ok()
-        .filter(|&len| len <= MAX_CONFIG_LEN)
-        .ok_or(Error::Corrupt {
-            object: ObjectName::Config,
-            detail: "file is larger than the limit",
-        })?;
-    let mut bytes = vec![0; len];
-    file.read_exact_at(0, &mut bytes)
-        .map_err(|source| Error::storage(StorageOp::Read, source))?;
-    Ok(bytes)
+    files::read_file(storage, &ObjectName::Config, MAX_CONFIG_LEN).map_err(|error| match error {
+        Error::Missing { .. } => Error::NotARepository,
+        // The path leads to a file.
+        Error::Storage {
+            op: StorageOp::OpenRead,
+            source,
+        } if source.kind() == ErrorKind::NotADirectory => Error::NotARepository,
+        error => error,
+    })
 }
