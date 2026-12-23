@@ -97,7 +97,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test blob_pack`
 - Gate: host    Risk/notes: repository-level repair by record walk is not required in M1.
 
-#### T-03 — Manifest and region map layout          [ ] todo
+#### T-03 — Manifest and region map layout          [ ] committed, review pending
 - Type: slice
 - Requirements: FR-03, FR-18, FR-19, FR-20
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -318,3 +318,7 @@ Without commits, run T-01 to T-12 in id order.
 
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-23: plan created, 12 tasks, all todo.
+
+### Format gaps to settle before the M3 freeze (from T-03)
+- Say whether region map "bitmap length" counts padding (implemented: no).
+- Unenforced, no rule in format.md: partition_count vs stream count; duplicate raw-extent roles; duplicate partition numbers; allocation unit < sector size; "all sectors" content with unused units.
