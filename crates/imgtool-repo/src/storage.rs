@@ -1,0 +1,125 @@
+//! The file operations a repository needs.
+//!
+//! [`Storage`] is the boundary between the commit protocol and the outside world. It is
+//! implemented by [`LocalStorage`] and, in tests, by wrappers that inject faults. Methods
+//! return [`io::Error`]; `ErrorKind::StorageFull` and `ErrorKind::NotFound` keep their meaning.
+
+mod local;
+
+use std::fmt;
+use std::io;
+
+use imgtool_format::header::ObjectId;
+
+pub use local::LocalStorage;
+
+/// A kind of file that a repository can hold many of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    Pack,
+    Index,
+    Manifest,
+    Tombstone,
+    /// Unpublished files, left over if a writer was interrupted.
+    Tmp,
+}
+
+/// The name of a repository file. Names are built from ids, never from paths in file content.
+///
+/// The text form is the path relative to the repository, with `/` as separator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ObjectName {
+    Config,
+    Pack(ObjectId),
+    Index(ObjectId),
+    Manifest(ObjectId),
+    Tombstone(ObjectId),
+    Tmp(ObjectId),
+}
+
+impl fmt::Display for ObjectName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config => write!(f, "repo.cfg"),
+            Self::Pack(id) => write!(f, "packs/{:02x}/{id}.pack", id.as_bytes()[0]),
+            Self::Index(id) => write!(f, "index/{id}.idx"),
+            Self::Manifest(id) => write!(f, "manifests/{id}.man"),
+            Self::Tombstone(id) => write!(f, "tombstones/{id}.tomb"),
+            Self::Tmp(id) => write!(f, "tmp/{id}"),
+        }
+    }
+}
+
+/// A file found by [`Storage::list`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedObject {
+    pub name: ObjectName,
+    pub len: u64,
+}
+
+/// One of the two repository locks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockName {
+    Writer,
+    Readers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockMode {
+    Shared,
+    Exclusive,
+}
+
+/// Where a repository keeps its files.
+///
+/// Missing directories inside the repository are not an error: listing them gives nothing,
+/// writing creates them. If the repository directory itself is missing, every method fails.
+pub trait Storage: fmt::Debug + Send + Sync {
+    /// Creates `tmp/<id>` for writing. Fails if it exists.
+    fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>>;
+
+    /// Renames `tmp/<tmp>` to its final name. Fails with `ErrorKind::AlreadyExists`, changing
+    /// nothing, if that name is taken.
+    ///
+    /// The caller holds the exclusive writer lock, without which a name taken at the same
+    /// moment could be replaced, and has flushed and dropped the [`TmpFile`]. For a config or
+    /// manifest, whose appearance commits something, this also flushes the renamed file. If only
+    /// that flush fails, an error is returned although the file is in place.
+    fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()>;
+
+    fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>>;
+
+    /// Lists the files of one kind in no particular order, ignoring names that do not match
+    /// the format's pattern for that kind.
+    fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>>;
+
+    /// The length of a file in bytes.
+    fn len(&self, name: &ObjectName) -> io::Result<u64>;
+
+    fn remove(&self, name: &ObjectName) -> io::Result<()>;
+
+    /// Takes a lock without waiting. Returns `None` if another holder prevents it.
+    fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>>;
+}
+
+/// An unpublished file being written.
+pub trait TmpFile: io::Write + Send {
+    /// Flushes everything written so far to stable storage.
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+/// A file opened for reading.
+pub trait ReadFile: Send {
+    /// The length of the file in bytes.
+    fn size(&self) -> io::Result<u64>;
+
+    /// Fills `buf` from `offset`; fails if the file ends before that.
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+}
+
+/// A held lock, released on drop.
+pub trait LockHandle: Send {
+    /// Writes to the lock file and flushes it. An error means the lock may be lost, for
+    /// example because the connection to the server was interrupted. Needs an exclusive lock.
+    fn confirm(&mut self) -> io::Result<()>;
+}

@@ -61,6 +61,8 @@ Starts every file except lock files.
 
 Unknown tag: rejected if critical, skipped otherwise. A non-repeatable section appearing twice is rejected.
 
+Known sections are written in the order of the table that defines them (section 8 for the manifest), and repeated ones by ascending stream index where they have one. Any other order is rejected, as is a known section whose critical flag differs from the table. Unknown sections may appear anywhere. A parser keeps the minor version and the compatible flags it read. Therefore a file without unknown sections re-encodes to identical bytes.
+
 **Config section, tag 100, critical, 24 bytes**
 
 | Off | Size | Field |

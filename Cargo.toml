@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/imgtool-format", "crates/imgtool-repo"]
+# Built by cargo-fuzz with nightly.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+imgtool-format = { path = "crates/imgtool-format" }
+blake3 = { version = "1.8.9", default-features = false }
+getrandom = { version = "0.4.4", default-features = false, features = ["std"] }
+thiserror = { version = "2.0.24", default-features = false, features = ["std"] }
+# Default features are off so that decoders for legacy frames are not built.
+zstd = { version = "0.14.6", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std", "bit-set"] }
+tempfile = "3.27.0"
+
+[workspace.lints.clippy]
+cognitive_complexity = "warn"
+excessive_nesting = "warn"
+too_many_lines = "warn"
+
+# Hashing and compression are unusably slow unoptimised. The test profile inherits this.
+[profile.dev.package."*"]
+opt-level = 3

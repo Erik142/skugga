@@ -1,0 +1,88 @@
+//! The error type of all repository operations.
+
+use std::io;
+
+use imgtool_format::blob::BlobId;
+use imgtool_format::{Feature, FormatError};
+
+use crate::storage::ObjectName;
+
+/// Why a repository operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid argument: {detail}")]
+    InvalidArgument { detail: &'static str },
+    /// A repository can only be created in an empty directory.
+    #[error("the directory is not empty")]
+    NotEmpty,
+    #[error("the directory does not contain a repository")]
+    NotARepository,
+    #[error("the operation was cancelled")]
+    Cancelled,
+    /// Another process is using the repository.
+    #[error("the repository is locked by another process")]
+    Locked,
+    #[error("not supported by this version: {what}")]
+    Unsupported { what: Feature },
+    #[error("{object} is damaged: {detail}")]
+    Corrupt {
+        object: ObjectName,
+        detail: &'static str,
+    },
+    #[error("missing: {object}")]
+    Missing { object: MissingObject },
+    #[error("the storage is full")]
+    StorageFull,
+    #[error("storage operation {op:?} failed")]
+    Storage { op: StorageOp, source: io::Error },
+    /// The operating system could not supply random bytes for an identifier.
+    #[error("no random data available")]
+    RandomSource { source: io::Error },
+}
+
+impl Error {
+    /// Classifies a failed storage operation.
+    pub(crate) fn storage(op: StorageOp, source: io::Error) -> Self {
+        match source.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::StorageFull,
+            _ => Self::Storage { op, source },
+        }
+    }
+
+    /// Adds the name of the file that was parsed or built.
+    pub(crate) fn format(object: ObjectName, error: FormatError) -> Self {
+        match error {
+            FormatError::InvalidArgument { detail } => Self::InvalidArgument { detail },
+            FormatError::Unsupported { what } => Self::Unsupported { what },
+            FormatError::Corrupt { detail } => Self::Corrupt { object, detail },
+        }
+    }
+}
+
+/// What a [`Error::Missing`] refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MissingObject {
+    /// A file that another file refers to.
+    #[error("{0}")]
+    File(ObjectName),
+    /// A blob that no index lists.
+    #[error("blob {0}")]
+    Blob(BlobId),
+}
+
+/// The step at which the storage failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageOp {
+    CreateDirectory,
+    CreateTmp,
+    Write,
+    Flush,
+    Publish,
+    OpenRead,
+    Read,
+    List,
+    Len,
+    Remove,
+    Lock,
+    ConfirmLock,
+}

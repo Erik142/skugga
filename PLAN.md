@@ -49,7 +49,7 @@ Without commits, run T-01 to T-12 in id order.
 
 ### Tasks
 
-#### T-01 — Walking skeleton: create and reopen a repository          [ ] todo
+#### T-01 — Walking skeleton: create and reopen a repository          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-02, FR-03, FR-19, FR-20, BR-02, NFR-03, NFR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

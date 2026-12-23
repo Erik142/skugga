@@ -1,0 +1,233 @@
+//! Storage in a directory: a local disk, a mounted share or a UNC path.
+
+use std::fs::{self, DirEntry, File, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use imgtool_format::header::ObjectId;
+
+use super::{
+    ListedObject, LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile, Storage,
+    TmpFile,
+};
+use crate::error::{Error, StorageOp};
+
+/// A repository directory on a file system.
+#[derive(Debug)]
+pub struct LocalStorage {
+    root: PathBuf,
+}
+
+impl LocalStorage {
+    /// Uses an existing repository directory. Nothing is accessed yet.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Prepares a directory for a new repository: it must be empty, and is created if absent.
+    ///
+    /// The parent must exist, so that the path of a share that is not mounted is refused
+    /// instead of being created on the local disk.
+    pub fn new_empty(root: impl Into<PathBuf>) -> Result<Self, Error> {
+        let root = root.into();
+        let entries = match fs::read_dir(&root) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                create_dir_if_absent(&root)
+                    .map_err(|source| Error::storage(StorageOp::CreateDirectory, source))?;
+                fs::read_dir(&root)
+            }
+            result => result,
+        };
+        let mut entries = entries.map_err(|source| Error::storage(StorageOp::List, source))?;
+        if entries.next().is_some() {
+            return Err(Error::NotEmpty);
+        }
+        Ok(Self { root })
+    }
+
+    fn path(&self, name: &ObjectName) -> PathBuf {
+        self.resolve(&name.to_string())
+    }
+
+    fn resolve(&self, relative: &str) -> PathBuf {
+        let mut path = self.root.clone();
+        path.extend(relative.split('/'));
+        path
+    }
+
+    /// Creates the directories between the repository and `path`, but never the repository
+    /// directory itself: if a share disappears, nothing may be created in its place.
+    fn create_parents(&self, path: &Path) -> io::Result<()> {
+        let parents: Vec<_> = path
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != self.root)
+            .collect();
+        parents.into_iter().rev().try_for_each(create_dir_if_absent)
+    }
+
+    /// The entries of all directories that can hold files of this kind.
+    fn candidates(&self, kind: ObjectKind) -> io::Result<Vec<DirEntry>> {
+        let directory = match kind {
+            ObjectKind::Pack => return pack_entries(&self.root.join("packs")),
+            ObjectKind::Index => "index",
+            ObjectKind::Manifest => "manifests",
+            ObjectKind::Tombstone => "tombstones",
+            ObjectKind::Tmp => "tmp",
+        };
+        entries(&self.root.join(directory))
+    }
+
+    /// Recognises a file of the given kind, or returns `None` if its name does not match.
+    fn identify(&self, entry: &DirEntry, kind: ObjectKind) -> io::Result<Option<ListedObject>> {
+        let path = entry.path();
+        // The comparison below decides; this only has to find the id.
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        let Some(id) = stem.and_then(ObjectId::from_hex) else {
+            return Ok(None);
+        };
+        let name = match kind {
+            ObjectKind::Pack => ObjectName::Pack(id),
+            ObjectKind::Index => ObjectName::Index(id),
+            ObjectKind::Manifest => ObjectName::Manifest(id),
+            ObjectKind::Tombstone => ObjectName::Tombstone(id),
+            ObjectKind::Tmp => ObjectName::Tmp(id),
+        };
+        let metadata = entry.metadata()?;
+        if self.path(&name) != path || !metadata.is_file() {
+            return Ok(None);
+        }
+        let len = metadata.len();
+        Ok(Some(ListedObject { name, len }))
+    }
+}
+
+/// The entries of a directory; none if it does not exist.
+fn entries(directory: &Path) -> io::Result<Vec<DirEntry>> {
+    match fs::read_dir(directory) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        result => result?.collect(),
+    }
+}
+
+/// The entries of the directories below `packs/`.
+fn pack_entries(packs: &Path) -> io::Result<Vec<DirEntry>> {
+    let mut found = Vec::new();
+    for directory in entries(packs)? {
+        if directory.file_type()?.is_dir() {
+            found.extend(entries(&directory.path())?);
+        }
+    }
+    Ok(found)
+}
+
+fn create_dir_if_absent(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
+impl Storage for LocalStorage {
+    fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
+        let path = self.path(&ObjectName::Tmp(*id));
+        self.create_parents(&path)?;
+        Ok(Box::new(File::create_new(path)?))
+    }
+
+    fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
+        let target = self.path(name);
+        self.create_parents(&target)?;
+        // A rename may replace its target, and this check does not prevent that by itself. The
+        // caller's writer lock keeps other processes from taking the name in between.
+        match fs::symlink_metadata(&target) {
+            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target)?;
+        match name {
+            // Flushing needs write access on Windows; the content is not modified.
+            ObjectName::Config | ObjectName::Manifest(_) => {
+                OpenOptions::new().write(true).open(&target)?.sync_all()
+            }
+            ObjectName::Pack(_)
+            | ObjectName::Index(_)
+            | ObjectName::Tombstone(_)
+            | ObjectName::Tmp(_) => Ok(()),
+        }
+    }
+
+    fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
+        Ok(Box::new(File::open(self.path(name))?))
+    }
+
+    fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>> {
+        // A share that disappeared must not look like a repository without files.
+        fs::metadata(&self.root)?;
+        let mut found = Vec::new();
+        for entry in self.candidates(kind)? {
+            found.extend(self.identify(&entry, kind)?);
+        }
+        Ok(found)
+    }
+
+    fn len(&self, name: &ObjectName) -> io::Result<u64> {
+        Ok(fs::metadata(self.path(name))?.len())
+    }
+
+    fn remove(&self, name: &ObjectName) -> io::Result<()> {
+        fs::remove_file(self.path(name))
+    }
+
+    fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
+        let path = self.resolve(match name {
+            LockName::Writer => "locks/writer",
+            LockName::Readers => "locks/readers",
+        });
+        self.create_parents(&path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let result = match mode {
+            LockMode::Shared => file.try_lock_shared(),
+            LockMode::Exclusive => file.try_lock(),
+        };
+        match result {
+            Ok(()) => Ok(Some(Box::new(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+impl TmpFile for File {
+    fn sync(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+impl ReadFile for File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.seek(SeekFrom::Start(offset))?;
+        self.read_exact(buf)
+    }
+}
+
+impl LockHandle for File {
+    fn confirm(&mut self) -> io::Result<()> {
+        self.seek(SeekFrom::Start(0))?;
+        self.write_all(&[0])?;
+        self.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests;
