@@ -165,7 +165,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test commit`
 - Gate: host    Risk/notes: the largest task. Limit checks may be tested through injected lower limits.
 
-#### T-07 — Session guards: locks, cancel, leftovers, newer minor version          [ ] committed, review pending
+#### T-07 — Session guards: locks, cancel, leftovers, newer minor version          [x] done
 - Type: slice
 - Requirements: FR-04, FR-14, FR-15, FR-16, FR-17
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
@@ -200,7 +200,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test damage`
 - Gate: host    Risk/notes: public signatures from T-06 do not change.
 
-#### T-09 — Interruption keeps earlier backups          [ ] committed, review pending
+#### T-09 — Interruption keeps earlier backups          [x] done
 - Type: slice
 - Requirements: FR-11, FR-21, BR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
@@ -250,7 +250,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test conformance`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`; `git status --porcelain crates/imgtool-repo/tests/data` is unchanged by a test run
 - Gate: host    Risk/notes: the golden repository holds small synthetic data only; git does not keep its empty directories.
 
-#### T-12 — Fuzz all M1 parsers and close the milestone          [ ] todo
+#### T-12 — Fuzz all M1 parsers and close the milestone          [x] done (30 min fuzz rerun outstanding)
 - Type: security
 - Requirements: FR-18, NFR-03, NFR-04, NFR-05, NFR-06
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -318,6 +318,7 @@ Without commits, run T-01 to T-12 in id order.
 
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-23: plan created, 12 tasks, all todo.
+- 2026-12-23: T-07, T-09, T-12 markers corrected after final M1 QA; the 30 min fuzz rerun after the parse_sealed change is outstanding.
 
 ### Format gaps to settle before the M3 freeze (from T-03)
 - Say whether region map "bitmap length" counts padding (implemented: no).
@@ -332,3 +333,306 @@ Without commits, run T-01 to T-12 in id order.
 - Part 2 gate: `tmp/` is checked for being a link and then used by path. Someone who can write to the repository can swap it in between, which matters once an elevated service does the writing.
 - Minors not fixed: unindexed packs from sessions under 8 GiB are never reused; parent directory not fsynced after rename on Unix; index batching duplicated (rebuild/pack_writer); mem_index public only for a test; FIFO at locks/readers would hang a reader; SessionReport.blobs_seen misses blobs skipped via contains; locks/ check-then-use race.
 - NFR-05 30-minute fuzz runs predate the parse_sealed change; only 30 s smoke since.
+
+---
+
+## Plan: Read disk layout and used space from raw images          spec: reqs/disk-layout.md   planned: 2026-12-23   status: planned
+
+Milestone 2, part 1 of 4. Design: [architecture](docs/architecture.md) (sections 2, 3, 4, 6, 13), [format](docs/format.md) (sections 8, 9, 12), [test plan](docs/test-plan.md) (sections 3, 4). Engineer for every task: `implementer`. Task ids continue from milestone 1.
+
+### Assumptions / open risks
+
+Approvals relayed for this plan: spec approved with its defaults; `ntfs-3g` may be installed only inside a throwaway `debian:bookworm` container (Q1). No commits are permitted, so all tasks run sequentially in one working tree.
+
+Gaps filled by assumption (change them here if wrong)
+- A13 The GPT parser lives in `imgtool-format`. The NTFS parser, `BlockSource` (read side, plus a memory source) and the engine `Error` live in a new crate `imgtool-engine`, which architecture section 2 adds in M2. It does not depend on `imgtool-repo` yet.
+- A14 The engine `Error` has only the variants this feature needs: `InvalidArgument`, `Unsupported{what}`, `InvalidTable{table, detail}`, `Source{offset, source}`. image-backup adds the rest. Exit code 1 (BR-05) is verified there, as there is no CLI yet.
+- A15 A sector size other than 512 or 4096 given by the caller is `InvalidArgument`. With a size given, only that size is examined.
+- A16 NTFS is recognised by the OEM id `NTFS    ` and BitLocker by `-FVE-FS-`, both at offset 3 of the partition. Anything else is unknown.
+- A17 "Allocation unit is at least the logical sector size" applies to every stream, as the format.md change table puts it in section 8, not only to GPT disks.
+- A18 Backups written by M1 code with placeholder tables are listed as damaged afterwards. The format is experimental, so there is no migration.
+- A19 No new dependency: CRC32 is written by hand. Test builders for GPT and NTFS images share no code with the parsers, including their own CRC32.
+
+Risks
+- Fixtures: creating fragmented and compressed files needs a FUSE mount, so the container needs `--device /dev/fuse --cap-add SYS_ADMIN` (possibly `--security-opt apparmor:unconfined`), plus network for the image and `apt`. Docker Desktop is running. If a mount is refused, T-14 stops and reports; it does not use `--privileged` without asking.
+- ntfs-3g empties `$LogFile`, so F1 to F6 cover only the all-0xFF case of BR-03. The restart-page cases rest on test-built images, which can share a misunderstanding with the parser. Windows volumes are not verified until M3.
+- NFR-01: the synthetic bitmap is 2 GiB and workspace crates are not optimised in the test profile. A bit-by-bit loop will make the suite too slow.
+- Without commits there is no per-task rollback and no worktree. T-17 deletes and rewrites the tracked golden repository (recoverable from the M1 commits).
+- Linux: the spec wants FR-01 to FR-17 tested there too. The SSH name of the Linux host is not known (image-backup Q4), so Linux stays NOT VERIFIED.
+
+### M1 code that changes
+| Where | Change | Task |
+|---|---|---|
+| `format/src/manifest/codes.rs`, `check.rs` | Source kind 3, consistency 4 | T-16 |
+| `format/src/region_map.rs`, `manifest.rs` (`Stream::region_shape`) | An "all sectors" stream refuses unused units | T-16 |
+| `fuzz/fuzz_targets/fuzz_region_map.rs`, `fuzz/examples/seed_corpus.rs` | Cover the all-sectors shape | T-16 |
+| `format/tests/conformance.rs` (`any_codes`, `any_manifest`, limit and sample builders), `manifest_map.rs`, manifest unit tests | Disk manifests need valid tables, unique entry numbers and matching counts; streams not stored need consistency 0 | T-17 |
+| `repo/tests/golden.rs`, `tests/data/golden/**` | Real GPT; the not-stored stream uses consistency 0 instead of VSS; regenerated once | T-17 |
+| `format/src/manifest/check.rs`, `manifest.rs` (module doc) | BR-04 replaces "at most two extents, inside the disk" | T-18 |
+| `format/src/lib.rs`, workspace `Cargo.toml` | Module `gpt`; member `imgtool-engine` | T-13 |
+
+`repo/src/**` needs no change: the check sits in manifest parsing, which commit, read-back and list already call.
+
+### Definition of Done (all tasks)
+- Code formatted, linted and builds; task acceptance tests written first and passing, with exactly the test names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; docs updated; no secrets; no commits.
+- **GATE** (run from the repository root after every task):
+  `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+  (T-13 adds a crate, so its first build runs without `--locked`.)
+- A named test that does not appear in the test output counts as a failure.
+- After T-13, no task edits a `Cargo.toml` under `crates/`, the workspace manifest or any `lib.rs`. A task that needs to stops and reports.
+- All tasks must not touch `reqs/**`, or `docs/**` unless listed as owned.
+- Paths below: `format/`, `repo/`, `engine/` mean `crates/imgtool-format/`, `crates/imgtool-repo/`, `crates/imgtool-engine/`.
+
+### Execution order
+Walking skeleton: T-13. Parallel groups: none (one working tree). Run T-13 to T-24 in id order.
+Critical path: T-13 -> T-15 -> T-17 -> T-18 -> T-23 -> T-24. NTFS chain: T-13 -> T-19 -> T-20 -> T-21 -> T-22 -> T-23; T-20 also needs T-14.
+If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS chain (T-19 to T-22) own disjoint files.
+
+### Tasks
+
+#### T-13 — Walking skeleton: read the layout of a valid GPT image          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-02, FR-06
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted input, and it fixes the public API of a new crate
+- Depends on: none
+- Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `engine/**`, `format/Cargo.toml`, `format/src/lib.rs`, `format/src/gpt.rs` and `src/gpt/`, `format/tests/support/gpt_builder.rs`, `docs/architecture.md` (sections 2, 3, 6)     Must not touch: `repo/**`, `format/src/{manifest,region_map}*`, `fuzz/**`
+- Context: proves the whole path (new crate, GPT parser in `format`, engine over a byte source, test builder). The parser does no I/O: it takes bytes and says which range it needs next, so that T-18 can run it on the two raw extents alone.
+- Setup: `engine` has `#![forbid(unsafe_code)]`, depends on `imgtool-format` and `thiserror`, dev `proptest` and `zstd`. All modules declared as stubs: `{error, source, layout, probe, ntfs/{boot, record, runlist, bitmap, volume, logfile}}`.
+- Acceptance criteria (verifiable):
+  - [ ] AC-01 `reads_partitions_of_gpt_image`: three partitions with an unused entry between them give every FR-01 field as built, with the entry numbers kept.
+  - [ ] AC-02 `detects_sector_size_from_gpt_position`: 512-byte and 4096-byte images, without a hint, each return their size.
+  - [ ] AC-07 `returns_gpt_tables_verbatim`: with non-zero reserved bytes, both extents equal the image bytes at their offsets; the primary starts at 0 and ends with the entries, the backup runs from its entries to the end of its header.
+  - [ ] CRC32 matches the published check value for `123456789` (0xCBF43926).
+  - [ ] A failing source gives `Source` with the offset. A header or entry count that is out of range returns a typed error before anything is allocated.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_layout`
+- Gate: host    Risk/notes: the builder computes its CRC32 itself (A19).
+
+#### T-14 — NTFS fixtures F1 to F6 from ntfs-3g          [ ] todo
+- Type: enabling (enables AC-08; the only reference that does not come from our own code)
+- Requirements: NFR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — no prior pattern, and every later NTFS result is judged against these files
+- Depends on: T-13
+- Files owned (may modify): `tools/**`, `engine/tests/data/ntfs/**`, `engine/tests/ntfs_fixtures.rs`, `.gitattributes`, `docs/test-plan.md` (fixture item only)     Must not touch: `crates/*/src/**`
+- Context: spec Acceptance Criteria preamble and Q1. Risk first: whether the container can mount with FUSE is unknown.
+- Setup: `tools/make-ntfs-fixtures.sh` runs `docker run --rm` on `debian:bookworm`; `ntfs-3g` is installed inside only; the container mounts a fresh output directory, not the repository. Nothing is installed on the Mac.
+- Fixtures: F1 512 B clusters, F2 4 KiB, F3 64 KiB, F4 fragmented, F5 at least 95 % full, F6 compressed files (cluster size 4 KiB or less, as NTFS requires). Each: `<name>.img.zst`, the `ntfscat --inode 6` output, and a text file with cluster size, serial number and cluster count recorded by the ntfs tools.
+- Acceptance criteria (verifiable):
+  - [ ] The script runs `ntfsclone` on each volume and fails if `$Bitmap` and the clusters of the files disagree.
+  - [ ] `fixtures_are_complete`: all six decompress, carry the NTFS boot signature, and have a bitmap covering the recorded cluster count.
+  - [ ] Each fixture shows its property (fragment count, fill level, compressed attribute), printed by the script and reported.
+  - [ ] All committed files under `tests/data/ntfs` total at most 5 MiB.
+- Verification: `tools/make-ntfs-fixtures.sh` -> exit 0 (run once); `cargo test --locked -p imgtool-engine --test ntfs_fixtures`; `du -sk crates/imgtool-engine/tests/data/ntfs` at most 5120
+- Gate: host    Risk/notes: see the FUSE risk. A rerun gives new serial numbers, so all files of one run are kept together.
+
+#### T-15 — Refuse inconsistent, ambiguous and non-GPT images          [ ] todo
+- Type: slice
+- Requirements: FR-03, FR-04, FR-05, BR-01, BR-05
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted input with many cross-field rules
+- Depends on: T-13
+- Files owned (may modify): `format/src/gpt*`, `format/tests/support/gpt_builder.rs`, `engine/src/{layout,error}.rs`, `engine/tests/gpt_refusals.rs`     Must not touch: `repo/**`, `format/src/{manifest,region_map}*`
+- Context: spec BR-01, BR-05 and Error Cases. No repair from the backup table.
+- Acceptance criteria (verifiable):
+  - [ ] AC-03 `ambiguous_sector_size_needs_a_choice`: valid headers for both sizes give `InvalidArgument`; with an explicit size the image is parsed.
+  - [ ] AC-04 `refuses_inconsistent_gpt`: one table row per item of BR-01, checksums corrected where the checksum is not the item, plus an image cut off before its backup table; each row asserts the BR-05 error and `table`.
+  - [ ] AC-05 `accepts_backup_gpt_before_the_end`: 1 MiB appended after the backup table is accepted.
+  - [ ] AC-06 `refuses_image_without_gpt`: MBR disk, bare NTFS volume, empty file and 100 bytes each give `Unsupported` naming what was found.
+  - [ ] Every `Unsupported` row of BR-05 (0 and 129 used entries, partition above 64 TiB, table above 1 MiB, length no multiple of the sector size) has a test at and above its boundary; LBA and size arithmetic is checked.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_refusals`
+- Gate: host    Risk/notes: each table row must fail for its own reason, not for an earlier rule.
+
+#### T-16 — Manifest records image files; "all sectors" maps have no unused unit          [ ] todo
+- Type: slice
+- Requirements: FR-14, FR-16
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — format contract with M1 readers and writers
+- Depends on: T-13
+- Files owned (may modify): `format/src/manifest/{codes,check}.rs`, `format/src/manifest/tests*`, `format/src/manifest.rs`, `format/src/region_map*`, `format/tests/image_source.rs`, `repo/tests/all_sectors.rs`, `fuzz/fuzz_targets/fuzz_region_map.rs`, `fuzz/examples/seed_corpus.rs`, `docs/format.md` (sections 8 codes, 9)     Must not touch: `repo/src/**`, `repo/tests/data/**`, `format/src/gpt*`
+- Context: spec "Required document changes". Keep `RegionShape::new` as it is and mark the all-sectors case on the shape, so that existing callers stay unchanged.
+- Acceptance criteria (verifiable):
+  - [ ] AC-14 `image_source_round_trips_in_manifest`: source kind 3 with consistency 4 is returned after encode and parse; consistency 4 with another source kind is rejected, as `InvalidArgument` when building and `Corrupt` when reading.
+  - [ ] Source kind 3 requires partition style GPT, and consistency 4 on every stored stream.
+  - [ ] AC-16 `rejects_unused_unit_in_all_sectors_stream`: a commit using such a map is refused and no backup appears; parsing it with the stream's shape gives `Corrupt`.
+  - [ ] The golden repository still reads unchanged.
+- Verification: GATE; `cargo test --locked -p imgtool-format --test image_source`; `cargo test --locked -p imgtool-repo --test all_sectors --test golden`; `cargo +nightly fuzz build`
+- Gate: host    Risk/notes: "not stored has consistency 0" waits for T-17, because the current golden repository breaks it.
+
+#### T-17 — Move M1 test data onto real GPT tables and regenerate the golden repository          [ ] todo
+- Type: enabling (enables AC-15; no rule changes)
+- Requirements: FR-15
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — test data rework with the builder and parser in place
+- Depends on: T-15, T-16
+- Files owned (may modify): `format/tests/{conformance,manifest_map,image_source}.rs`, `format/tests/support/gpt_builder.rs`, `format/src/manifest/tests*`, `repo/tests/{golden,all_sectors}.rs`, `repo/tests/data/golden/**`     Must not touch: any `src/**` except the manifest test modules
+- Context: spec "Effect on M1". Done before the rule, so that T-18 changes behaviour against data already known to be valid.
+- Acceptance criteria (verifiable):
+  - [ ] Every GPT manifest that a test expects to be accepted carries one raw extent of each role that the GPT parser accepts, with disk GUID, partition count, entry numbers and stream fields equal to the tables; `golden_repository_is_readable` and the round-trip generator assert this.
+  - [ ] Streams that are not stored have consistency 0.
+  - [ ] No test is removed or loosened; the limit and damage tests still fail for their stated reason.
+  - [ ] The golden directory is removed and regenerated once; a later test run leaves it unchanged.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test golden -- --ignored` (once, after removing the directory); `cargo test --locked -p imgtool-repo --test golden`; `cargo test --locked -p imgtool-format`
+- Gate: host    Risk/notes: regeneration replaces tracked files.
+
+#### T-18 — Reject a manifest that contradicts its partition table          [ ] todo
+- Type: slice
+- Requirements: FR-15, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — the gate before any restore, on untrusted input
+- Depends on: T-17
+- Files owned (may modify): `format/src/manifest.rs`, `format/src/manifest/**`, `format/src/gpt*` (entry points over the two extents), `format/tests/manifest_gpt.rs`, `format/tests/support/gpt_builder.rs`, `repo/tests/alloc_limits.rs`, `docs/format.md` (section 8)     Must not touch: `repo/src/**`, `repo/tests/data/**`, `engine/**`
+- Context: the first M2 gate of milestone 1. The check belongs to `check::content`, so both `Manifest::new` and `Manifest::parse` run it and no caller can skip it.
+- Acceptance criteria (verifiable):
+  - [ ] AC-15 `rejects_manifest_that_contradicts_its_gpt`: one row per item of BR-04 with a correct trailer; each gives `Corrupt` when parsed and `InvalidArgument` when built, and asserts its reason.
+  - [ ] Rows include: missing, duplicated and extra extent; primary not at offset 0; broken table CRC; wrong disk GUID; count mismatch; two streams with one entry number; each compared field; extent overlapping a stream; allocation unit below the sector size.
+  - [ ] A volume manifest with any raw extent is rejected.
+  - [ ] Parsing a GPT manifest with a 1 MiB table stays within 4 times the file size plus 1 MiB of heap.
+- Verification: GATE; `cargo test --locked -p imgtool-format --test manifest_gpt`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`
+- Gate: host    Risk/notes: the golden repository must pass without being regenerated again.
+
+#### T-19 — Recognise the file system of a partition          [ ] todo
+- Type: slice
+- Requirements: FR-07, FR-13
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — untrusted input parsing
+- Depends on: T-13
+- Files owned (may modify): `engine/src/probe*`, `engine/src/ntfs/boot*`, `engine/tests/ntfs_detect.rs`, `engine/tests/support/ntfs_builder.rs`     Must not touch: `format/**`, `repo/**`
+- Context: the answer is NTFS (cluster size, serial number), BitLocker (encrypted) or unknown.
+- Acceptance criteria (verifiable):
+  - [ ] AC-13 `bitlocker_volume_is_recognised`: a `-FVE-FS-` boot sector is reported as encrypted, not unknown.
+  - [ ] An NTFS boot sector returns cluster size and serial number, including the negative encodings of cluster and record size.
+  - [ ] Unknown content and a partition shorter than a boot sector are unknown, not an error.
+  - [ ] A read error gives `Source` with the offset in the image.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_detect`
+- Gate: host    Risk/notes: cluster size comes from AC-08's reference in T-20.
+
+#### T-20 — Used clusters from `$Bitmap`, read piecewise          [ ] todo
+- Type: slice
+- Requirements: FR-07, FR-08, FR-09, FR-12, NFR-01
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted on-disk structures and a hard memory limit
+- Depends on: T-14, T-19
+- Files owned (may modify): `engine/src/{probe,error}*`, `engine/src/ntfs/{boot,record,runlist,bitmap,volume}*`, `engine/tests/{ntfs_allocation,ntfs_memory}.rs`, `engine/tests/support/**`     Must not touch: `format/**`, `repo/**`, `engine/tests/data/**`
+- Context: record 6 is found through the run list of `$MFT`. The result is either "used ranges", queried for a window of the partition, or "all used" with a reason; NFR-01 settles this interface now. Not safe to use until T-21 and T-22 are done.
+- Acceptance criteria (verifiable):
+  - [ ] AC-08 `ntfs_used_clusters_match_reference`: for F1 to F6 cluster size, serial number and used clusters equal the recorded ones; no test-built image is used.
+  - [ ] AC-09 `space_after_last_cluster_is_used`: for a partition one sector and one 1 MiB longer than its volume, everything after the last whole cluster is used.
+  - [ ] AC-12 `read_error_is_not_a_fallback`: a source failing while `$Bitmap` is read gives `Source` with the offset.
+  - [ ] NFR-01 `allocation_memory_is_bounded`: a synthetic 64 TiB volume of 4 KiB clusters is read with at most 4 MiB peak heap (counting allocator, own test binary).
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_allocation`; `cargo test --locked -p imgtool-engine --test ntfs_memory -- --nocapture` (prints peak bytes and run time)
+- Gate: host    Risk/notes: if a fixture disagrees, fix the parser, never the reference.
+
+#### T-21 — Doubtful NTFS metadata means "all used"          [ ] todo
+- Type: slice
+- Requirements: FR-10, BR-02
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a missed case loses data silently
+- Depends on: T-20
+- Files owned (may modify): `engine/src/probe*`, `engine/src/ntfs/{boot,record,runlist,bitmap,volume}*`, `engine/tests/ntfs_doubt.rs`, `engine/tests/support/**`     Must not touch: `format/**`, `repo/**`
+- Context: BR-02. Valid structures outside the rules, such as an attribute list on `$Bitmap`, also give the fallback (A-01).
+- Acceptance criteria (verifiable):
+  - [ ] AC-10 `doubtful_ntfs_metadata_means_all_used`: one row per item of BR-02; each returns "all used" and asserts its reason. The unchanged base volume returns its bitmap, so no row passes by accident.
+  - [ ] Rows include: sector size mismatch, bad cluster size, volume above its partition, record 6 unused or failing fixup, data resident, compressed, sparse or encrypted, run outside the volume, short valid length, each of the three self-check clusters unmarked, attribute list.
+  - [ ] A read error in any row stays `Source`, not a fallback.
+  - [ ] F1 to F6 still give their clusters.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_doubt --test ntfs_allocation`
+- Gate: host    Risk/notes: all checks finish before "used ranges" is returned.
+
+#### T-22 — A volume not closed cleanly is stored in full          [ ] todo
+- Type: slice
+- Requirements: FR-11, FR-12, BR-03, BR-06
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a wrong "clean" loses data silently
+- Depends on: T-21
+- Files owned (may modify): `engine/src/probe*`, `engine/src/ntfs/{record,runlist,volume,logfile}*`, `engine/tests/ntfs_clean.rs`, `engine/tests/support/**`, `docs/architecture.md` (section 4)     Must not touch: `format/**`, `repo/**`
+- Context: dirty flag in `$Volume` and both restart pages of `$LogFile`. Stricter than ntfs-3g on purpose. `hiberfil.sys` is not examined.
+- Acceptance criteria (verifiable):
+  - [ ] AC-11 `unclean_ntfs_volume_means_all_used`: every row of the spec table; the first three return the clusters of `$Bitmap`, all others "all used" with that reason.
+  - [ ] Equal `current_lsn` takes the first page; offsets or lengths outside a page mean not clean.
+  - [ ] An empty log is checked over its whole length in fixed-size pieces; NFR-01 still holds.
+  - [ ] A read error in `$Volume` or `$LogFile` gives `Source`.
+  - [ ] F1 to F6 are clean and still give their clusters.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_clean --test ntfs_allocation --test ntfs_memory`
+- Gate: host    Risk/notes: that Windows always leaves one of these signs is unverified until M3.
+
+#### T-23 — Arbitrary disk bytes never panic; fuzz targets for GPT and NTFS          [ ] todo
+- Type: security
+- Requirements: FR-17, NFR-02
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — the fuzz harness and property patterns exist
+- Depends on: T-18, T-22
+- Files owned (may modify): `engine/tests/disk_never_panic.rs`, `engine/tests/support/**`, `fuzz/**`, `format/src/**` and `engine/src/**` (fixes and regression tests only), `docs/test-plan.md` (section 4)     Must not touch: `repo/src/**`
+- Context: test plan section 4. New targets `fuzz_gpt`, `fuzz_ntfs_boot`, `fuzz_ntfs_bitmap` (also `$MFT`, `$Volume`, `$LogFile` records), each with a mode that corrects checksums or fixups. `fuzz_manifest` gets a mode that also corrects the GPT CRCs inside the raw extents, or it never gets past BR-04.
+- Acceptance criteria (verifiable):
+  - [ ] AC-17 `arbitrary_disk_bytes_never_panic` (property): arbitrary bytes, and valid images with random changes and corrected checksums, give a layout, a fallback or a typed error.
+  - [ ] All ten targets build; the new and changed ones run 60 s without a finding and show accepted inputs in the checksum mode.
+  - [ ] Seeds for the new targets come from the test builders or fixtures.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test disk_never_panic`; `cargo +nightly fuzz build`; `cargo +nightly fuzz run <target> -- -max_total_time=60`
+- Gate: host    Risk/notes: every crash gets a regression test.
+
+#### T-24 — 30-minute fuzz runs and close          [ ] todo
+- Type: security
+- Requirements: NFR-02, NFR-03, NFR-04
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — runs and inspections; findings may need a fix
+- Depends on: T-23
+- Files owned (may modify): `fuzz/**`, `crates/*/src/**` and `crates/*/tests/**` (fixes and regression tests only, not `tests/data/**`)     Must not touch: `reqs/**`, `docs/**`
+- Context: NFR-02 names five targets. All ten run, because the M1 runs predate the last parser change (spec Risks).
+- Acceptance criteria (verifiable):
+  - [ ] All ten targets run 1800 s without a finding, seeded corpora; each final libFuzzer line is reported. A target not run is NOT VERIFIED.
+  - [ ] A crash gets a regression test, and its target reruns for the full 1800 s, as do targets sharing the changed parser.
+  - [ ] NFR-03: the parsers contain no `unsafe`, file access or OS `cfg`.
+  - [ ] NFR-04: fixtures at most 5 MiB; `cargo test` passes offline without a container or NTFS tool; its run time is reported.
+  - [ ] Linux is reported as NOT VERIFIED unless the host was used.
+- Verification: GATE; for each target `cargo +nightly fuzz run <target> -- -max_total_time=1800` (background, up to 10 in parallel); `time cargo test --locked --offline`; `grep -rnE "unsafe |std::(fs|os|net)|cfg\((windows|unix|target_os)" crates/imgtool-format/src crates/imgtool-engine/src` prints nothing; `du -sk crates/imgtool-engine/tests/data/ntfs`
+- Gate: host    Risk/notes: about five CPU hours of fuzzing.
+
+### Traceability
+| Requirement | Tasks | Verified by (test/procedure) |
+|---|---|---|
+| FR-01 | T-13 | AC-01 |
+| FR-02 | T-13 | AC-02 |
+| FR-03 | T-15 | AC-03 |
+| FR-04 | T-15 | AC-04, AC-05 |
+| FR-05 | T-15 | AC-06 |
+| FR-06 | T-13 | AC-07 |
+| FR-07 | T-19, T-20 | AC-08 |
+| FR-08 | T-20 | AC-08 |
+| FR-09 | T-20 | AC-09 |
+| FR-10 | T-21 | AC-10 |
+| FR-11 | T-22 | AC-11 |
+| FR-12 | T-20, T-21, T-22 | AC-12 |
+| FR-13 | T-19 | AC-13 |
+| FR-14 | T-16 | AC-14 |
+| FR-15 | T-17, T-18 | AC-15 |
+| FR-16 | T-16 | AC-16 |
+| FR-17 | T-23 | AC-17 |
+| BR-01, BR-05 | T-15 | AC-04, AC-06 |
+| BR-02 | T-21 | AC-10 |
+| BR-03, BR-06 | T-22 | AC-11 |
+| BR-04 | T-18 | AC-15 |
+| NFR-01 | T-20, T-22 | `allocation_memory_is_bounded` |
+| NFR-02 | T-23, T-24 | fuzz log |
+| NFR-03 | T-24 | forbid attribute, grep |
+| NFR-04 | T-14, T-24 | size check, offline test run |
+
+| Acceptance criteria | Task |
+|---|---|
+| AC-01, 02, 07 | T-13 |
+| AC-03, 04, 05, 06 | T-15 |
+| AC-14, 16 | T-16 |
+| AC-15 | T-18 |
+| AC-13 | T-19 |
+| AC-08, 09, 12 | T-20 |
+| AC-10 | T-21 |
+| AC-11 | T-22 |
+| AC-17 | T-23 |
+
+### What the other milestone 2 specs take from this one (not planned yet)
+- [image-backup](reqs/image-backup.md): the `imgtool-engine` crate, `BlockSource` and `Error`; disk layout, raw extents and `InvalidTable`; the piecewise allocation query (region bitmaps) and fallback reasons (warnings); BitLocker detection (`EncryptedVolume`); source kind 3, consistency 4 and the all-sectors rule; F1 to F6 and the GPT builder for its AC-01.
+- [image-restore](reqs/image-restore.md): BR-04 in manifest parsing (its FR-06) and the region map rules (FR-07); the raw extents as the tables to write; the GPT parser to show that an incomplete target has no valid GPT. Its AC-06 must assemble the contradicting manifest byte by byte, since `Manifest::new` now refuses to build one. Also needs image-backup.
+- [repository-maintenance](reqs/repository-maintenance.md): verify inherits BR-04 and the all-sectors rule (its FR-02); older backups with placeholder tables show up as damaged and can be forgotten; its "ten fuzz targets" are the seven of M1 and the three added here. Needs image-backup.
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-23: plan created, T-13 to T-24, all todo.
