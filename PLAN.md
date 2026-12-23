@@ -183,7 +183,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test session_guards`
 - Gate: host    Risk/notes: the child process needs a ready handshake and a timeout, and is killed on every exit path.
 
-#### T-08 — List and read in the presence of damage          [ ] todo
+#### T-08 — List and read in the presence of damage          [x] done
 - Type: slice
 - Requirements: FR-08, FR-12, FR-13, BR-01
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
