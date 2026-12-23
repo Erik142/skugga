@@ -1,0 +1,326 @@
+//! Memory use of the parsers on valid and hostile input (NFR-02).
+//!
+//! The counting allocator sees Rust allocations only, not those inside the zstd C library.
+
+#[path = "support/counting_alloc.rs"]
+mod counting_alloc;
+
+use counting_alloc::{live_bytes, peak_bytes, reset_peak};
+use imgtool_format::FormatError;
+use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobRecord, BlobType, Encoding};
+use imgtool_format::config::{ChunkSize, Config};
+use imgtool_format::header::{FileHeader, FileKind, HEADER_LEN, ObjectId, TRAILER_LEN, seal};
+use imgtool_format::index::{Index, IndexedPack};
+use imgtool_format::manifest::{
+    BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent, OmitReason,
+    OmittedRange, OmittedRanges, PartitionStyle, SourceKind, Stream, StreamContent,
+};
+use imgtool_format::pack::{FOOTER_LEN, PackEntry, PackOutline, encode_tail};
+use imgtool_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
+use imgtool_format::section::{SectionSpec, write_section};
+use imgtool_format::tombstone::Tombstone;
+
+const REPOSITORY: ObjectId = ObjectId::from_bytes([1; 16]);
+const OBJECT: ObjectId = ObjectId::from_bytes([2; 16]);
+const CHUNK: ChunkSize = ChunkSize::DEFAULT;
+const MIB: usize = 1 << 20;
+
+/// Runs `parse` and checks that the most it had allocated at once is at most `bound`. Returns
+/// that figure.
+#[track_caller]
+fn peak_of<T>(case: &str, bound: usize, parse: impl FnOnce() -> T) -> usize {
+    reset_peak();
+    let before = live_bytes();
+    let result = parse();
+    let used = peak_bytes() - before;
+    drop(result);
+    assert!(used <= bound, "{case}: {used} bytes, bound {bound}");
+    used
+}
+
+/// The bound of NFR-02 for a file.
+const fn bound(file: &[u8]) -> usize {
+    4 * file.len() + MIB
+}
+
+/// A valid file must be accepted, and its value is large enough to be seen by the counter.
+#[track_caller]
+fn valid<T>(case: &str, file: &[u8], parse: impl Fn(&[u8]) -> Result<T, FormatError>) {
+    let used = peak_of(case, bound(file), || {
+        parse(file).unwrap_or_else(|error| panic!("{case}: {error}"))
+    });
+    println!("{case}: file {} bytes, peak {used}", file.len());
+    assert!(used >= file.len() / 8, "{case}: {used} bytes are not seen");
+}
+
+#[track_caller]
+fn hostile<T>(case: &str, file: &[u8], parse: impl Fn(&[u8]) -> Result<T, FormatError>) {
+    peak_of(case, bound(file), || {
+        assert!(parse(file).is_err(), "{case}: accepted");
+    });
+}
+
+fn parse_index(file: &[u8]) -> Result<Index, FormatError> {
+    Index::parse(file, REPOSITORY, OBJECT, CHUNK)
+}
+
+fn parse_manifest(file: &[u8]) -> Result<Manifest, FormatError> {
+    Manifest::parse(file, REPOSITORY, OBJECT, CHUNK)
+}
+
+fn parse_tombstone(file: &[u8]) -> Result<Tombstone, FormatError> {
+    Tombstone::parse(file, REPOSITORY, OBJECT)
+}
+
+/// A file with this payload and a correct trailer.
+fn sealed(kind: FileKind, object: ObjectId, payload: &[u8]) -> Vec<u8> {
+    let mut file = FileHeader::new(REPOSITORY, object).encode(kind).to_vec();
+    file.extend_from_slice(payload);
+    seal(&mut file);
+    file
+}
+
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+fn entries(count: usize) -> Vec<PackEntry> {
+    let mut offset = HEADER_LEN as u32;
+    let entry = |_| {
+        let info = BlobInfo {
+            blob_type: BlobType::Data,
+            encoding: Encoding::Raw,
+            raw_len: 1,
+            stored_len: 1,
+            id: BlobId::from_bytes([3; 32]),
+        };
+        let entry = PackEntry { offset, info };
+        offset += info.record_len() as u32;
+        entry
+    };
+    (0..count).map(entry).collect()
+}
+
+fn index_cases() {
+    let index = |superseded, packs| {
+        let index = Index::new(REPOSITORY, OBJECT, superseded, packs);
+        index.unwrap().encode()
+    };
+    let pack = |blobs| IndexedPack::new(OBJECT, entries(blobs), CHUNK).unwrap();
+    for (case, file) in [
+        ("empty packs", index(vec![], vec![pack(0); 200_000])),
+        ("one blob per pack", index(vec![], vec![pack(1); 100_000])),
+        ("one large pack", index(vec![], vec![pack(200_000)])),
+        ("superseded ids", index(vec![OBJECT; 500_000], vec![])),
+    ] {
+        valid(case, &file, parse_index);
+    }
+    // Pack count, then superseded count, then for a pack its id, length and blob count.
+    let many_blobs = words(&[1, 0, 0, 0, 0, 0, 0x4000_0000, 0, 1 << 20, 0]);
+    for (case, payload) in [
+        ("pack count", words(&[u32::MAX, 0])),
+        ("superseded count", words(&[0, u32::MAX])),
+        ("blob count", many_blobs),
+    ] {
+        let file = sealed(FileKind::Index, OBJECT, &payload);
+        hostile(case, &file, parse_index);
+    }
+    let tombstone = Tombstone::new(REPOSITORY, OBJECT, vec![OBJECT; 500_000]).unwrap();
+    valid("tombstone", &tombstone.encode(), parse_tombstone);
+    let file = sealed(FileKind::Tombstone, OBJECT, &words(&[u32::MAX, 0]));
+    hostile("tombstone count", &file, parse_tombstone);
+}
+
+fn stream(len: u64) -> Stream {
+    let region = 256 * MIB as u64;
+    Stream {
+        index: 0,
+        partition_number: 0,
+        type_guid: [0; 16],
+        partition_guid: [0; 16],
+        attributes: 0,
+        first_lba: 0,
+        len,
+        allocation_unit: AllocationUnit::new(4096).unwrap(),
+        content: StreamContent::UsedUnits,
+        consistency: Consistency::NotApplicable,
+        encryption: Encryption::None,
+        file_system: FileSystem::Ntfs,
+        name: [0; 72],
+        volume_serial: 0,
+        map_ids: vec![BlobId::from_bytes([4; 32]); len.div_ceil(region) as usize],
+    }
+}
+
+fn manifest(stream_len: u64, omitted: usize) -> Vec<u8> {
+    let range = OmittedRange {
+        offset: 0,
+        len: 1,
+        reason: OmitReason::PageFile,
+    };
+    let content = ManifestContent {
+        info: BackupInfo {
+            created: 0,
+            source: SourceKind::Volume,
+            tool_version: String::new(),
+            host: String::new(),
+            label: String::new(),
+        },
+        disk: Disk {
+            logical_sector_size: 512,
+            physical_sector_size: 512,
+            total_sectors: stream_len / 512,
+            partition_style: PartitionStyle::None,
+            guid: [0; 16],
+            partition_count: 0,
+        },
+        raw_extents: vec![],
+        streams: vec![stream(stream_len)],
+        omitted: vec![OmittedRanges {
+            stream_index: 0,
+            ranges: vec![range; omitted],
+        }],
+        statistics: None,
+    };
+    Manifest::new(REPOSITORY, OBJECT, content, CHUNK)
+        .unwrap()
+        .encode()
+}
+
+/// The start of a manifest up to a section that lies about its content.
+fn hostile_manifest(tag: u16, body: &[u8]) -> Vec<u8> {
+    let valid = manifest(512, 0);
+    let mut file = valid[..HEADER_LEN].to_vec();
+    let spec = SectionSpec {
+        tag,
+        critical: tag <= 4,
+        repeatable: false,
+    };
+    write_section(&mut file, &spec, body);
+    seal(&mut file);
+    file
+}
+
+fn manifest_cases() {
+    valid("many maps", &manifest(64 << 40, 0), parse_manifest);
+    // One more than a power of two, where a growing list has just doubled.
+    valid(
+        "many omitted ranges",
+        &manifest(512, (1 << 18) + 1),
+        parse_manifest,
+    );
+
+    let mut info = vec![0; 24];
+    info[8] = 2;
+    info[16..22].fill(0xff);
+    let mut extent = words(&[0, 0, u32::MAX, 1]);
+    extent.push(0);
+    let mut stream_body = vec![0; 160];
+    stream_body[65] = 2;
+    stream_body[152..156].fill(0xff);
+    let omitted = words(&[0, u32::MAX]);
+    for (case, tag, body) in [
+        ("string lengths", 1, info),
+        ("extent length", 3, extent),
+        ("region count", 4, stream_body),
+        ("omitted count", 5, omitted),
+    ] {
+        hostile(case, &hostile_manifest(tag, &body), parse_manifest);
+    }
+
+    // A section that claims to be longer than any file.
+    let mut file = manifest(512, 0);
+    file.truncate(file.len() - TRAILER_LEN);
+    file[HEADER_LEN + 8..HEADER_LEN + 16].fill(0xff);
+    seal(&mut file);
+    hostile("section length", &file, parse_manifest);
+}
+
+/// The configuration is the other file made of sections.
+fn config_case() {
+    let mut file = Config::new(REPOSITORY, CHUNK, 0, 1).unwrap().encode();
+    file.truncate(file.len() - TRAILER_LEN);
+    let unknown = SectionSpec {
+        tag: 9000,
+        critical: false,
+        repeatable: true,
+    };
+    for _ in 0..4000 {
+        write_section(&mut file, &unknown, &[]);
+    }
+    seal(&mut file);
+    peak_of("config sections", bound(&file), || {
+        Config::parse(&file).unwrap()
+    });
+}
+
+fn parse_pack(file: &[u8]) -> Result<Vec<PackEntry>, FormatError> {
+    let header = file.first_chunk().expect("the file has a header");
+    let footer = file.last_chunk().expect("the file has a footer");
+    let file_len = u64::from_le_bytes(footer[16..24].try_into().unwrap());
+    let outline = PackOutline::parse(header, footer, file_len)?;
+    outline.entries(&file[HEADER_LEN..file.len() - FOOTER_LEN], CHUNK)
+}
+
+/// Header, directory and footer, which is what a reader loads of a pack.
+fn pack_cases() {
+    let header = FileHeader::new(REPOSITORY, OBJECT);
+    let mut file = header.encode(FileKind::Pack).to_vec();
+    file.extend_from_slice(&encode_tail(&header, &entries(200_000)));
+    valid("pack directory", &file, parse_pack);
+
+    let footer = file.len() - FOOTER_LEN;
+    file[footer + 8..footer + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+    hostile("pack blob count", &file, parse_pack);
+}
+
+fn region_map_cases() {
+    let chunk = ChunkSize::new(4 * MIB as u32).unwrap();
+    let unit = AllocationUnit::new(512).unwrap();
+    let shape = RegionShape::new(chunk, unit, 4096 * MIB as u64).unwrap();
+    let map = RegionMap::new(&shape, vec![Chunk::Zero; 1024], vec![0xff; MIB]).unwrap();
+    let bytes = map.encode();
+    let parse = |bytes: &[u8]| RegionMap::parse(bytes, &shape);
+    valid("region map", &bytes, parse);
+    // Chunk count and bitmap length.
+    for (case, at) in [("chunk count", 4), ("bitmap length", 12)] {
+        let mut hostile_map = bytes[..16].to_vec();
+        hostile_map[at..at + 4].fill(0xff);
+        hostile(case, &hostile_map, parse);
+    }
+}
+
+/// Decompression stays within the declared raw length, whatever the frame expands to.
+fn decompression_cases() {
+    let largest = ChunkSize::new(4 * MIB as u32).unwrap();
+    let zeros = vec![0; 4 * MIB];
+    let blob = Blob::new(BlobType::Data, &zeros, largest).unwrap();
+    let mut record = Vec::new();
+    blob.compress().write_to(&mut record);
+    assert!(record.len() < 4096, "the frame is small");
+    let decode = |record: &[u8]| BlobRecord::parse(record, largest)?.decode();
+
+    let honest = peak_of("zstd", 4 * MIB + MIB / 16, || decode(&record).unwrap());
+    assert!(honest >= 4 * MIB, "the output is not seen: {honest}");
+    for (case, declared) in [
+        ("small declared length", 64 << 10),
+        ("above the limit", u32::MAX),
+    ] {
+        record[8..12].copy_from_slice(&declared.to_le_bytes());
+        let allowed = if declared == u32::MAX { 0 } else { declared };
+        peak_of(case, allowed as usize + MIB / 16, || {
+            assert!(decode(&record).is_err(), "{case}: accepted");
+        });
+    }
+}
+
+/// The only test of this binary, because the counter covers the whole process.
+#[test]
+fn parsing_allocation_is_bounded() {
+    index_cases();
+    manifest_cases();
+    config_case();
+    pack_cases();
+    region_map_cases();
+    decompression_cases();
+}

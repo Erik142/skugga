@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct CountingAllocator;
 
@@ -17,7 +18,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: the caller keeps the contract of `alloc`, which is the same for `System`.
         let memory = unsafe { System.alloc(layout) };
         if !memory.is_null() {
-            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            let before = LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            PEAK_BYTES.fetch_max(before + layout.size(), Ordering::Relaxed);
         }
         memory
     }
@@ -32,4 +34,16 @@ unsafe impl GlobalAlloc for CountingAllocator {
 /// Bytes allocated and not yet freed.
 pub fn live_bytes() -> usize {
     LIVE_BYTES.load(Ordering::Relaxed)
+}
+
+/// Starts a new measurement of [`peak_bytes`] at the bytes now in use.
+#[allow(dead_code, reason = "each test binary uses only a part")]
+pub fn reset_peak() {
+    PEAK_BYTES.store(live_bytes(), Ordering::Relaxed);
+}
+
+/// The largest number of bytes in use since [`reset_peak`].
+#[allow(dead_code, reason = "each test binary uses only a part")]
+pub fn peak_bytes() -> usize {
+    PEAK_BYTES.load(Ordering::Relaxed)
 }
