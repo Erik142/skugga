@@ -1,0 +1,5 @@
+//! Code shared between integration tests.
+
+#![allow(dead_code, reason = "each test binary uses only a part")]
+
+pub mod fault_storage;
