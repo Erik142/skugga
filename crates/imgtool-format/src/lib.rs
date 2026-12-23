@@ -11,6 +11,7 @@ mod bytes;
 pub mod blob;
 pub mod config;
 pub mod error;
+pub mod gpt;
 pub mod header;
 pub mod index;
 pub mod manifest;

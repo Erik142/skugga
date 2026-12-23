@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/imgtool-format", "crates/imgtool-repo"]
+members = ["crates/imgtool-engine", "crates/imgtool-format", "crates/imgtool-repo"]
 # Built by cargo-fuzz with nightly.
 exclude = ["fuzz"]
 

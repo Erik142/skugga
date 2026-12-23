@@ -1,0 +1,1 @@
+//! Used clusters from `$Bitmap`.

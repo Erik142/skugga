@@ -32,22 +32,22 @@ The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing h
 
 ```
 crates/
-  imgtool-format    byte layouts, encode/parse. No I/O, no OS code, no unsafe
+  imgtool-format    byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
   imgtool-repo      Storage trait, packs, index, commit, locks, (M2) prune
-  imgtool-engine    traits below, pipeline, backup/restore/clone/verify, raw image files, guard policy
+  imgtool-engine    traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
   imgtool-windows   VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
   imgtool-cli       thin binary, no backup logic
 fuzz/               cargo-fuzz targets
 tools/              VM harness and WinPE build scripts
 ```
 
-Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable (their crate is chosen in M2). A later Linux backend is a sibling of `imgtool-windows`.
+Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `imgtool-windows`.
 
 ## 3. Traits (signatures are indicative)
 
 | Trait | Operations | Implementations |
 |---|---|---|
-| `BlockSource` | `geometry()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
+| `BlockSource` | `size()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
 | `BlockTarget` | `BlockSource` + `write_at`, `flush` | memory, raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M2), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
@@ -100,7 +100,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{state}`. No strings to parse, no panics on bad input.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{state}`. No strings to parse, no panics on bad input.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
 
 ## 7. Repository commit protocol

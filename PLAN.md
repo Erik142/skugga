@@ -390,7 +390,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 
 ### Tasks
 
-#### T-13 — Walking skeleton: read the layout of a valid GPT image          [ ] todo
+#### T-13 — Walking skeleton: read the layout of a valid GPT image          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-02, FR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

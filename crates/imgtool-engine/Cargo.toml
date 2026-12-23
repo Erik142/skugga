@@ -1,0 +1,19 @@
+[package]
+name = "imgtool-engine"
+description = "Backup and restore engine of imgtool for raw disk images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+imgtool-format.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true
