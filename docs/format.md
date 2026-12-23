@@ -1,0 +1,265 @@
+# imgtool repository format, version 1.0
+
+Status: approved. The format is **experimental until the end of milestone 3**; until then it may change without migration. After that, the rules in section 10 apply.
+
+Conventions: integers are unsigned little-endian. Offsets and sizes are bytes unless stated. `id` is 32 bytes. GUIDs are stored in their on-disk GPT byte order. "Reserved" is written as zero and **must** be zero on read. Text is UTF-8 without a terminator. "Reject" means a typed error for that object.
+
+## 1. Layout
+
+```
+repo.cfg                          written last at creation; without it this is not a repository
+packs/<hh>/<32 hex>.pack          hh = first two hex digits of the object id
+index/<32 hex>.idx
+manifests/<32 hex>.man            one per backup; its presence is the commit
+tombstones/<32 hex>.tomb          used by prune (M2)
+locks/writer  locks/readers       used only for OS locks; content is ignored
+keys/                             reserved for encryption
+tmp/                              unpublished files; ignored by readers
+```
+
+File names are lowercase hex of the random 128-bit object id. Readers accept only names matching these patterns, and never use a path taken from file content.
+
+## 2. Design choices
+
+| Choice | Reason |
+|---|---|
+| **Fixed-size chunks**, aligned to the start of the partition; default 256 KiB, 64 KiB to 4 MiB per repository | Content-defined chunking helps when bytes are *inserted* and later data shifts. On a volume, clusters are overwritten in place and never shift. Fixed chunks also give direct positional lookup, parallel hashing and a simpler parser. Cost: a file moved by defragmentation is stored again unless its new position has the same alignment |
+| 256 KiB default | Smaller finds finer changes, larger shrinks the index. Per TiB of unique data: 64 KiB = 16.8 M chunks, 256 KiB = 4.2 M, 1 MiB = 1.0 M. To be measured in M2 |
+| **BLAKE3-256** | Fast on all cores, 128-bit collision resistance (256-bit output), and has a keyed mode for encryption later |
+| **zstd level 3**, or stored raw if that is not smaller | Good ratio at high speed. The level is a writer choice, not part of the format |
+| Manifest points to **map blobs** | A flat list of ids would cost 128 MiB per backup per TiB. Splitting it into content-addressed regions keeps each manifest complete while unchanged regions are stored once. No backup depends on another backup |
+
+## 3. Common file header (64 bytes)
+
+Starts every file except lock files.
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | Magic: `IMGTCONF`, `IMGTPACK`, `IMGTINDX`, `IMGTMANI`, `IMGTTOMB` |
+| 8 | 2 | Major version = 1 |
+| 10 | 2 | Minor version = 0 |
+| 12 | 4 | Header length = 64 |
+| 16 | 16 | Repository id (random; must match `repo.cfg`) |
+| 32 | 16 | Object id (must match the file name; in `repo.cfg` equals the repository id) |
+| 48 | 2 | Crypto suite: 0 = none; others reserved |
+| 50 | 2 | Reserved |
+| 52 | 4 | Incompatible feature flags: any unknown bit -> reject |
+| 56 | 4 | Compatible feature flags: unknown bits ignored |
+| 60 | 4 | Reserved |
+
+**Trailer (40 bytes)**, ends config, index, manifest and tombstone files: 32-byte BLAKE3 hash of all preceding bytes, then `IMGTEND1`. A reader verifies the trailer before interpreting the payload.
+
+## 4. Sections (config and manifest payload)
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 2 | Tag |
+| 2 | 2 | Flags: bit 0 = critical; others reserved |
+| 4 | 4 | Reserved |
+| 8 | 8 | Body length |
+| 16 | n | Body, then zero padding to a multiple of 8 |
+
+Unknown tag: rejected if critical, skipped otherwise. A non-repeatable section appearing twice is rejected.
+
+**Config section, tag 100, critical, 24 bytes**
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 1 | Chunking: 1 = fixed; 2 reserved for content-defined |
+| 1 | 1 | log2 of chunk size, 16 to 22 |
+| 2 | 1 | Id kind: 1 = BLAKE3 with context; 2 reserved for keyed BLAKE3 |
+| 3 | 1 | Reserved |
+| 4 | 4 | Chunks per region = 1024 |
+| 8 | 8 | Creation time, Unix seconds |
+| 16 | 4 | Target pack size; default 64 MiB |
+| 20 | 4 | Reserved |
+
+## 5. Blob identity
+
+`id = BLAKE3 derive_key(context, uncompressed bytes)`, context by blob type:
+
+| Type | Context string |
+|---|---|
+| 1 data | `imgtool format v1 data chunk` |
+| 2 map | `imgtool format v1 region map` |
+
+Separate contexts mean disk content can never be mistaken for metadata. The id covers uncompressed bytes, so changing compression does not affect deduplication.
+
+## 6. Pack file
+
+Header (64) · blob records · directory · footer (64). Written front to back in one pass.
+
+**Blob record**: 48-byte header, stored bytes, zero padding to a multiple of 8.
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic `BLOB` |
+| 4 | 1 | Type: 1 data, 2 map |
+| 5 | 1 | Encoding: 0 raw, 1 zstd (one frame) |
+| 6 | 2 | Reserved |
+| 8 | 4 | Raw length |
+| 12 | 4 | Stored length |
+| 16 | 32 | Id |
+
+**Directory entry (48 bytes)**, in record order:
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 32 | Id |
+| 32 | 4 | Offset of the blob record |
+| 36 | 4 | Stored length |
+| 40 | 4 | Raw length |
+| 44 | 1 | Type |
+| 45 | 1 | Encoding |
+| 46 | 2 | Reserved |
+
+**Footer (64 bytes)**
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | Directory offset |
+| 8 | 4 | Directory entry count |
+| 12 | 4 | Reserved |
+| 16 | 8 | Total file length |
+| 24 | 32 | BLAKE3 of file header, directory and footer bytes 0 to 23 |
+| 56 | 8 | `IMGTPKE1` |
+
+The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers.
+
+## 7. Index file
+
+Header (64) · payload · trailer (40).
+
+| Part | Layout |
+|---|---|
+| Prefix (8) | u32 pack count, u32 superseded-index count |
+| Superseded | 16-byte index object ids; those indexes are ignored |
+| Per pack (32) | pack id 16, file length 8, blob count 4, reserved 4; followed by that pack's directory entries (48 each) |
+
+Only published packs may be listed. The same blob may exist in several packs; if one copy fails verification, readers try the others.
+
+## 8. Manifest
+
+Header (64; object id = backup id) · sections · trailer (40).
+
+| Tag | Section | Critical | Count |
+|---|---|---|---|
+| 1 | Backup info | yes | 1 |
+| 2 | Disk | yes | 1 |
+| 3 | Raw extent | yes | 0 to 2 |
+| 4 | Stream | yes | 1 to 128 |
+| 5 | Omitted ranges | no | 0 to 1 per stream |
+| 6 | Statistics | no | 0 to 1 |
+
+**Backup info**: created u64 (Unix seconds) · source kind u8 (1 disk, 2 volume) · reserved 7 · u16 lengths of tool version, host and label · reserved u16 · the three strings. Fixed part: 24 bytes.
+
+**Disk (48 bytes)**
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 4 | Logical sector size: 512 or 4096 |
+| 4 | 4 | Physical sector size |
+| 8 | 8 | Total sectors |
+| 16 | 1 | Partition style: 0 none (volume backup), 1 GPT; 2 reserved for MBR |
+| 17 | 7 | Reserved |
+| 24 | 16 | Disk GUID |
+| 40 | 4 | Partition count |
+| 44 | 4 | Reserved |
+
+**Raw extent**: disk offset u64 · length u32 · role u32 (1 = protective MBR, primary GPT header and entries; 2 = backup GPT) · bytes. Kept verbatim so that restore reproduces the original table. If it disagrees with the stream sections, the manifest is rejected.
+
+**Stream** (one per partition or volume)
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 4 | Stream index |
+| 4 | 4 | Partition number; 0 for a volume backup |
+| 8 | 16 | Partition type GUID |
+| 24 | 16 | Unique partition GUID |
+| 40 | 8 | GPT attributes |
+| 48 | 8 | First LBA |
+| 56 | 8 | Length in bytes |
+| 64 | 4 | Allocation unit (cluster size): power of two, 512 to 2 MiB |
+| 68 | 1 | Content: 1 all sectors, 2 used units only, 3 not stored; 4 reserved for BitLocker ciphertext |
+| 69 | 1 | Consistency: 0 n/a, 1 VSS, 2 locked, 3 stable double read |
+| 70 | 1 | Source encryption: 0 none, 1 was BitLocker and is stored decrypted, 255 unknown |
+| 71 | 1 | File system: 0 unknown, 1 NTFS, 2 FAT |
+| 72 | 72 | GPT partition name, UTF-16LE |
+| 144 | 8 | Volume serial number |
+| 152 | 4 | Region count R |
+| 156 | 4 | Reserved |
+| 160 | 32 x R | Map blob ids in order |
+
+R = ceil(length / (1024 x chunk size)), or 0 when content = 3.
+
+**Omitted ranges**: stream index u32 · count u32 · entries of {offset u64, length u64, reason u32, reserved u32}. Reasons: 1 page file, 2 hibernation, 3 swap file, 4 shadow storage. Informational: restore already sees these units as unused.
+
+**Statistics**: used bytes u64 · new raw bytes u64 · new stored bytes u64 · duration ms u64.
+
+## 9. Region map (blob type 2)
+
+Describes up to 1024 consecutive chunks (256 MiB at the default size).
+
+| Part | Size |
+|---|---|
+| Prefix | 16: magic `MAPR`, chunk count n (1 to 1024), allocation unit, bitmap length |
+| Kinds | n bytes, zero-padded to a multiple of 8 |
+| Ids | 32 x n |
+| Used bitmap | one bit per allocation unit, least significant bit first, zero-padded to a multiple of 8 |
+
+| Kind | Meaning | Id | Restore |
+|---|---|---|---|
+| 0 unused | No used units | zero | Not written |
+| 1 data | Stored blob | blob id | Used units written |
+| 2 zero | Used, all bytes zero | zero | Zeros written |
+
+Rules, all checked on read:
+- Bytes in unused units are **replaced with zeros before hashing**. Deleted-file remnants therefore neither enter the repository nor cause false changes.
+- Kind 0 if and only if no bitmap bit covers the chunk. Unused trailing bitmap bits are zero. Any other combination is rejected, so each region has exactly one valid encoding and deduplicates.
+- The chunk count follows from the stream length. The last chunk and last allocation unit may be short; the blob's raw length equals the actual chunk length.
+- The space after an NTFS volume's last whole cluster (backup boot sector) is marked used.
+
+**Tombstone file**: header · u32 count · u32 reserved · 16-byte pack ids · trailer.
+
+## 10. Compatibility rules
+
+- Unknown **major** version or incompatible flag: refuse to open. Never guess.
+- Higher **minor** version: readable. Writing is refused, so an old program cannot drop information.
+- New optional data uses a non-critical section or a compatible flag. Anything that changes how data must be restored uses a critical section, an incompatible flag or a new major version.
+- Enum values not listed here are rejected.
+- After the freeze, golden repositories for each released version stay in the test suite and must remain readable.
+
+## 11. Encryption reservation
+
+Not implemented in version 1.0. Reserved so that it needs no redesign:
+
+- Chosen at creation, for the whole repository; no in-place conversion.
+- `crypto suite` in each file header names the AEAD. A random data key is stored wrapped under a passphrase-derived key in `keys/`, so changing the passphrase does not rewrite data.
+- Id kind 2 uses keyed BLAKE3, because plain hashes would let an observer test whether known content is present.
+- Nonce and tag are stored inside a blob's stored bytes; index and manifest payloads are encrypted as a whole. Headers and sizes remain visible, so size patterns leak.
+
+**Until then:** checksums detect accidental damage, not tampering. Someone with write access to the repository can forge a consistent backup.
+
+## 12. Parser limits
+
+Checked before allocating. All arithmetic on file values is checked; overflow means reject.
+
+| Item | Limit |
+|---|---|
+| `repo.cfg` | 64 KiB |
+| Manifest | 64 MiB |
+| Index file | 256 MiB (writers split) |
+| Tombstone file | 16 MiB |
+| Pack file | 1 GiB, 2^20 blobs |
+| Data blob, raw | Repository chunk size |
+| Map blob, raw | 2 MiB |
+| Stored length | At most the raw length; equal when encoding is raw |
+| Zstd output | Bounded to the declared raw length; more or less is rejected |
+| Sections per manifest | 512 |
+| Streams | 128 |
+| Raw extent | 1 MiB |
+| Each string | 1 KiB |
+| Stream length | 64 TiB, multiple of the logical sector size |
+| Offsets | Every range inside its file; records and streams must not overlap |
+
+Counts are compared with the bytes actually remaining before any buffer is reserved, so a small file cannot request a large allocation.

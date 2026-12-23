@@ -1,0 +1,241 @@
+# imgtool engine architecture (part 1)
+
+Status: approved. No code exists. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
+
+Claims are tagged **[V]** (checked against the linked source on 2026-12-23) or **[U]** (believed, not verified; the test plan says where it gets proven). Untagged text is a design decision.
+
+## 1. Scope and environment
+
+Part 1 is a library, a minimal CLI and a WinPE restore medium. The service, scheduler and GUI are out.
+
+The engine is built portable first, then given its Windows backend:
+
+| Milestone | Content |
+|---|---|
+| M1 | Repository core |
+| M2 | Portable engine on raw disk image files (macOS, Linux; no Windows): backup, restore, incremental runs, verify, prune, CLI, GPT and NTFS `$Bitmap` parsing in pure Rust. No ext4 or LVM. Early in M2, a throwaway VSS spike in the Windows VM |
+| M3 | Windows backend: VSS, NTFS data volume on VHDX (back up, restore, incremental), chkdsk, write guard, Windows and SMB durability and lock behaviour. The format freezes at the end |
+| M4 | Full GPT system disk with boot test |
+| M5 | Direct and repeat clone |
+| M6 | WinPE restore medium |
+
+| Machine | Role |
+|---|---|
+| Mac (arm64, Rust 1.91.1) | Development, portable core, milestone 1 and 2 tests |
+| Linux host with KVM | Runs the Windows VM and the boot-test VMs (OVMF, swtpm, emulated AHCI/NVMe), driven over SSH from the Mac |
+| Windows 11 x86_64 VM | M2 spike; from M3, Windows backend build and tests, only on VHDX files created inside the VM |
+| UTM/QEMU emulation on the Mac | Slow fallback for a boot check |
+
+The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing here depends on Hyper-V. Windows is still the first target platform, but M2 needs no Windows apart from the spike. Windows never runs the tool on bare metal during development.
+
+## 2. Workspace
+
+```
+crates/
+  imgtool-format    byte layouts, encode/parse. No I/O, no OS code, no unsafe
+  imgtool-repo      Storage trait, packs, index, commit, locks, (M2) prune
+  imgtool-engine    traits below, pipeline, backup/restore/clone/verify, raw image files, guard policy
+  imgtool-windows   VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
+  imgtool-cli       thin binary, no backup logic
+fuzz/               cargo-fuzz targets
+tools/              VM harness and WinPE build scripts
+```
+
+Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable (their crate is chosen in M2). A later Linux backend is a sibling of `imgtool-windows`.
+
+## 3. Traits (signatures are indicative)
+
+| Trait | Operations | Implementations |
+|---|---|---|
+| `BlockSource` | `geometry()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
+| `BlockTarget` | `BlockSource` + `write_at`, `flush` | memory, raw image file (M2, regular files only); guarded disk (M3, section 9) |
+| `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M2), VSS (M3) |
+| `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
+| `Storage` | `create_tmp`, `publish(tmp, final)`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+
+`Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
+
+## 4. Data flow
+
+**Backup from a raw image (M2).** Parse the GPT, find used clusters of NTFS partitions by parsing `$Bitmap` from the image, and read other content in full. No snapshot or volume lock is involved, so the image must not change during the run. Both parsers treat their input as untrusted and are fuzzed.
+
+**Backup on Windows (M3 onwards).** Enumerate disk and partitions, then classify each partition:
+
+| Partition | How it is read | Consistency recorded |
+|---|---|---|
+| C: and other NTFS data volumes | One VSS snapshot set for all; bitmap read **from the snapshot device**, not the live volume | `vss` |
+| Recovery (NTFS) | Lock volume, read bitmap and data, unlock. Avoids needing shadow storage on a small partition | `locked` |
+| EFI (FAT32) | Lock and read all sectors. If the lock is refused: read twice, accept only if both reads match, else fail | `locked` or `stable-read` |
+| MSR | Recorded, content skipped | n/a |
+| Unknown file system | Lock and read all sectors, else fail | `locked` |
+
+Then: chunk, hash, skip known chunks, compress, pack, index, commit manifest.
+
+Details that are easy to miss:
+- The bitmap is a point-in-time structure and can be stale immediately on a live volume **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_volume_bitmap)), hence the snapshot device. That the ioctl works on a snapshot device is **[U]** (spike early in M2).
+- NTFS keeps a backup boot sector in the last sector of the partition, outside the cluster range **[U]**. Everything after the last whole cluster is always treated as used.
+- `pagefile.sys`, `hiberfil.sys`, `swapfile.sys` and VSS diff-area files are allocated clusters but worthless. Their extents are omitted (restored as zeros) and listed in the manifest. A zero-filled `hiberfil.sys` must not trigger a resume attempt **[U]** (M4 boot test). M2 and M3 store them; omission arrives in M4.
+
+**Restore.** To a raw image (M2), the target is a regular file (section 9). To a disk (M3 onwards): check the target (guard, logical sector size equal, size at least the end of the last partition) -> take it offline -> erase the GPT -> write used extents while verifying every chunk hash -> flush -> write the GPT **last** -> flush -> optional read-back verify. An interrupted restore therefore leaves a disk with no partition table, never one that looks complete. On a larger target the backup GPT is moved to the new end; partitions are not resized. A smaller target or a different logical sector size (512 vs 4096) is refused.
+
+**Clone.** The same source side, writing straight to the target with no repository.
+
+**Repeat clone, no driver.** The target is the only trustworthy record of its own content: it may have been booted or modified since. For each used chunk: read source, read target, compare, write only on difference. Reads are full, writes are only the changes. This is a comparison rather than the hashing named in the brief; it needs no state and cannot be fooled by a stale hash map. A saved hash map that skips target reads is a possible later option if M5 measurements show the read cost matters. The target GPT is erased first and written last, so an interrupted repeat clone leaves the target unusable until rerun: **a clone is not a backup**.
+
+**Disk identity.** The clone keeps all GPT GUIDs, because the boot configuration refers to the disk by identity. Microsoft documents that Windows rewrites the signature of a duplicate disk attached to the source system, and that the copy then fails to boot **[V]** for signatures ([Disk2vhd](https://learn.microsoft.com/en-us/sysinternals/downloads/disk2vhd)); the same for GPT disk GUIDs is **[U]**. So the engine sets the target offline *before* the GPT is written and leaves it offline, and the CLI tells the user to disconnect one disk before booting.
+
+## 5. Pipeline
+
+```
+reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack writer (1) -> Storage
+                                      zero test, hash, dedup, zstd
+```
+
+- Plain threads and bounded `crossbeam-channel` queues; no async runtime. Work is CPU and blocking file I/O, and the service in part 2 can wrap it.
+- Buffers come from a fixed pool, so memory is `pool + index`. Target: at most 512 MiB plus 64 bytes per indexed chunk (256 MiB per TiB of unique data at 256 KiB chunks).
+- Chunks finish out of order; each carries its (stream, region, slot), so results do not depend on thread timing. A shared "in flight" set stops two workers storing the same chunk.
+- The first error or a cancel closes the queues; all threads are joined before the call returns.
+
+## 6. Public API: progress, cancel, errors
+
+- Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
+- Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{state}`. No strings to parse, no panics on bad input.
+- `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
+
+## 7. Repository commit protocol
+
+Files are immutable once published. Only the prune sweep deletes them.
+
+1. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`.
+2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
+3. Every 8 GiB of new data, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
+4. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
+5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
+6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success.
+
+A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
+
+### What the storage guarantees
+
+| Layer | Fact |
+|---|---|
+| Rust `sync_all` | Calls `FlushFileBuffers` on Windows and `F_FULLFSYNC` on macOS **[V]** (std 1.91.1 source) |
+| `FlushFileBuffers` | Supported over SMB 3.0 **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)) |
+| Samba | `strict sync = yes` is the default and makes smbd honour client flushes; with `no` they are ignored **[V]** ([smb.conf](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)) |
+| ZFS | `sync=standard` writes sync requests to stable storage; `sync=disabled` ignores them **[V]** ([zfsprops](https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html)) |
+| TrueNAS | That its SMB shares keep both defaults is **[U]**; the user must check the share and dataset |
+| Rename | Windows gives no documented durability promise for a same-volume rename without extra flags. The flush after rename in step 5 is expected to persist it on NTFS and ZFS **[U]** |
+
+Consequence: with default settings, a power cut on the NAS can at worst lose the newest backup, which then shows as missing or damaged. If flushes are ignored (`strict sync=no`, `sync=disabled`, or a drive that lies), a recently "successful" backup can be damaged. The client cannot detect this; the documentation must say so.
+
+### Locking
+
+- OS file locks (`File::try_lock`, `LockFileEx` on Windows **[V]**, supported over SMB 3.0 **[V]**), not lock files with timestamps: a dead process releases its lock, so there is no stale-lock cleanup. After a client crash the server may hold the lock until its session times out **[U]**.
+- `locks/writer`: exclusive for backup and prune. One writer per repository at a time, a deliberate simplification.
+- `locks/readers`: shared for restore, verify and list; exclusive for the prune sweep.
+- Contention returns `Error::Locked` immediately; no waiting by default.
+
+## 8. Prune safety (M2; the format reserves what it needs now)
+
+1. *Forget*: delete selected manifests.
+2. *Mark*: load **all** remaining manifests and maps. If any is unreadable, stop and delete nothing.
+3. *Repack*: packs with more than 50 % dead bytes have live chunks copied to new packs; a new index names the ones it supersedes.
+4. *Tombstone*: dead packs are listed in a tombstone file, not deleted. Writers do not deduplicate against tombstoned packs.
+5. *Sweep* (a later prune): delete a pack only if its tombstone is at least 72 h old, **and** a fresh mark still finds it dead, **and** both locks are held. Age is measured with the storage server's own file times, not the client clock. Behaviour over SMB is checked in M3.
+
+The grace period protects against the one case locks cannot: a writer whose SMB session dropped and which commits just after losing its lock.
+
+## 9. Physical-disk write guard
+
+In M2 there is no disk writing at all: the raw-image writer only creates or writes regular files and refuses anything else, including device nodes. The guard below arrives in M3 with the Windows backend.
+
+The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
+
+- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (CI greps for it).
+
+| Build | May write to |
+|---|---|
+| Default (all development and tests) | Only a disk that passes **all** of: bus type `BusTypeFileBackedVirtual` **[V]** exists ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ne-winioctl-storage_bus_type)); backing file reported by `GetStorageDependencyInformation`; that file is in the ledger the test harness writes when it creates a VHDX |
+| `--features physical-writes` (release builds for target machines) | The above, or a physical disk after the runtime checks below |
+
+Runtime checks for a physical disk, all required:
+1. No development marker (`%ProgramData%\imgtool\NO-PHYSICAL-WRITES`) on the running system. The harness creates it in every development VM.
+2. Not the disk holding the running Windows, its page file, its EFI partition, the source, or the repository.
+3. The user has typed the target's serial number (or its size and model if it has none). There is no `--yes` for this.
+4. Identity re-read from the open handle still matches what the user confirmed.
+
+Any query that fails or is ambiguous means refusal. The policy is a pure function over a `DiskIdentity`, so every row is tested on macOS. The feature is off by default and a test asserts it. In WinPE the running system is a RAM disk, so check 2 does not block the internal disk, and the marker is absent.
+
+Inside a VM the guest's own disks are virtual, but the guest sees them as physical; the default build refuses them, so an error cannot destroy the test VM. The M6 WinPE test is the sole exception: a release build writing a blank virtual disk in a throwaway VM (needs user approval, see section 14).
+
+## 10. VSS from Rust
+
+Built in M3. Early in M2, a throwaway one-day spike in the Windows KVM VM checks the VSS lifecycle and reading the bitmap on a snapshot against the trait design in section 3.
+
+The `windows` crate 0.101 has no `IVssBackupComponents` or `CreateVssBackupComponents`; it does bind other VSS interfaces **[V]** (crate source). A crates.io search found no dedicated requester library: most hits parse on-disk snapshots, and the `rawcopy-rs` file-copy crates date from 2024 (not examined).
+
+| Option | Assessment |
+|---|---|
+| **C++ shim (chosen)** | A small file compiled against `vsbackup.h`, exposing `extern "C"`. The compiler gets the interface layout right. `zstd` needs a C compiler anyway |
+| Hand-declared vtable plus the mangled export | Works: restic does this in Go **[V]**. A wrong slot is undefined behaviour |
+| WMI `Win32_ShadowCopy.Create` | One volume per call and a context that defaults to `ClientAccessible` **[V]**; no writer coordination **[U]** |
+| Driving `diskshadow.exe` | Documentation lists Windows 11 **[V]**, but presence on client editions is **[U]**; text output is a fragile API |
+
+Requester: backup context (non-persistent, so Windows removes the snapshot when released), backup type *copy* so application backup state is not reset, writer status checked before and after, 120 s timeout, abort on every error path. Requires administrator or backup privileges **[V]**. Built for x64 only, since the requester must match the OS bitness **[U]**.
+
+## 11. BitLocker behaviour
+
+| Source volume state | Behaviour |
+|---|---|
+| Off | Normal |
+| On and unlocked | Read through the volume or snapshot, which returns **decrypted** data **[U]**. Backup, restored disk and clone are unencrypted. The CLI warns before starting and in the report; the manifest records it |
+| On and locked | Refused with `EncryptedVolume`. The user may exclude the volume explicitly |
+| Conversion in progress | Refused |
+
+- Home editions are affected too: device encryption is available on all Windows editions **[V]** ([docs](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/)).
+- The user must re-enable BitLocker after a restore; old recovery keys do not apply to the restored volume. Windows may re-encrypt automatically on eligible devices **[U]**.
+- Raw ciphertext imaging is not offered: ciphertext neither compresses nor exposes free space. The format reserves a code for it.
+- Until repository encryption exists, restrict access to the share. Anyone who can read the repository can read the disk.
+
+## 12. WinPE restore medium (M6)
+
+- `imgtool.exe` is built with a static C runtime so WinPE needs no extra packages.
+- A script builds an ISO or USB from the user's own Windows ADK and WinPE add-on (a separate download **[V]**). We ship the script, not a WinPE image; Microsoft's redistribution terms are **[U]**.
+- Boot -> `wpeinit` -> prompt for repository (USB disk, or share with credentials typed at the prompt, never stored) -> list backups -> choose target -> guard -> restore.
+- WinPE restarts after 240 hours of use **[V]**; not a practical limit.
+- Missing NIC or storage drivers (e.g. Intel VMD) are the likeliest failure. The script takes a driver folder. Injecting drivers into the *restored* Windows is out of scope, so restoring to a different storage controller may not boot.
+- Secure Boot: the 2011 Windows production certificate expired on 2026-10-19; devices without the 2023 certificates continue to start **[V]** ([KB5062710](https://support.microsoft.com/en-us/topic/windows-secure-boot-certificate-expiration-and-ca-updates-7ff40d33-95dc-4c3c-8725-a9b95457578e)). Firmware that has *revoked* the 2011 certificate will refuse old boot files in an old backup or WinPE **[U]**.
+
+## 13. Dependencies and licence
+
+Versions and licences from crates.io, 2026-12-23 **[V]**.
+
+| Crate | Licence | From | Use |
+|---|---|---|---|
+| blake3 1.8 | CC0-1.0 or Apache-2.0 | M1 | Chunk identity and file checksums |
+| zstd 0.14 | BSD-3-Clause (binding) | M1 | Compression; builds C code |
+| getrandom 0.4 | MIT or Apache-2.0 | M1 | Object identifiers |
+| thiserror 2 | MIT or Apache-2.0 | M1 | Error enums |
+| proptest, tempfile (dev) | MIT or Apache-2.0 | M1 | Tests |
+| crossbeam-channel 0.5 | MIT or Apache-2.0 | M2 | Pipeline queues |
+| windows 0.101 | MIT or Apache-2.0 | M3 | Win32 |
+| clap 4 | MIT or Apache-2.0 | M2 | CLI |
+
+Not used: `gpt` (we store the GPT bytes verbatim and need only a small bounded parser), `serde` formats (the layout is specified byte by byte), `fastcdc` (see format.md), `tokio`.
+
+**Why not build on `rustic_core`?** It is a mature Rust backup library under the same licences, but its model is file trees with content-defined chunks. This project needs block positions, allocation maps and a documented format of its own. Its prune design is worth studying.
+
+**Project licence: `MIT OR Apache-2.0`** (approved). It matches the ecosystem and lets others reuse the engine. The alternative, GPL-3.0-or-later, blocks closed-source forks. Slint's licence choices include GPLv3 and a royalty-free licence **[V]**, so part 3 works with either.
+
+## 14. Risks and approvals
+
+| Risk | Handling |
+|---|---|
+| VSS or bitmap-on-snapshot behaviour differs from **[U]** claims | Throwaway one-day spike in the Windows KVM VM early in M2, checked against the trait design |
+| BitLocker behaviour differs from **[U]** claims | Checked in M3 |
+| Emulated disks hide real-hardware behaviour (4Kn, bad sectors, vendor drivers) | Stated as not verified until someone tests on a sacrificial PC |
+| A bug damages data on a user's machine | Guard; GPT written last; no writes to source or earlier backups |
+| Chunk size turns out wrong | Stored per repository; measured in M2; the format is frozen at the end of M3 |
+
+Approved: the design and the licence. Nightly Rust and cargo-fuzz are installed on the Mac. Still to be asked before use: installing tools (QEMU, OVMF, swtpm and Samba on the Linux host; Build Tools, Rust, OpenSSH and later the ADK in the VM; NTFS fixture tooling, see the test plan) and the M6 guard exception.
