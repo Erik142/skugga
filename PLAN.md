@@ -151,7 +151,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
 - Difficulty: D3 — commit ordering that all crash safety rests on, and the public API
 - Depends on: T-03, T-04, T-05
-- Files owned (may modify): `crates/imgtool-repo/src/{session,pack_writer,commit,reader,list,cancel,repository}.rs` and their submodules, `crates/imgtool-repo/tests/{commit.rs,common/**}`     Must not touch: `crates/imgtool-format/**`, `mem_index`, `rebuild.rs`, `lib.rs`
+- Files owned (may modify): `crates/imgtool-repo/src/error.rs` (add variants only), `crates/imgtool-repo/src/{session,pack_writer,commit,reader,list,cancel,repository}.rs` and their submodules, `crates/imgtool-repo/tests/{commit.rs,common/**}`     Must not touch: `crates/imgtool-format/**`, `mem_index`, `rebuild.rs`, `lib.rs`
 - Context: architecture section 7, steps 1 to 6. Fixes the public signatures (session, put with cancel token, commit, read blob, list returning valid and damaged entries) so T-07 and T-08 can run in parallel. The report counts blobs seen, new blobs per type, raw and stored bytes added.
 - Acceptance criteria (verifiable):
   - [ ] AC-08 `stores_duplicate_blob_once`: same blob twice in one session and once in a later one gives exactly one copy in all packs and 0 new data blobs in the later report.
