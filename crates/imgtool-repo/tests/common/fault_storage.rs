@@ -112,9 +112,11 @@ impl Faults {
         self.state().damage = Some((kind, damage));
     }
 
-    /// Takes away what was written but not flushed. A rename that happened stays.
-    pub fn lose_unflushed(&self, loss: Loss) {
+    /// Takes away what was written but not flushed. A rename that happened stays. Returns the
+    /// number of files that lost something.
+    pub fn lose_unflushed(&self, loss: Loss) -> usize {
         let mut state = self.state();
+        let mut shortened = 0;
         let unflushed = state.files.iter_mut().filter(|(_, f)| f.len > f.flushed);
         for (name, file) in unflushed {
             file.len = match loss {
@@ -124,7 +126,9 @@ impl Faults {
             let path = self.root.join(name.to_string());
             let handle = fs::OpenOptions::new().write(true).open(path).unwrap();
             handle.set_len(file.len).unwrap();
+            shortened += 1;
         }
+        shortened
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

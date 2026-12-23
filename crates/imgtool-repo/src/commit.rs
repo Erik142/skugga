@@ -2,9 +2,10 @@
 
 use imgtool_format::FormatError;
 use imgtool_format::blob::{BlobId, BlobType};
+use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{Manifest, ManifestContent, Stream};
-use imgtool_format::region_map::{Chunk, RegionMap};
+use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
@@ -83,16 +84,37 @@ fn check_region(
 ) -> Result<(), Error> {
     blobs.expect_stored(map_id, BlobType::Map)?;
     let raw = blobs.read_blob(map_id)?;
+    let chunk_size = blobs.repository.config().chunk_size();
     let shape = stream
-        .region_shape(region, blobs.repository.config().chunk_size())
+        .region_shape(region, chunk_size)
         .expect("a valid manifest has one map for each region of a stream");
     let map = RegionMap::parse(&raw, &shape).map_err(unfit_map)?;
-    for chunk in map.chunks() {
+    let first_chunk = region as u64 * u64::from(CHUNKS_PER_REGION);
+    for (position, chunk) in (first_chunk..).zip(map.chunks()) {
         if let Chunk::Data(id) = chunk {
             blobs.expect_stored(id, BlobType::Data)?;
+            expect_raw_len(id, chunk_len(stream, position, chunk_size), blobs)?;
         }
     }
     Ok(())
+}
+
+/// The length of a chunk of a stream. Only the last one can be shorter than the others.
+fn chunk_len(stream: &Stream, position: u64, chunk_size: ChunkSize) -> u64 {
+    let chunk_size = u64::from(chunk_size.bytes());
+    // The map fits the stream, so the chunk starts before the end of the stream.
+    chunk_size.min(stream.len - position * chunk_size)
+}
+
+/// A blob of another length would leave a gap in the restored chunk or not fit into it.
+fn expect_raw_len(id: &BlobId, len: u64, blobs: &BlobReader<'_>) -> Result<(), Error> {
+    let mut copies = blobs.index.locations(id);
+    if copies.any(|copy| u64::from(copy.entry.info.raw_len) == len) {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument {
+        detail: "the length of a data blob differs from the length of its chunk",
+    })
 }
 
 /// The bytes of the map match its id, so it is not damaged: the caller stored a wrong one.

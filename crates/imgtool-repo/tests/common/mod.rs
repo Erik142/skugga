@@ -4,3 +4,4 @@
 
 pub mod fault_storage;
 pub mod fixture;
+pub mod scenario;

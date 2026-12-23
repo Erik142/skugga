@@ -110,7 +110,9 @@ pub trait Storage: fmt::Debug + Send + Sync {
     /// Takes a lock without waiting. Returns `None` if another holder prevents it.
     ///
     /// A shared lock needs no write access if the lock file exists. If it does not exist and the
-    /// file system is read-only, the returned handle stands for no lock.
+    /// file system is read-only, the returned handle stands for no lock. Taking the writer lock
+    /// therefore also creates the file of the readers lock, so that what was written can be read
+    /// by those who may not write.
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>>;
 }
 

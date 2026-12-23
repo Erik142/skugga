@@ -156,6 +156,13 @@ fn create_dir_if_absent(path: &Path) -> io::Result<()> {
     }
 }
 
+fn create_file_if_absent(path: &Path) -> io::Result<()> {
+    match File::create_new(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result.map(drop),
+    }
+}
+
 impl Storage for LocalStorage {
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         let path = self.path(&ObjectName::Tmp(*id));
@@ -223,10 +230,11 @@ impl Storage for LocalStorage {
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
-        let path = self.resolve(match name {
-            LockName::Writer => "locks/writer",
-            LockName::Readers => "locks/readers",
-        });
+        let readers = self.resolve("locks/readers");
+        let path = match name {
+            LockName::Writer => self.resolve("locks/writer"),
+            LockName::Readers => readers.clone(),
+        };
         let open_writable = || {
             self.create_parents(&path)?;
             OpenOptions::new()
@@ -248,10 +256,14 @@ impl Storage for LocalStorage {
             LockMode::Exclusive => file.try_lock(),
         };
         match result {
-            Ok(()) => Ok(Some(Box::new(file))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
         }
+        if name == LockName::Writer {
+            create_file_if_absent(&readers)?;
+        }
+        Ok(Some(Box::new(file)))
     }
 }
 

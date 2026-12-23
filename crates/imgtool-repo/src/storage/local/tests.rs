@@ -181,6 +181,29 @@ fn locks_exclude_each_other_until_dropped() {
     writer.confirm().unwrap();
 }
 
+#[test]
+fn writer_lock_provides_the_readers_lock_file() {
+    use LockMode::Exclusive;
+    let (dir, storage) = storage();
+    let readers = dir.path().join("locks/readers");
+    let writer = storage.lock(LockName::Writer, Exclusive).unwrap();
+    assert!(writer.is_some());
+    assert!(readers.exists());
+
+    // A refused writer changes nothing.
+    fs::remove_file(&readers).unwrap();
+    assert!(storage.lock(LockName::Writer, Exclusive).unwrap().is_none());
+    assert!(!readers.exists());
+
+    // An existing file is left alone, also while it is locked.
+    drop(writer);
+    fs::write(&readers, b"content").unwrap();
+    let held = storage.lock(LockName::Readers, Exclusive).unwrap();
+    assert!(held.is_some());
+    assert!(storage.lock(LockName::Writer, Exclusive).unwrap().is_some());
+    assert_eq!(fs::read(&readers).unwrap(), b"content");
+}
+
 /// Runs `action` while nobody may write to the repository.
 #[cfg(unix)]
 fn without_write_access<T>(dir: &TempDir, action: impl FnOnce() -> T) -> T {

@@ -9,7 +9,7 @@ use std::path::Path;
 use imgtool_format::blob::{BlobId, BlobType, MAX_MAP_LEN};
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{ManifestContent, OmitReason, OmittedRange, OmittedRanges};
-use imgtool_format::region_map::Chunk;
+use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk};
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::error::{MissingObject, StorageOp};
 use imgtool_repo::session::{Session, SessionOptions, SessionReport};
@@ -20,8 +20,8 @@ use proptest::prelude::*;
 
 use common::fault_storage::{Damage, FaultStorage, Faults, Op};
 use common::fixture::{
-    CHUNK_SIZE, back_up, backup_ids, content, create, noise, noise_chunks, packs, read_chunks,
-    region_map, store,
+    CHUNK_SIZE, back_up, backup_ids, content, content_of, create, noise, noise_chunks, packs,
+    read_chunks, region_map, region_map_of, store,
 };
 
 const PACK_SIZE: u32 = 256 << 10;
@@ -130,10 +130,21 @@ proptest! {
         blobs.push(vec![full as u8]);
         blobs.push(noise(full.into(), CHUNK_SIZE as usize));
 
-        let id = back_up(&create(dir.path(), target_pack_size), "", &blobs).unwrap();
+        // A backup can refer only to blobs that fill their place in a stream, but every blob of
+        // a session that commits is stored. The chunk makes the backup refer to a data blob.
+        let repository = create(dir.path(), target_pack_size);
+        let mut session = start(&repository);
+        let put_blob = |raw: &Vec<u8>| put(&mut session, BlobType::Data, raw).unwrap();
+        let ids: Vec<_> = blobs.iter().map(put_blob).collect();
+        let chunks = [blobs[blobs.len() - 1].clone()];
+        let content = store(&mut session, "", &chunks).unwrap();
+        let id = commit(session, content).unwrap();
 
         let reopened = Repository::open(dir.path()).unwrap();
-        prop_assert_eq!(read_chunks(&reopened, &id).unwrap(), blobs);
+        let reader = reopened.reader().unwrap();
+        let read: Vec<_> = ids.iter().map(|id| reader.read_blob(id).unwrap()).collect();
+        prop_assert_eq!(read, blobs);
+        prop_assert_eq!(read_chunks(&reopened, &id).unwrap(), chunks);
     }
 }
 
@@ -248,6 +259,63 @@ fn refuses_a_map_that_does_not_fit_the_stream() {
         "{result:?}"
     );
     assert_eq!(backup_ids(&repository), []);
+}
+
+/// Commits a volume of `len` bytes that holds zeros, except for its chunk number `position`,
+/// which is a data blob of `blob_len` bytes.
+fn commit_with_chunk(
+    repository: &Repository,
+    len: u64,
+    position: usize,
+    blob_len: u32,
+) -> Result<ObjectId, Error> {
+    let mut session = start(repository);
+    let blob = put(&mut session, BlobType::Data, &noise(1, blob_len as usize))?;
+    let mut chunks = vec![Chunk::Zero; len.div_ceil(CHUNK_SIZE.into()) as usize];
+    chunks[position] = Chunk::Data(blob);
+    let mut map_ids = Vec::new();
+    let mut rest = len;
+    for region in chunks.chunks(CHUNKS_PER_REGION as usize) {
+        let region_len = rest.min(u64::from(CHUNKS_PER_REGION) * u64::from(CHUNK_SIZE));
+        let map = region_map_of(region_len, region.to_vec()).encode();
+        map_ids.push(put(&mut session, BlobType::Map, &map)?);
+        rest -= region_len;
+    }
+    commit(session, content_of("", len, map_ids))
+}
+
+/// Format.md section 9: the raw length of a blob equals the length of the chunk.
+#[test]
+fn refuses_a_data_blob_that_does_not_fill_its_chunk() {
+    const SHORT: u32 = 5120;
+    let region_len = u64::from(CHUNKS_PER_REGION) * u64::from(CHUNK_SIZE);
+    let one_and_short = u64::from(CHUNK_SIZE + SHORT);
+    let mut wrong_and_right = Vec::new();
+    for (len, position, right) in [
+        (one_and_short, 0, CHUNK_SIZE),
+        (one_and_short, 1, SHORT),
+        (region_len + one_and_short, 1023, CHUNK_SIZE),
+        (region_len + one_and_short, 1024, CHUNK_SIZE),
+        (region_len + one_and_short, 1025, SHORT),
+    ] {
+        let lens = [1, SHORT - 1, SHORT, SHORT + 1, CHUNK_SIZE - 1, CHUNK_SIZE];
+        wrong_and_right.extend(lens.map(|blob_len| (len, position, blob_len, blob_len == right)));
+    }
+    for (len, position, blob_len, fits) in wrong_and_right {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = create(dir.path(), PACK_SIZE);
+
+        let result = commit_with_chunk(&repository, len, position, blob_len);
+
+        let case = format!("{blob_len} bytes in chunk {position} of {len} bytes: {result:?}");
+        let refused = matches!(result, Err(Error::InvalidArgument { .. }));
+        assert_eq!((result.is_ok(), refused), (fits, !fits), "{case}");
+        assert_eq!(
+            backup_ids(&repository),
+            Vec::from_iter(result.ok()),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -457,4 +525,48 @@ fn session_start_removes_leftovers_and_commit_confirms_the_lock() {
     };
     assert_eq!(op, StorageOp::ConfirmLock);
     assert_eq!(backup_ids(&repository), []);
+}
+
+/// Sets the permissions of everything in a repository: `dirs` for directories, `files` for files.
+#[cfg(unix)]
+fn set_modes(path: &Path, dirs: u32, files: u32) {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    if !path.is_dir() {
+        return fs::set_permissions(path, Permissions::from_mode(files)).unwrap();
+    }
+    // The directory must be writable, or at least searchable, while its entries are changed.
+    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+    for entry in fs::read_dir(path).unwrap() {
+        set_modes(&entry.unwrap().path(), dirs, files);
+    }
+    fs::set_permissions(path, Permissions::from_mode(dirs)).unwrap();
+}
+
+/// Readers need the lock file, and cannot create it themselves without write access.
+#[cfg(unix)]
+#[test]
+fn stays_readable_when_write_access_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let chunks = noise_chunks(0..2);
+    let read_only = |read: &dyn Fn(&Repository)| {
+        set_modes(dir.path(), 0o555, 0o444);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read(&Repository::open(dir.path()).unwrap());
+        }));
+        // Otherwise the directory could not be deleted.
+        set_modes(dir.path(), 0o755, 0o644);
+        result.unwrap();
+    };
+
+    let repository = create(dir.path(), PACK_SIZE);
+    read_only(&|repository| assert_eq!(backup_ids(repository), []));
+
+    // As in a repository that was copied without its locks.
+    std::fs::remove_dir_all(dir.path().join("locks")).unwrap();
+    let id = back_up(&repository, "", &chunks).unwrap();
+    read_only(&|repository| {
+        assert_eq!(backup_ids(repository), [id]);
+        assert_eq!(read_chunks(repository, &id).unwrap(), chunks);
+    });
 }

@@ -53,17 +53,34 @@ pub fn noise_chunks(seeds: std::ops::Range<u64>) -> Vec<Vec<u8>> {
 
 /// The region map of a volume with these chunks, at most 1024, in which every unit is used.
 pub fn region_map(chunks: Vec<Chunk>) -> RegionMap {
-    let count = chunks.len();
+    let len = chunks.len() as u64 * u64::from(CHUNK_SIZE);
+    region_map_of(len, chunks)
+}
+
+/// Like [`region_map`] for a region of `len` bytes, whose last chunk may be short.
+pub fn region_map_of(len: u64, chunks: Vec<Chunk>) -> RegionMap {
+    let units = len.div_ceil(UNIT_SIZE.into()) as usize;
+    let mut used = vec![0xff; units.div_ceil(8)];
+    if !units.is_multiple_of(8) {
+        *used.last_mut().unwrap() = (1 << (units % 8)) - 1;
+    }
+    region_map_with(len, chunks, used)
+}
+
+fn region_map_with(len: u64, chunks: Vec<Chunk>, used: Vec<u8>) -> RegionMap {
     let unit = AllocationUnit::new(UNIT_SIZE).unwrap();
-    let len = count as u64 * u64::from(CHUNK_SIZE);
     let shape = RegionShape::new(chunk_size(), unit, len).unwrap();
-    let used = vec![0xff; count * (CHUNK_SIZE / UNIT_SIZE / 8) as usize];
     RegionMap::new(&shape, chunks, used).unwrap()
 }
 
 /// A backup of a volume of `chunk_count` chunks, at most 1024, described by the map `map_id`.
 pub fn content(label: &str, chunk_count: usize, map_id: BlobId) -> ManifestContent {
     let len = chunk_count as u64 * u64::from(CHUNK_SIZE);
+    content_of(label, len, vec![map_id])
+}
+
+/// A backup of a volume of `len` bytes, a multiple of 512, with one map for each region.
+pub fn content_of(label: &str, len: u64, map_ids: Vec<BlobId>) -> ManifestContent {
     ManifestContent {
         info: BackupInfo {
             created: 1_800_000_000,
@@ -96,7 +113,7 @@ pub fn content(label: &str, chunk_count: usize, map_id: BlobId) -> ManifestConte
             file_system: FileSystem::Ntfs,
             name: [0; 72],
             volume_serial: 0,
-            map_ids: vec![map_id],
+            map_ids,
         }],
         omitted: vec![],
         statistics: None,
@@ -104,17 +121,30 @@ pub fn content(label: &str, chunk_count: usize, map_id: BlobId) -> ManifestConte
 }
 
 /// Stores the chunks and their map. Returns what remains to be committed.
+///
+/// A commit accepts only full chunks here, because their number gives the length of the volume.
+/// A shorter one is stored as well, but the map has a zero chunk in its place. Which units of
+/// that are used depends on the blob, so that other chunks give another map.
 pub fn store(
     session: &mut Session<'_>,
     label: &str,
     chunks: &[Vec<u8>],
 ) -> Result<ManifestContent, Error> {
     let cancel = CancelToken::default();
-    let ids = chunks
-        .iter()
-        .map(|chunk| session.put(BlobType::Data, chunk, &cancel).map(Chunk::Data))
-        .collect::<Result<Vec<_>, _>>()?;
-    let map = region_map(ids).encode();
+    let mut kinds = Vec::new();
+    let mut used = Vec::new();
+    for chunk in chunks {
+        let id = session.put(BlobType::Data, chunk, &cancel)?;
+        if chunk.len() == CHUNK_SIZE as usize {
+            kinds.push(Chunk::Data(id));
+            used.extend([0xff, 0xff]);
+        } else {
+            kinds.push(Chunk::Zero);
+            used.extend([id.as_bytes()[0] | 1, id.as_bytes()[1]]);
+        }
+    }
+    let len = chunks.len() as u64 * u64::from(CHUNK_SIZE);
+    let map = region_map_with(len, kinds, used).encode();
     let map_id = session.put(BlobType::Map, &map, &cancel)?;
     Ok(content(label, chunks.len(), map_id))
 }
@@ -130,7 +160,7 @@ pub fn back_up(
     session.commit(content, &CancelToken::default())
 }
 
-/// Reads the chunks of a backup made by [`back_up`].
+/// Reads the chunks of a backup made by [`back_up`] from full chunks.
 pub fn read_chunks(repository: &Repository, id: &ObjectId) -> Result<Vec<Vec<u8>>, Error> {
     let manifest = repository.manifest(id)?;
     let reader = repository.reader()?;
