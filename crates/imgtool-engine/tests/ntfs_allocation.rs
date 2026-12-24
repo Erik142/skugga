@@ -2,6 +2,8 @@
 
 #[path = "support/ntfs_builder.rs"]
 mod ntfs_builder;
+#[path = "support/ntfs_image.rs"]
+mod ntfs_image;
 #[path = "support/ntfs_volume.rs"]
 mod ntfs_volume;
 
@@ -13,11 +15,10 @@ use std::path::Path;
 use imgtool_engine::Error;
 use imgtool_engine::probe::{Allocation, FileSystem, UsedClusters};
 use imgtool_engine::source::{BlockSource, MemorySource};
+use imgtool_format::gpt::SectorSize;
 use ntfs_builder::Boot;
+use ntfs_image::{Damaged, START, bit, marked, partition, small_image, write_volume};
 use ntfs_volume::Volume;
-
-/// Where test-built volumes lie in their image.
-const START: usize = 1 << 20;
 
 fn fixture(file: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -36,12 +37,8 @@ fn recorded(name: &str, key: &str) -> String {
         .to_owned()
 }
 
-fn bit(bitmap: &[u8], index: usize) -> bool {
-    bitmap[index / 8] >> (index % 8) & 1 != 0
-}
-
 fn used_clusters(source: &dyn BlockSource, partition: Range<u64>) -> UsedClusters {
-    match Allocation::read(source, partition).unwrap() {
+    match Allocation::read(source, partition, SectorSize::B512).unwrap() {
         Allocation::Used(used) => used,
         Allocation::AllUsed { reason } => panic!("all used: {reason}"),
     }
@@ -83,35 +80,6 @@ fn ntfs_used_clusters_match_reference() {
     }
 }
 
-/// A volume of 4 KiB clusters whose `$Bitmap` has only zeros, in an image that is not zero
-/// outside the volume. `$MFT` is in clusters 4 and 5, `$Bitmap` in cluster 7.
-fn empty_volume(total_sectors: u64, partition_len: usize) -> MemorySource {
-    let volume = Volume {
-        boot: Boot {
-            total_sectors,
-            ..Boot::DEFAULT
-        },
-        cluster_size: 4096,
-        record_size: 1024,
-        mft: vec![(4, 2)],
-        bitmap: vec![(7, 1)],
-    };
-    let mut image = vec![0xA5; START + partition_len + 5000];
-    image[START..][..partition_len].fill(0);
-    write(&mut image, volume.metadata());
-    MemorySource::new(image)
-}
-
-fn write(image: &mut [u8], pieces: Vec<(u64, Vec<u8>)>) {
-    for (offset, bytes) in pieces {
-        image[START + offset as usize..][..bytes.len()].copy_from_slice(&bytes);
-    }
-}
-
-fn partition(len: usize) -> Range<u64> {
-    START as u64..(START + len) as u64
-}
-
 #[test]
 fn space_after_last_cluster_is_used() {
     const MIB: usize = 1 << 20;
@@ -126,7 +94,7 @@ fn space_after_last_cluster_is_used() {
     ] {
         let (clusters, sectors, after) = row;
         let len = clusters * 4096 + sectors * 512 + after;
-        let source = empty_volume((clusters * 8 + sectors) as u64, len);
+        let source = MemorySource::new(small_image((clusters * 8 + sectors) as u64, len));
 
         let used = used_clusters(&source, partition(len))
             .within(&source, 0..len as u64)
@@ -135,28 +103,9 @@ fn space_after_last_cluster_is_used() {
         assert_eq!(used.len(), units.div_ceil(8), "{row:?}");
         for unit in 0..used.len() * 8 {
             // Bits after the end of the partition are not set.
-            let expected = (clusters..units).contains(&unit);
+            let expected = (clusters..units).contains(&unit) || [0, 4, 7].contains(&unit);
             assert_eq!(bit(&used, unit), expected, "{row:?}: cluster {unit}");
         }
-    }
-}
-
-/// Fails every read that touches a range.
-struct Damaged {
-    content: MemorySource,
-    range: Range<u64>,
-}
-
-impl BlockSource for Damaged {
-    fn size(&self) -> u64 {
-        self.content.size()
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        if offset < self.range.end && self.range.start < offset + buf.len() as u64 {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.content.read_at(offset, buf)
     }
 }
 
@@ -166,10 +115,10 @@ fn read_error_is_not_a_fallback() {
     let start = START as u64;
     let query = |failing_at: u64| {
         let source = Damaged {
-            content: empty_volume(800, LEN),
+            content: MemorySource::new(small_image(800, LEN)),
             range: start + failing_at..start + failing_at + 1,
         };
-        match Allocation::read(&source, partition(LEN))? {
+        match Allocation::read(&source, partition(LEN), SectorSize::B512)? {
             Allocation::Used(used) => used.within(&source, 0..LEN as u64),
             Allocation::AllUsed { reason } => panic!("all used: {reason}"),
         }
@@ -213,12 +162,14 @@ fn fragmented_system_files_are_read_through_their_runs() {
         record_size: 1024,
         mft: vec![(900, 5), (300, 8), (20_000, 1)],
         bitmap: vec![(15_000, 2), (200, 1), (201, 1), (CLUSTERS as u64 - 1, 1)],
+        log: vec![(5000, 400)],
+        flags: 0,
     };
     let content: Vec<u8> = (0..CLUSTERS / 8).map(|at| (at * 7 % 251) as u8).collect();
     // Decoys, so that reading a neighbour of a run is noticed.
     let mut image = vec![0xA5; START + LEN];
-    write(&mut image, volume.metadata());
-    write(&mut image, volume.place(&volume.bitmap, &content));
+    let content = marked(&volume, content);
+    write_volume(&mut image, &volume, &content);
     let source = MemorySource::new(image);
 
     let used = used_clusters(&source, partition(LEN));
@@ -245,7 +196,7 @@ fn fragmented_system_files_are_read_through_their_runs() {
 fn window_starts_at_a_byte_of_the_bitmap_and_ends_in_the_partition() {
     const LEN: usize = 100 * 4096 + 512;
     let len = LEN as u64;
-    let source = empty_volume(800, LEN);
+    let source = MemorySource::new(small_image(800, LEN));
     let used = used_clusters(&source, partition(LEN));
 
     for (start, end, expected) in [
@@ -306,11 +257,11 @@ fn unreadable_structures_mean_all_used() {
         (BITMAP + 192, &[0], "does not cover"),
     ];
     for (at, bytes, expected) in rows {
-        let mut image = vec![0; START + LEN];
-        empty_volume(800, LEN).read_at(0, &mut image).unwrap();
+        let mut image = small_image(800, LEN);
         image[START + at..][..bytes.len()].copy_from_slice(bytes);
 
-        match Allocation::read(&MemorySource::new(image), partition(LEN)).unwrap() {
+        let source = MemorySource::new(image);
+        match Allocation::read(&source, partition(LEN), SectorSize::B512).unwrap() {
             Allocation::AllUsed { reason } => {
                 assert!(
                     !expected.is_empty() && reason.contains(expected),
@@ -324,7 +275,7 @@ fn unreadable_structures_mean_all_used() {
 
 #[test]
 fn partition_shorter_than_a_boot_sector_is_all_used() {
-    let source = empty_volume(800, 100 * 4096 + 512);
-    let short = Allocation::read(&source, partition(511)).unwrap();
+    let source = MemorySource::new(small_image(800, 100 * 4096 + 512));
+    let short = Allocation::read(&source, partition(511), SectorSize::B512).unwrap();
     assert!(matches!(short, Allocation::AllUsed { .. }), "{short:?}");
 }

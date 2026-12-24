@@ -7,19 +7,24 @@ use std::io;
 use std::ops::Range;
 
 use imgtool_engine::Error;
-use imgtool_engine::probe::{FileSystem, NtfsBoot};
+use imgtool_engine::probe::{Allocation, FileSystem, NtfsBoot};
 use imgtool_engine::source::{BlockSource, MemorySource};
+use imgtool_format::gpt::SectorSize;
 use ntfs_builder::Boot;
 
 /// Where the partition lies in the image.
 const PARTITION: Range<u64> = 1024..4096;
 
-/// Examines a partition that starts with `content`. The bytes around it are not zero.
-fn probe(content: &[u8]) -> FileSystem {
+/// A partition that starts with `content`. The bytes around it are not zero.
+fn image(content: &[u8]) -> MemorySource {
     let mut image = vec![0xA5; 5000];
     image[1024..4096].fill(0);
     image[1024..1024 + content.len()].copy_from_slice(content);
-    FileSystem::probe(&MemorySource::new(image), PARTITION).unwrap()
+    MemorySource::new(image)
+}
+
+fn probe(content: &[u8]) -> FileSystem {
+    FileSystem::probe(&image(content), PARTITION).unwrap()
 }
 
 #[test]
@@ -68,41 +73,58 @@ fn ntfs_boot_sector_gives_sizes_and_serial_number() {
     }
 }
 
+fn fallback_reason(source: &MemorySource, sector_size: SectorSize) -> &'static str {
+    match Allocation::read(source, PARTITION, sector_size).unwrap() {
+        Allocation::AllUsed { reason } => reason,
+        Allocation::Used(used) => panic!("{used:?}"),
+    }
+}
+
+/// Unknown, but the allocation says which size is the reason (FR-10).
 #[test]
 fn ntfs_boot_sector_with_impossible_sizes_is_unknown() {
-    // Bytes per sector, sectors per cluster, clusters per record.
+    const SECTOR: &str = "sector size";
+    const CLUSTER: &str = "cluster size";
+    const RECORD: &str = "file record size";
+    // Bytes per sector, sectors per cluster, clusters per record, what is out of range.
     let rows = [
-        (0, 8, -10),
-        (256, 8, -10),
-        (1024, 8, -10),
-        (u16::MAX, 8, -10),
-        (512, 0, -10),
-        (512, 3, -10),
+        (0, 8, -10, SECTOR),
+        (256, 8, -10, SECTOR),
+        (1024, 8, -10, SECTOR),
+        (u16::MAX, 8, -10, SECTOR),
+        (512, 0, -10, CLUSTER),
+        (512, 3, -10, CLUSTER),
         // 4 MiB clusters, and powers of two that no integer holds.
-        (512, 0xF3, -10),
-        (4096, 0xF6, -12),
-        (512, 0xC0, -10),
-        (512, 0x81, -10),
-        (512, 8, 0),
-        (512, 1, 3),
+        (512, 0xF3, -10, CLUSTER),
+        (4096, 0xF6, -12, CLUSTER),
+        (512, 0xC0, -10, CLUSTER),
+        (512, 0x81, -10, CLUSTER),
+        (512, 8, 0, RECORD),
+        (512, 1, 3, RECORD),
         // Records below a sector and above 4 KiB.
-        (512, 8, -8),
-        (4096, 1, -10),
-        (512, 8, 2),
-        (512, 8, -13),
-        (512, 0xF4, i8::MAX),
-        (512, 8, -64),
-        (512, 8, i8::MIN),
+        (512, 8, -8, RECORD),
+        (4096, 1, -10, RECORD),
+        (512, 8, 2, RECORD),
+        (512, 8, -13, RECORD),
+        (512, 0xF4, i8::MAX, RECORD),
+        (512, 8, -64, RECORD),
+        (512, 8, i8::MIN, RECORD),
     ];
     for row in rows {
-        let (bytes_per_sector, sectors_per_cluster, clusters_per_record) = row;
+        let (bytes_per_sector, sectors_per_cluster, clusters_per_record, expected) = row;
         let boot = Boot {
             bytes_per_sector,
             sectors_per_cluster,
             clusters_per_record,
             ..Boot::DEFAULT
         };
-        assert_eq!(probe(&boot.build()), FileSystem::Unknown, "{row:?}");
+        let source = image(&boot.build());
+        let file_system = FileSystem::probe(&source, PARTITION).unwrap();
+        assert_eq!(file_system, FileSystem::Unknown, "{row:?}");
+
+        let sector_size = SectorSize::new(bytes_per_sector.into()).unwrap_or(SectorSize::B512);
+        let reason = fallback_reason(&source, sector_size);
+        assert!(reason.contains(expected), "{row:?}: {reason}");
     }
 }
 

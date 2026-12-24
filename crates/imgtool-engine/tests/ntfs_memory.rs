@@ -13,6 +13,7 @@ use std::time::Instant;
 use counting_alloc::{live_bytes, peak_bytes, reset_peak};
 use imgtool_engine::probe::Allocation;
 use imgtool_engine::source::BlockSource;
+use imgtool_format::gpt::SectorSize;
 use ntfs_builder::Boot;
 use ntfs_volume::{Run, Volume};
 
@@ -35,10 +36,20 @@ fn bitmap_run(index: u64) -> Run {
     (BITMAP_START + place * 2 * RUN_CLUSTERS, RUN_CLUSTERS)
 }
 
+/// The first blocks of `$Bitmap`, which describe the system clusters. All their bits are set.
+const MARKED_BLOCKS: u64 = 4;
+
 /// The content of `$Bitmap` in the block at this offset in the volume.
 fn block_content(offset: u64) -> u8 {
-    (offset / BLOCK as u64 * 31 % 251) as u8
+    let block = offset / BLOCK as u64;
+    if block - BITMAP_START * CLUSTER_SIZE / (BLOCK as u64) < MARKED_BLOCKS {
+        return 0xFF;
+    }
+    (block * 31 % 251) as u8
 }
+
+/// `$LogFile` is empty and has 64 MiB, the largest size that Windows chooses itself.
+const LOG: Run = (1024, 16_384);
 
 /// The volume, computed on demand.
 struct Synthetic {
@@ -55,6 +66,11 @@ impl BlockSource for Synthetic {
             fill_bitmap(offset, buf);
             return Ok(());
         }
+        let (log_start, log_len) = LOG;
+        if (log_start..log_start + log_len).contains(&(offset / CLUSTER_SIZE)) {
+            buf.fill(0xFF);
+            return Ok(());
+        }
         let found = self
             .metadata
             .iter()
@@ -68,10 +84,13 @@ impl BlockSource for Synthetic {
     }
 }
 
-fn fill_bitmap(offset: u64, buf: &mut [u8]) {
-    assert_eq!(offset % BLOCK as u64, 0);
-    for (index, block) in buf.chunks_mut(BLOCK).enumerate() {
-        block.fill(block_content(offset + (index * BLOCK) as u64));
+fn fill_bitmap(mut offset: u64, mut buf: &mut [u8]) {
+    while !buf.is_empty() {
+        let left = BLOCK - offset as usize % BLOCK;
+        let (block, rest) = buf.split_at_mut(left.min(buf.len()));
+        block.fill(block_content(offset));
+        offset += block.len() as u64;
+        buf = rest;
     }
 }
 
@@ -86,7 +105,11 @@ fn synthetic() -> Synthetic {
         record_size: 4096,
         mft: vec![(4, 7)],
         bitmap: (0..RUNS).map(bitmap_run).collect(),
+        log: vec![LOG],
+        flags: 0,
     };
+    let marked = MARKED_BLOCKS * BLOCK as u64 * 8;
+    assert!(volume.system_clusters().iter().all(|&at| at < marked));
     Synthetic {
         metadata: volume.metadata(),
     }
@@ -100,7 +123,9 @@ fn allocation_memory_is_bounded() {
     let started = Instant::now();
     let before = live_bytes();
     reset_peak();
-    let Allocation::Used(used) = Allocation::read(&source, 0..PARTITION_LEN).unwrap() else {
+    let Allocation::Used(used) =
+        Allocation::read(&source, 0..PARTITION_LEN, SectorSize::B512).unwrap()
+    else {
         panic!("all used");
     };
     let mut bitmap_bytes = 0;

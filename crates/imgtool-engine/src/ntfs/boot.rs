@@ -15,6 +15,8 @@ const MAX_CLUSTER_SIZE: u64 = 2 << 20;
 /// Windows makes records of 1 or 4 KiB.
 const MAX_RECORD_SIZE: u64 = 4096;
 
+const CUT_OFF: &str = "the boot sector is cut off";
+
 /// What the boot sector of an NTFS volume says. All sizes are powers of two, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NtfsBoot {
@@ -26,30 +28,46 @@ pub struct NtfsBoot {
 }
 
 impl NtfsBoot {
-    /// Returns `None` if a size is out of range or `sector` is cut off.
-    pub(crate) fn parse(sector: &[u8]) -> Option<Self> {
-        let bytes_per_sector = u16::from_le_bytes(field(sector, BYTES_PER_SECTOR)?);
-        let sector_size = u64::from(SectorSize::new(bytes_per_sector.into())?.bytes());
-
-        let [code] = field(sector, SECTORS_PER_CLUSTER)?;
-        let sectors = match code {
-            0..=128 => code.into(),
-            129.. => power_of_two(code)?,
-        };
-        let cluster_size = sectors.checked_mul(sector_size)?;
-
-        let [code] = field(sector, CLUSTERS_PER_RECORD)?;
-        let record_size = match code {
-            0..=127 => cluster_size.checked_mul(code.into())?,
-            128.. => power_of_two(code)?,
-        };
-
-        Some(Self {
-            cluster_size: checked_size(cluster_size, sector_size, MAX_CLUSTER_SIZE)?,
-            record_size: checked_size(record_size, sector_size, MAX_RECORD_SIZE)?,
-            serial_number: u64::from_le_bytes(field(sector, SERIAL_NUMBER)?),
+    /// Returns the reason if a size is out of range or `sector` is cut off.
+    pub(crate) fn parse(sector: &[u8]) -> Result<Self, &'static str> {
+        let bytes_per_sector = u16::from_le_bytes(field(sector, BYTES_PER_SECTOR).ok_or(CUT_OFF)?);
+        let sector_size = SectorSize::new(bytes_per_sector.into())
+            .ok_or("the sector size of the volume is neither 512 nor 4096")?
+            .bytes()
+            .into();
+        let [code] = field(sector, SECTORS_PER_CLUSTER).ok_or(CUT_OFF)?;
+        let cluster_size = cluster_size(code, sector_size)
+            .ok_or("the cluster size of the volume is out of range")?;
+        let [code] = field(sector, CLUSTERS_PER_RECORD).ok_or(CUT_OFF)?;
+        let record_size = record_size(code, sector_size, cluster_size)
+            .ok_or("the file record size of the volume is out of range")?;
+        let serial_number = field(sector, SERIAL_NUMBER).ok_or(CUT_OFF)?;
+        Ok(Self {
+            cluster_size,
+            record_size,
+            serial_number: u64::from_le_bytes(serial_number),
         })
     }
+}
+
+fn cluster_size(code: u8, sector_size: u64) -> Option<u32> {
+    let sectors = match code {
+        0..=128 => code.into(),
+        129.. => power_of_two(code)?,
+    };
+    checked_size(
+        sectors.checked_mul(sector_size)?,
+        sector_size,
+        MAX_CLUSTER_SIZE,
+    )
+}
+
+fn record_size(code: u8, sector_size: u64, cluster_size: u32) -> Option<u32> {
+    let size = match code {
+        0..=127 => u64::from(cluster_size).checked_mul(code.into())?,
+        128.. => power_of_two(code)?,
+    };
+    checked_size(size, sector_size, MAX_RECORD_SIZE)
 }
 
 /// Where a volume and its `$MFT` are.
@@ -66,14 +84,17 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    /// `boot` is the parsed `sector`.
+    /// `sector_size` is that of the disk.
     pub fn parse(
         sector: &[u8],
-        boot: NtfsBoot,
         partition: &Range<u64>,
+        sector_size: SectorSize,
     ) -> Result<Self, &'static str> {
-        const CUT_OFF: &str = "the boot sector is cut off";
+        let boot = NtfsBoot::parse(sector)?;
         let bytes_per_sector = u16::from_le_bytes(field(sector, BYTES_PER_SECTOR).ok_or(CUT_OFF)?);
+        if u32::from(bytes_per_sector) != sector_size.bytes() {
+            return Err("the volume does not have the sector size of the disk");
+        }
         let total_sectors = u64::from_le_bytes(field(sector, TOTAL_SECTORS).ok_or(CUT_OFF)?);
         let mft_cluster = u64::from_le_bytes(field(sector, MFT_CLUSTER).ok_or(CUT_OFF)?);
 
@@ -95,6 +116,12 @@ impl Geometry {
             cluster_count,
             mft_cluster,
         })
+    }
+
+    /// The clusters that hold the first record of `$MFT`.
+    pub const fn first_record_clusters(&self) -> Range<u64> {
+        let len = self.record_size.div_ceil(self.cluster_size);
+        self.mft_cluster..self.mft_cluster + len
     }
 
     /// Where the first record of `$MFT` is in the source, in bytes.

@@ -2,8 +2,10 @@
 
 use std::ops::Range;
 
+use imgtool_format::gpt::SectorSize;
+
 use crate::Error;
-use crate::ntfs::bitmap::Failure;
+use crate::ntfs::volume::Failure;
 use crate::source::{BlockSource, read_range};
 
 pub use crate::ntfs::bitmap::UsedClusters;
@@ -11,6 +13,7 @@ pub use crate::ntfs::boot::NtfsBoot;
 
 const BOOT_SECTOR_LEN: u64 = 512;
 const OEM_ID: Range<usize> = 3..11;
+const NTFS_ID: &[u8] = b"NTFS    ";
 
 /// The file system of a partition, as its boot sector states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +35,7 @@ impl FileSystem {
     /// `sector` has `BOOT_SECTOR_LEN` bytes.
     fn identify(sector: &[u8]) -> Self {
         match &sector[OEM_ID] {
-            b"NTFS    " => NtfsBoot::parse(sector).map_or(Self::Unknown, Self::Ntfs),
+            NTFS_ID => NtfsBoot::parse(sector).map_or(Self::Unknown, Self::Ntfs),
             b"-FVE-FS-" => Self::BitLocker,
             _ => Self::Unknown,
         }
@@ -49,20 +52,24 @@ pub enum Allocation {
 }
 
 impl Allocation {
-    /// `partition` is its position in the source, in bytes.
+    /// `partition` is its position in the source, in bytes, and `sector_size` that of the disk.
     ///
     /// A failed read is an error and never leads to [`Allocation::AllUsed`].
-    pub fn read(source: &dyn BlockSource, partition: Range<u64>) -> Result<Self, Error> {
+    pub fn read(
+        source: &dyn BlockSource,
+        partition: Range<u64>,
+        sector_size: SectorSize,
+    ) -> Result<Self, Error> {
         let not_ntfs = Self::AllUsed {
             reason: "the partition has no valid NTFS boot sector",
         };
         let Some(sector) = read_boot_sector(source, &partition)? else {
             return Ok(not_ntfs);
         };
-        let FileSystem::Ntfs(boot) = FileSystem::identify(&sector) else {
+        if &sector[OEM_ID] != NTFS_ID {
             return Ok(not_ntfs);
-        };
-        match UsedClusters::read(source, &partition, &sector, boot) {
+        }
+        match UsedClusters::read(source, &partition, &sector, sector_size) {
             Ok(used) => Ok(Self::Used(used)),
             Err(Failure::Doubt(reason)) => Ok(Self::AllUsed { reason }),
             Err(Failure::Read(error)) => Err(error),

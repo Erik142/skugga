@@ -524,7 +524,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_allocation`; `cargo test --locked -p imgtool-engine --test ntfs_memory -- --nocapture` (prints peak bytes and run time)
 - Gate: host    Risk/notes: if a fixture disagrees, fix the parser, never the reference.
 
-#### T-21 — Doubtful NTFS metadata means "all used"          [ ] todo
+#### T-21 — Doubtful NTFS metadata means "all used"          [x] done
 - Type: slice
 - Requirements: FR-10, BR-02
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -540,7 +540,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_doubt --test ntfs_allocation`
 - Gate: host    Risk/notes: all checks finish before "used ranges" is returned.
 
-#### T-22 — A volume not closed cleanly is stored in full          [ ] todo
+#### T-22 — A volume not closed cleanly is stored in full          [x] done
 - Type: slice
 - Requirements: FR-11, FR-12, BR-03, BR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -637,3 +637,4 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-23: plan created, T-13 to T-24, all todo.
+- 2026-12-24: note for image-backup from T-21: only Allocation::read reports why an NTFS volume with impossible sizes is stored in full; call it for every partition.

@@ -30,14 +30,20 @@ impl RunList {
         Some(Self { geometry, runs })
     }
 
+    pub fn runs(&self) -> &[Range<u64>] {
+        &self.runs
+    }
+
+    /// Number of clusters. It is larger than the volume if hostile runs overlap often enough.
+    pub fn clusters(&self) -> u64 {
+        self.runs
+            .iter()
+            .fold(0, |sum, run| sum.saturating_add(run.end - run.start))
+    }
+
     /// Whether the first `len` bytes of the attribute are in the runs.
     pub fn covers(&self, len: u64) -> bool {
-        // The sum may be larger than the volume, because hostile runs can overlap.
-        let clusters = self
-            .runs
-            .iter()
-            .fold(0_u64, |sum, run| sum.saturating_add(run.end - run.start));
-        len.div_ceil(self.geometry.cluster_size) <= clusters
+        len.div_ceil(self.geometry.cluster_size) <= self.clusters()
     }
 
     /// Fills `buf` from `offset` in the attribute. Bytes after the last run are not changed.
@@ -93,8 +99,9 @@ fn signed(bytes: &[u8]) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use imgtool_format::gpt::SectorSize;
+
     use super::*;
-    use crate::ntfs::boot::NtfsBoot;
 
     /// A volume of 1000 clusters.
     fn geometry() -> Geometry {
@@ -103,8 +110,7 @@ mod tests {
         sector[13] = 1;
         sector[40..48].copy_from_slice(&1000_u64.to_le_bytes());
         sector[64] = 2;
-        let boot = NtfsBoot::parse(&sector).unwrap();
-        Geometry::parse(&sector, boot, &(0..1000 * 512)).unwrap()
+        Geometry::parse(&sector, &(0..1000 * 512), SectorSize::B512).unwrap()
     }
 
     /// First cluster and end of a run.
