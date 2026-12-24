@@ -15,6 +15,11 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
 
+#[path = "support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
+
 const REPOSITORY: ObjectId = ObjectId::from_bytes([0x11; 16]);
 const BACKUP: ObjectId = ObjectId::from_bytes([0x22; 16]);
 const SECTOR: u64 = 512;
@@ -54,10 +59,13 @@ fn stream(index: u32, first_lba: u64, sectors: u64) -> Stream {
     }
 }
 
+/// Room behind the last partition for the backup table.
+const TABLE_ROOM: u64 = 64;
+
 /// A disk holding `streams`, without optional sections.
 fn content(streams: Vec<Stream>) -> ManifestContent {
     let end = streams.iter().map(|s| s.first_lba + s.len / SECTOR).max();
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 1_800_000_000,
             source: SourceKind::Disk,
@@ -68,7 +76,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         disk: Disk {
             logical_sector_size: 512,
             physical_sector_size: 4096,
-            total_sectors: end.unwrap_or(0),
+            total_sectors: end.unwrap_or(0) + TABLE_ROOM,
             partition_style: PartitionStyle::Gpt,
             guid: [5; 16],
             partition_count: streams.len() as u32,
@@ -77,7 +85,12 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         streams,
         omitted: vec![],
         statistics: None,
+    };
+    // The streams of a volume have no partition number.
+    if content.streams.iter().all(|s| s.partition_number > 0) {
+        with_tables(&mut content, 0);
     }
+    content
 }
 
 fn manifest() -> Manifest {
@@ -191,17 +204,25 @@ fn manifest_header_is_checked() {
 }
 
 prop_compose! {
-    /// Streams in disk order with gaps between them, some not stored.
-    fn streams()(
+    /// Streams in disk order with gaps between them, some not stored. Those of a volume have no
+    /// partition number and may be empty.
+    fn streams(volume: bool)(
         sizes in vec((0u64..100, 0u64..400_000, any::<bool>(), any::<[u8; 32]>()), 1..6),
     ) -> Vec<Stream> {
-        let mut next = 0;
+        // Behind the primary table.
+        let mut next = 64;
         let place = |(index, (gap, sectors, stored, id)): (usize, (u64, u64, bool, [u8; 32]))| {
+            // A partition cannot be empty.
+            let sectors = sectors.max(u64::from(!volume));
             let mut stream = stream(index as u32 * 3, next + gap, sectors);
+            if volume {
+                stream.partition_number = 0;
+            }
             next += gap + sectors;
             stream.map_ids.fill(BlobId::from_bytes(id));
             if !stored {
                 stream.content = StreamContent::NotStored;
+                stream.consistency = Consistency::NotApplicable;
                 stream.map_ids.clear();
             }
             stream
@@ -212,21 +233,20 @@ prop_compose! {
 
 prop_compose! {
     fn contents()(
-        streams in streams(),
+        (volume, streams) in any::<bool>().prop_flat_map(|volume| (Just(volume), streams(volume))),
         created: u64,
         strings in ("\\PC{0,20}", "\\PC{0,20}", "\\PC{0,20}"),
-        extents in vec((select(vec![ExtentRole::Primary, ExtentRole::Backup]), 0usize..100), 0..=2),
         statistics in proptest::option::of(any::<[u64; 4]>()),
         reasons in vec(select(vec![OmitReason::PageFile, OmitReason::ShadowStorage]), 0..4),
     ) -> ManifestContent {
         let mut content = content(streams);
-        content.disk.total_sectors += 1;
+        if volume {
+            content.info.source = SourceKind::Volume;
+            content.disk.partition_style = PartitionStyle::None;
+            content.disk.partition_count = 0;
+        }
         content.info.created = created;
         (content.info.tool_version, content.info.host, content.info.label) = strings;
-        content.raw_extents = extents
-            .into_iter()
-            .map(|(role, len)| RawExtent { offset: 1, role, bytes: vec![0xee; len] })
-            .collect();
         content.statistics = statistics.map(|[used, new_raw, new_stored, duration_ms]| {
             Statistics { used, new_raw, new_stored, duration_ms }
         });

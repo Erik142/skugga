@@ -3,6 +3,16 @@ use super::*;
 mod bytes;
 mod rules;
 
+// `gpt` has its own copy of the builder in a private test module.
+#[allow(
+    clippy::duplicate_mod,
+    reason = "the builder of `gpt::tests` is private"
+)]
+#[path = "../../tests/support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
+
 const REPOSITORY: ObjectId = ObjectId::from_bytes([0x11; 16]);
 const BACKUP: ObjectId = ObjectId::from_bytes([0x22; 16]);
 const CHUNK_SIZE: ChunkSize = ChunkSize::DEFAULT;
@@ -36,7 +46,7 @@ fn content() -> ManifestContent {
         len: 8192,
         reason: OmitReason::SwapFile,
     };
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 0x0102,
             source: SourceKind::Disk,
@@ -52,11 +62,7 @@ fn content() -> ManifestContent {
             guid: [0x21; 16],
             partition_count: 2,
         },
-        raw_extents: vec![RawExtent {
-            offset: 512,
-            role: ExtentRole::Backup,
-            bytes: vec![0xee; 3],
-        }],
+        raw_extents: vec![],
         streams: vec![stream(0, 2048, MIB), stream(1, 4096, 257 * MIB)],
         omitted: vec![OmittedRanges {
             stream_index: 1,
@@ -68,7 +74,9 @@ fn content() -> ManifestContent {
             new_stored: 3,
             duration_ms: 4,
         }),
-    }
+    };
+    with_tables(&mut content, 0);
+    content
 }
 
 fn new(content: ManifestContent) -> Result<Manifest, FormatError> {

@@ -51,20 +51,23 @@ fn omit(content: &mut ManifestContent, offset: u64, len: u64) {
 /// Replaces the streams by one of `len` bytes on a disk with room for it.
 fn set_only_stream(content: &mut ManifestContent, len: u64) {
     content.disk.total_sectors = 100 * TIB / 512;
-    content.streams = vec![stream(1, 0, len)];
+    content.streams = vec![stream(1, 2048, len)];
+    with_tables(content, 0);
 }
 
 /// Replaces the streams by `count` small ones.
 fn set_stream_count(content: &mut ManifestContent, count: u32) {
     content.omitted.clear();
     content.streams = (0..count)
-        .map(|index| stream(index, u64::from(index) * 8, 4096))
+        .map(|index| stream(index, 2048 + u64::from(index) * 8, 4096))
         .collect();
+    with_tables(content, 0);
 }
 
 fn make_volume(content: &mut ManifestContent) {
     content.info.source = SourceKind::Volume;
     content.disk.partition_style = PartitionStyle::None;
+    content.raw_extents.clear();
     content
         .streams
         .iter_mut()
@@ -105,12 +108,17 @@ fn sizes_and_positions_on_the_disk_are_checked() {
         ("extent overflow", |c| set_extent(c, u64::MAX, 1)),
     ]);
     assert_all_accepted(&[
-        ("disk ends with a stream", |c| {
+        // A disk with a partition table ends with its backup table, a volume with its stream.
+        ("volume ends with a stream", |c| {
+            make_volume(c);
             c.disk.total_sectors = 4096 + 257 * 2048
         }),
-        ("extent of 1 MiB at the disk end", |c| {
-            set_extent(c, DISK_LEN - MIB, 1 << 20)
+        ("disk with just room for the backup table", |c| {
+            c.disk.total_sectors = 4096 + 257 * 2048 + 2;
+            with_tables(c, 0);
         }),
+        // 8184 entries fill the primary table to 1 MiB; the backup ends with the disk.
+        ("table of 1 MiB", |c| with_tables(c, 8184)),
     ]);
 }
 
@@ -119,6 +127,8 @@ fn overlap_is_found_in_any_stream_order() {
     // Partition numbers need not follow the disk order.
     assert_all_accepted(&[("adjacent", |c| {
         c.streams = vec![stream(0, 4096, MIB), stream(1, 2048, MIB)];
+        c.omitted.clear();
+        with_tables(c, 0);
     })]);
     assert_all_refused(&[
         ("one sector shared", |c| c.streams[1].first_lba -= 1),
@@ -141,6 +151,7 @@ fn region_count_follows_length_and_content() {
     ]);
     assert_all_accepted(&[("not stored", |c| {
         c.streams[0].content = StreamContent::NotStored;
+        c.streams[0].consistency = Consistency::NotApplicable;
         c.streams[0].map_ids.clear();
     })]);
 }
@@ -228,17 +239,17 @@ fn limits_are_inclusive() {
     ]);
     assert_all_accepted(&[
         ("stream of 64 TiB", |c| set_only_stream(c, 64 * TIB)),
-        ("empty stream", |c| {
+        // A partition cannot be empty.
+        ("empty stream of a volume", |c| {
             c.omitted.clear();
             set_only_stream(c, 0);
+            make_volume(c);
         }),
         ("128 streams", |c| set_stream_count(c, 128)),
-        ("two extents", |c| {
-            c.raw_extents = vec![c.raw_extents[0].clone(); 2]
-        }),
+        ("two extents", |c| assert_eq!(c.raw_extents.len(), 2)),
         ("strings of 1 KiB", |c| c.info.label = "x".repeat(1024)),
         ("no optional parts", |c| {
-            c.raw_extents.clear();
+            make_volume(c);
             c.omitted.clear();
             c.statistics = None;
         }),

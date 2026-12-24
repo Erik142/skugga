@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use imgtool_format::blob::{Blob, BlobId, BlobRecord, BlobType, Encoding};
 use imgtool_format::config::{ChunkSize, Config};
+use imgtool_format::gpt::{DiskSize, Gpt, SectorSize};
 use imgtool_format::header::{FileHeader, FileKind, HEADER_LEN, ObjectId};
 use imgtool_format::index::Index;
 use imgtool_format::manifest::{
@@ -19,6 +20,12 @@ use imgtool_format::tombstone::Tombstone;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::{Session, SessionOptions};
 use imgtool_repo::{CreateOptions, Repository};
+
+#[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
+gpt_builder::define_assert_tables_match!();
 
 const CHUNK: usize = 64 << 10;
 const UNIT: usize = 4096;
@@ -175,25 +182,14 @@ fn system() -> Volume {
     )
 }
 
-fn raw_extents() -> Vec<RawExtent> {
-    let extent = |sector: u64, role, bytes| RawExtent {
-        offset: sector * SECTOR,
-        role,
-        bytes,
-    };
-    vec![
-        extent(0, ExtentRole::Primary, pattern(5, 1024)),
-        extent(4095, ExtentRole::Backup, pattern(6, 512)),
-    ]
-}
-
 /// A GPT disk with a FAT partition, one that is not stored and an NTFS partition.
 fn disk_backup() -> Backup {
     let (esp, system) = (esp(), system());
     let mut reserved = stream(1, 300, 32 * UNIT);
     reserved.content = StreamContent::NotStored;
     reserved.file_system = FileSystem::Unknown;
-    let content = ManifestContent {
+    reserved.consistency = Consistency::NotApplicable;
+    let mut content = ManifestContent {
         info: info("golden disk", SourceKind::Disk, 1_800_000_000),
         disk: Disk {
             logical_sector_size: SECTOR as u32,
@@ -203,7 +199,7 @@ fn disk_backup() -> Backup {
             guid: [0x44; 16],
             partition_count: 3,
         },
-        raw_extents: raw_extents(),
+        raw_extents: vec![],
         streams: vec![esp.stream.clone(), reserved, system.stream.clone()],
         omitted: vec![OmittedRanges {
             stream_index: 2,
@@ -220,6 +216,7 @@ fn disk_backup() -> Backup {
             duration_ms: 42,
         }),
     };
+    with_tables(&mut content, 128);
     Backup {
         content,
         volumes: vec![esp, system],
@@ -351,6 +348,9 @@ fn check_backup(repository: &Repository, id: &ObjectId, expected: &Backup) {
     let label = &expected.content.info.label;
     let manifest = repository.manifest(id).unwrap();
     assert_eq!(manifest.content(), &expected.content, "{label}");
+    if expected.content.info.source != SourceKind::Volume {
+        assert_tables_match(manifest.content());
+    }
     let reader = repository.reader().unwrap();
     for volume in &expected.volumes {
         let map = reader.read_blob(&volume.stream.map_ids[0]).unwrap();

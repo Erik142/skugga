@@ -3,7 +3,12 @@
 //! Written from the UEFI specification and without any code of the parser, so that a mistake in
 //! one of them does not hide in the other.
 
-#![allow(dead_code, reason = "each test binary uses only a part")]
+#![allow(
+    dead_code,
+    unused_macros,
+    unused_imports,
+    reason = "each test binary uses only a part"
+)]
 
 pub const REVISION: usize = 8;
 pub const HEADER_CRC: usize = 16;
@@ -175,3 +180,79 @@ pub fn crc32(bytes: &[u8]) -> u32 {
         (0..8).fold(crc ^ u32::from(*byte), shift)
     })
 }
+
+/// Defines `with_tables`, which gives a disk manifest the partition tables that describe its
+/// streams. A macro, because the test crates see the manifest types under different paths.
+macro_rules! define_with_tables {
+    () => {
+        /// The entry array ends with the highest partition number, but has at least
+        /// `min_entries` entries. The disk must have room for both tables.
+        fn with_tables(content: &mut ManifestContent, min_entries: u32) {
+            let sector = content.disk.logical_sector_size;
+            let mut entries = Vec::new();
+            for stream in &content.streams {
+                let number = stream.partition_number as usize;
+                entries.resize(entries.len().max(number), None);
+                entries[number - 1] = Some(gpt_builder::Entry {
+                    type_guid: stream.type_guid,
+                    guid: stream.partition_guid,
+                    first_lba: stream.first_lba,
+                    last_lba: stream.first_lba + stream.len / u64::from(sector) - 1,
+                    attributes: stream.attributes,
+                    name: stream.name,
+                });
+            }
+            let sectors = content.disk.total_sectors;
+            let mut image = gpt_builder::GptImage::new(sector as usize, sectors, entries);
+            image.disk_guid = content.disk.guid;
+            image.entry_count = min_entries.max(image.entries.len() as u32);
+            let tables = image.extents().into_iter();
+            content.raw_extents = tables
+                .zip([ExtentRole::Primary, ExtentRole::Backup])
+                .map(|((offset, bytes), role)| RawExtent {
+                    offset,
+                    role,
+                    bytes,
+                })
+                .collect();
+            content.disk.partition_count = content.streams.len() as u32;
+        }
+    };
+}
+pub(crate) use define_with_tables;
+
+/// Defines `assert_tables_match`: the tables of a disk manifest are accepted by the parser and
+/// say what the manifest says.
+macro_rules! define_assert_tables_match {
+    () => {
+        fn assert_tables_match(content: &ManifestContent) {
+            let [primary, backup] = &content.raw_extents[..] else {
+                panic!("not two raw extents");
+            };
+            assert_eq!(primary.role, ExtentRole::Primary);
+            assert_eq!(backup.role, ExtentRole::Backup);
+            assert_eq!(primary.offset, 0);
+            let sector = content.disk.logical_sector_size;
+            let size = DiskSize {
+                sector_size: SectorSize::new(sector).unwrap(),
+                len: content.disk.total_sectors * u64::from(sector),
+            };
+            let gpt = Gpt::parse(size, primary, backup).unwrap();
+            assert_eq!(gpt.disk_guid, content.disk.guid);
+            assert_eq!(gpt.partitions.len(), content.streams.len());
+            assert_eq!(gpt.partitions.len(), content.disk.partition_count as usize);
+            // Both by ascending number, so that two streams cannot share an entry.
+            let mut streams: Vec<_> = content.streams.iter().collect();
+            streams.sort_by_key(|stream| stream.partition_number);
+            for (stream, entry) in streams.into_iter().zip(&gpt.partitions) {
+                let stated = (stream.partition_number, stream.first_lba, stream.len);
+                assert_eq!(stated, (entry.number, entry.first_lba, entry.len));
+                assert_eq!(stream.type_guid, entry.type_guid);
+                assert_eq!(stream.partition_guid, entry.guid);
+                assert_eq!(stream.attributes, entry.attributes);
+                assert_eq!(stream.name, entry.name);
+            }
+        }
+    };
+}
+pub(crate) use define_assert_tables_match;

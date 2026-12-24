@@ -460,7 +460,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-format --test image_source`; `cargo test --locked -p imgtool-repo --test all_sectors --test golden`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: "not stored has consistency 0" waits for T-17, because the current golden repository breaks it.
 
-#### T-17 — Move M1 test data onto real GPT tables and regenerate the golden repository          [ ] todo
+#### T-17 — Move M1 test data onto real GPT tables and regenerate the golden repository          [x] done
 - Type: enabling (enables AC-15; no rule changes)
 - Requirements: FR-15
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

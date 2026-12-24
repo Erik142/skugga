@@ -4,6 +4,7 @@
 use imgtool_format::FormatError;
 use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobRecord, BlobType, Encoding, MAX_MAP_LEN};
 use imgtool_format::config::{ChunkSize, Config, MAX_CONFIG_LEN, MAX_PACK_SIZE};
+use imgtool_format::gpt::{DiskSize, Gpt, SectorSize};
 use imgtool_format::header::{
     FileHeader, FileKind, HEADER_LEN, ObjectId, TRAILER_LEN, parse_sealed, seal,
 };
@@ -23,6 +24,12 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index as Pick, select};
 
+#[path = "support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
+gpt_builder::define_assert_tables_match!();
+
 const REPOSITORY: ObjectId = ObjectId::from_bytes([0x11; 16]);
 const OBJECT: ObjectId = ObjectId::from_bytes([0x22; 16]);
 const CHUNK: ChunkSize = ChunkSize::DEFAULT;
@@ -31,6 +38,8 @@ const MIB: u64 = 1 << 20;
 const REGION: u64 = 256 * MIB;
 const MAX_STREAM_LEN: u64 = 64 << 40;
 const UNKNOWN_TAG: u16 = 7000;
+/// Sectors before the first and behind the last partition: room for a table of 1 MiB.
+const TABLE_ROOM: u64 = 2048;
 
 /// Names the repository and object that every parse expects.
 const HEADER: FileHeader = FileHeader::new(REPOSITORY, OBJECT);
@@ -195,18 +204,26 @@ fn any_stream() -> impl Strategy<Value = Stream> {
     )
 }
 
-/// Puts the streams one after the other and returns the number of sectors they need.
+/// Puts the streams one after the other and returns the number of sectors they need. A disk has
+/// room for its tables around them.
 fn place(streams: &mut [Stream], source: SourceKind) -> u64 {
-    let mut end = 0;
+    let is_disk = source == SourceKind::Disk;
+    let room = if is_disk { TABLE_ROOM } else { 0 };
+    let mut end = room;
     for (index, stream) in streams.iter_mut().enumerate() {
         stream.index = index as u32 * 3;
-        if source == SourceKind::Disk {
+        if is_disk {
             stream.partition_number = index as u32 + 1;
+            // An entry with a type of zeros is unused.
+            stream.type_guid[0] |= 1;
+        }
+        if stream.content == StreamContent::NotStored {
+            stream.consistency = Consistency::NotApplicable;
         }
         stream.first_lba = end;
         end += stream.len / SECTOR;
     }
-    end
+    end + room
 }
 
 fn any_info() -> impl Strategy<Value = BackupInfo> {
@@ -224,15 +241,6 @@ fn any_info() -> impl Strategy<Value = BackupInfo> {
         tool_version,
         host,
         label,
-    })
-}
-
-fn any_extent() -> impl Strategy<Value = RawExtent> {
-    let role = select(vec![ExtentRole::Primary, ExtentRole::Backup]);
-    (role, vec(any::<u8>(), 0..64)).prop_map(|(role, bytes)| RawExtent {
-        offset: 0,
-        role,
-        bytes,
     })
 }
 
@@ -298,19 +306,20 @@ fn any_manifest() -> impl Strategy<Value = Manifest> {
     let parts = (
         any_info(),
         vec(any_stream(), 1..5),
-        vec(any_extent(), 0..=2),
         proptest::option::of(any_omitted()),
         proptest::option::of(any_statistics()),
         any::<DiskDraw>(),
     );
-    parts.prop_map(|(info, streams, raw_extents, reasons, statistics, disk)| {
+    parts.prop_map(|(info, streams, reasons, statistics, disk)| {
         let mut content = manifest_content(info, streams, disk);
         let first = &content.streams[0];
         content.omitted = reasons
             .map(|reasons| omitted_from(first, reasons))
             .into_iter()
             .collect();
-        content.raw_extents = raw_extents;
+        if content.disk.partition_style == PartitionStyle::Gpt {
+            with_tables(&mut content, 0);
+        }
         content.statistics = statistics;
         Manifest::new(REPOSITORY, OBJECT, content, CHUNK).unwrap()
     })
@@ -388,6 +397,9 @@ proptest! {
     ) {
         prop_assert_eq!(Config::parse(&config.encode()), Ok(config));
         prop_assert_eq!(parse_index(&index.encode()), Ok(index));
+        if manifest.content().disk.partition_style == PartitionStyle::Gpt {
+            assert_tables_match(manifest.content());
+        }
         prop_assert_eq!(parse_manifest(&manifest.encode()), Ok(manifest));
         prop_assert_eq!(parse_tombstone(&tombstone.encode()), Ok(tombstone));
         prop_assert_eq!(RegionMap::parse(&map.encode(), &shape), Ok(map));
@@ -453,10 +465,10 @@ fn stream(index: u32, first_lba: u64, len: u64) -> Stream {
     }
 }
 
-/// A disk that ends where its last stream ends.
+/// A disk with its tables; the last stream ends [`TABLE_ROOM`] before the disk does.
 fn content(streams: Vec<Stream>) -> ManifestContent {
     let end = streams.iter().map(|s| s.first_lba + s.len / SECTOR).max();
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 1,
             source: SourceKind::Disk,
@@ -467,7 +479,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         disk: Disk {
             logical_sector_size: SECTOR as u32,
             physical_sector_size: 4096,
-            total_sectors: end.unwrap_or(0),
+            total_sectors: end.unwrap_or(0) + TABLE_ROOM,
             partition_style: PartitionStyle::Gpt,
             guid: [0; 16],
             partition_count: streams.len() as u32,
@@ -476,7 +488,23 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         streams,
         omitted: vec![],
         statistics: None,
+    };
+    with_tables(&mut content, 0);
+    content
+}
+
+/// The same streams as a volume backup, on a disk that ends with the last of them.
+fn volume_content(streams: Vec<Stream>) -> ManifestContent {
+    let mut content = content(streams);
+    content.info.source = SourceKind::Volume;
+    content.disk.partition_style = PartitionStyle::None;
+    content.disk.total_sectors -= TABLE_ROOM;
+    content.disk.partition_count = 0;
+    content.raw_extents.clear();
+    for stream in &mut content.streams {
+        stream.partition_number = 0;
     }
+    content
 }
 
 fn encoded(content: ManifestContent) -> Vec<u8> {
@@ -539,7 +567,7 @@ fn config_file_limit() {
 
 fn manifest_file_limit() {
     assert_eq!(MAX_MANIFEST_LEN, 64 << 20);
-    let file = encoded(content(vec![stream(0, 0, MIB)]));
+    let file = encoded(content(vec![stream(0, TABLE_ROOM, MIB)]));
     accepts("manifest", parse_manifest(&grown(&file, MAX_MANIFEST_LEN)));
     let above = parse_manifest(&grown(&file, MAX_MANIFEST_LEN + 8));
     rejects("manifest", above, TOO_LARGE);
@@ -674,9 +702,9 @@ fn section_and_stream_count_limits() {
         critical: false,
         repeatable: true,
     };
-    // Backup info, disk and one stream are three sections.
+    // Backup info, disk, two raw extents and one stream are five sections.
     let with_sections = |count: usize| {
-        let mut all = sections(&encoded(content(vec![stream(0, 0, MIB)])));
+        let mut all = sections(&encoded(content(vec![stream(0, TABLE_ROOM, MIB)])));
         all.resize(count, (unknown, vec![]));
         parse_manifest(&assemble(&all))
     };
@@ -685,26 +713,26 @@ fn section_and_stream_count_limits() {
 
     let streams = |range: std::ops::Range<u32>| {
         range
-            .map(|index| stream(index, u64::from(index) * 2048, MIB))
+            .map(|index| stream(index, TABLE_ROOM + u64::from(index) * 2048, MIB))
             .collect::<Vec<_>>()
     };
     let mut full = content(streams(0..128));
     full.disk.total_sectors += 2048;
+    with_tables(&mut full, 0);
     let file = encoded(full);
     accepts("streams", parse_manifest(&file));
     let mut all = sections(&file);
-    all.push(sections(&encoded(content(streams(128..129))))[2].clone());
+    let other = sections(&encoded(content(streams(128..129))));
+    all.extend(other.into_iter().filter(|(spec, _)| spec.tag == 4));
     let reason = "number of streams is not from 1 to 128";
     rejects("streams", parse_manifest(&assemble(&all)), reason);
 }
 
 fn extent_and_string_limits() {
-    let mut largest = content(vec![stream(0, 0, 2 * MIB)]);
-    largest.raw_extents = vec![RawExtent {
-        offset: 0,
-        role: ExtentRole::Primary,
-        bytes: vec![1; 1 << 20],
-    }];
+    let mut largest = content(vec![stream(0, TABLE_ROOM, 2 * MIB)]);
+    // 8184 entries fill the primary table to 1 MiB.
+    with_tables(&mut largest, 8184);
+    assert_eq!(largest.raw_extents[0].bytes.len(), 1 << 20);
     largest.info.host = "h".repeat(1024);
     largest.info.label = "l".repeat(1024);
     largest.info.tool_version = "t".repeat(1024);
@@ -713,7 +741,8 @@ fn extent_and_string_limits() {
 
     let longer = patched(&file, 3, |body| {
         put_u32(body, 8, (1 << 20) + 1);
-        body.push(1);
+        // The last extent is the backup table, which is one sector shorter than the primary.
+        body.resize(16 + (1 << 20) + 1, 1);
     });
     let reason = "raw extent is larger than 1 MiB";
     rejects("raw extent", parse_manifest(&longer), reason);
@@ -730,8 +759,10 @@ fn extent_and_string_limits() {
 }
 
 fn stream_length_limits() {
-    let mut largest = content(vec![stream(0, 0, MAX_STREAM_LEN)]);
+    let mut largest = content(vec![stream(0, TABLE_ROOM, MAX_STREAM_LEN)]);
+    // Room for the stream to grow by a sector.
     largest.disk.total_sectors += 1;
+    with_tables(&mut largest, 0);
     let file = encoded(largest);
     accepts("stream length", parse_manifest(&file));
 
@@ -744,7 +775,8 @@ fn stream_length_limits() {
     let reason = "stream is longer than 64 TiB";
     rejects("stream length", parse_manifest(&longer), reason);
 
-    let odd = patched(&encoded(content(vec![stream(0, 0, MIB)])), 4, |body| {
+    let small = encoded(content(vec![stream(0, TABLE_ROOM, MIB)]));
+    let odd = patched(&small, 4, |body| {
         put_u64(body, 56, MIB - 1);
     });
     let reason = "stream length is not a multiple of the sector size";
@@ -753,14 +785,9 @@ fn stream_length_limits() {
 
 /// "Every range inside its file; records and streams must not overlap."
 fn range_limits() {
-    // Two adjacent streams, the second ending with the disk, as do an extent and an omitted
-    // range.
-    let mut tight = content(vec![stream(0, 0, MIB), stream(1, 2048, MIB)]);
-    tight.raw_extents = vec![RawExtent {
-        offset: 2 * MIB - 100,
-        role: ExtentRole::Backup,
-        bytes: vec![1; 100],
-    }];
+    extent_range_limit();
+    // Two adjacent streams, the second ending with the volume, as does an omitted range.
+    let mut tight = volume_content(vec![stream(0, 0, MIB), stream(1, 2048, MIB)]);
     tight.omitted = vec![OmittedRanges {
         stream_index: 1,
         ranges: vec![OmittedRange {
@@ -772,15 +799,8 @@ fn range_limits() {
     let file = encoded(tight);
     accepts("ranges", parse_manifest(&file));
 
-    // Offset of the extent at 0, first LBA at 48, the omitted range at 8.
+    // First LBA at 48, the omitted range at 8.
     for (row, tag, at, value, reason) in [
-        (
-            "extent",
-            3,
-            0,
-            2 * MIB - 99,
-            "raw extent is outside the disk",
-        ),
         ("stream end", 4, 48, 2049, "stream is outside the disk"),
         ("stream overlap", 4, 48, 2047, "streams overlap"),
         (
@@ -794,6 +814,21 @@ fn range_limits() {
         let changed = patched(&file, tag, |body| put_u64(body, at, value));
         rejects(row, parse_manifest(&changed), reason);
     }
+}
+
+/// The backup table ends with the disk.
+fn extent_range_limit() {
+    let disk = content(vec![stream(0, TABLE_ROOM, MIB)]);
+    let backup = &disk.raw_extents[1];
+    let end = disk.disk.total_sectors * SECTOR;
+    assert_eq!(backup.offset + backup.bytes.len() as u64, end);
+    let above = backup.offset + 1;
+    let file = encoded(disk);
+    accepts("extent", parse_manifest(&file));
+    // The offset of the extent is at 0.
+    let changed = patched(&file, 3, |body| put_u64(body, 0, above));
+    let reason = "raw extent is outside the disk";
+    rejects("extent", parse_manifest(&changed), reason);
 }
 
 fn record_overlap_limit() {
@@ -903,13 +938,12 @@ fn sealed_samples() -> Vec<Vec<u8>> {
     let pack = IndexedPack::new(id(1), contiguous([raw_info(9), raw_info(10)]), CHUNK).unwrap();
     let index = Index::new(REPOSITORY, OBJECT, vec![id(2)], vec![pack]).unwrap();
     let tombstone = Tombstone::new(REPOSITORY, OBJECT, vec![id(3)]).unwrap();
-    let mut manifest = content(vec![stream(0, 0, MIB), stream(1, 2048, 2 * REGION)]);
+    let streams = vec![
+        stream(0, TABLE_ROOM, MIB),
+        stream(1, 2 * TABLE_ROOM, 2 * REGION),
+    ];
+    let mut manifest = content(streams.clone());
     manifest.info.host = "host".into();
-    manifest.raw_extents = vec![RawExtent {
-        offset: 0,
-        role: ExtentRole::Primary,
-        bytes: vec![1; 12],
-    }];
     manifest.omitted = vec![OmittedRanges {
         stream_index: 1,
         ranges: vec![OmittedRange {
@@ -918,11 +952,15 @@ fn sealed_samples() -> Vec<Vec<u8>> {
             reason: OmitReason::PageFile,
         }],
     }];
+    // Without tables, so that more of the damage hits the other sections.
+    let mut volume = volume_content(streams);
+    volume.omitted = manifest.omitted.clone();
     vec![
         sample_config().encode(),
         index.encode(),
         encoded(manifest),
         tombstone.encode(),
+        encoded(volume),
     ]
 }
 
@@ -1037,6 +1075,7 @@ fn samples_for_damage_are_valid() {
     parse_index(&samples[1]).unwrap();
     parse_manifest(&samples[2]).unwrap();
     parse_tombstone(&samples[3]).unwrap();
+    parse_manifest(&samples[4]).unwrap();
     RegionMap::parse(&sample_map(), &region_shape()).unwrap();
     let unchanged = damaged_pack(&Damage {
         writes: vec![],

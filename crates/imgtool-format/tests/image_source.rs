@@ -5,10 +5,15 @@ use imgtool_format::blob::BlobId;
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::{HEADER_LEN, ObjectId, TRAILER_LEN, seal};
 use imgtool_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent,
-    PartitionStyle, SourceKind, Stream, StreamContent,
+    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, Manifest, ManifestContent,
+    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
 };
 use imgtool_format::region_map::AllocationUnit;
+
+#[path = "support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
 
 const REPOSITORY: ObjectId = ObjectId::from_bytes([0x11; 16]);
 const BACKUP: ObjectId = ObjectId::from_bytes([0x22; 16]);
@@ -43,7 +48,7 @@ fn stream(partition_number: u32, consistency: Consistency) -> Stream {
 /// A backup with one stream.
 fn content(source: SourceKind, consistency: Consistency) -> ManifestContent {
     let is_volume = source == SourceKind::Volume;
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 1_800_000_000,
             source,
@@ -67,7 +72,11 @@ fn content(source: SourceKind, consistency: Consistency) -> ManifestContent {
         streams: vec![stream(u32::from(!is_volume), consistency)],
         omitted: vec![],
         statistics: None,
+    };
+    if !is_volume {
+        with_tables(&mut content, 0);
     }
+    content
 }
 
 fn new(content: ManifestContent) -> Result<Manifest, FormatError> {
