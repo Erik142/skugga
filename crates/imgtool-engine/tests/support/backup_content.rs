@@ -13,6 +13,8 @@ pub struct StoredStream {
     pub stream: Stream,
     /// All chunks in order.
     pub chunks: Vec<Chunk>,
+    /// The bitmaps of all region maps: one bit per allocation unit, least significant bit first.
+    pub used: Vec<u8>,
     /// The content, in which chunks without data are zero.
     pub bytes: Vec<u8>,
     /// Total size of the encoded region maps.
@@ -34,6 +36,7 @@ fn read_stream(reader: &BlobReader<'_>, stream: &Stream, chunk_size: ChunkSize) 
     let mut stored = StoredStream {
         stream: stream.clone(),
         chunks: Vec::new(),
+        used: Vec::new(),
         bytes: Vec::new(),
         map_bytes: 0,
     };
@@ -43,6 +46,8 @@ fn read_stream(reader: &BlobReader<'_>, stream: &Stream, chunk_size: ChunkSize) 
         stored.map_bytes += map.len() as u64;
         let map = RegionMap::parse(&map, &shape).unwrap();
         stored.chunks.extend(map.chunks());
+        // Every region but the last one has a multiple of 8 units.
+        stored.used.extend(map.used());
     }
 
     let len = usize::try_from(stream.len).unwrap();

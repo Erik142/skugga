@@ -58,7 +58,7 @@ impl<'r> ChunkStore<'r> {
 
 const NOT_POISONED: &str = "no thread panics while it uses the session";
 
-/// What a worker found out about one chunk.
+/// How one chunk is stored.
 pub(super) struct Finished {
     pub(super) region: Arc<Region>,
     /// Position in the region.
@@ -73,7 +73,16 @@ pub(super) struct Writer<'a, 'r> {
     store: &'a ChunkStore<'r>,
     cancel: &'a CancelToken,
     incomplete: BTreeMap<RegionKey, Incomplete>,
-    map_ids: BTreeMap<RegionKey, BlobId>,
+    stored: Stored,
+}
+
+/// The regions that are complete.
+#[derive(Default)]
+pub(super) struct Stored {
+    /// In the order of the regions.
+    pub(super) map_ids: BTreeMap<RegionKey, BlobId>,
+    /// Size of their used units.
+    pub(super) used_bytes: u64,
 }
 
 /// The chunks of a region of which not all have arrived.
@@ -83,12 +92,12 @@ struct Incomplete {
 }
 
 impl<'a, 'r> Writer<'a, 'r> {
-    pub(super) const fn new(store: &'a ChunkStore<'r>, cancel: &'a CancelToken) -> Self {
+    pub(super) fn new(store: &'a ChunkStore<'r>, cancel: &'a CancelToken) -> Self {
         Self {
             store,
             cancel,
             incomplete: BTreeMap::new(),
-            map_ids: BTreeMap::new(),
+            stored: Stored::default(),
         }
     }
 
@@ -118,16 +127,16 @@ impl<'a, 'r> Writer<'a, 'r> {
 
         let chunks = std::mem::take(&mut incomplete.chunks);
         self.incomplete.remove(&region.key);
-        let map = RegionMap::new(&region.shape, chunks, region.used.clone())
-            .expect("every chunk of the region is used and in the map");
+        let map = RegionMap::new(&region.shape, chunks, region.units().bitmap().to_vec())
+            .expect("the reader leaves out exactly the chunks without used units");
         let map_id = self.store.put_map(&map, self.cancel)?;
-        self.map_ids.insert(region.key, map_id);
+        self.stored.map_ids.insert(region.key, map_id);
+        self.stored.used_bytes += region.units().used_bytes();
         Ok(())
     }
 
-    /// The ids of the maps of all complete regions, in the order of the regions.
-    pub(super) fn into_map_ids(self) -> BTreeMap<RegionKey, BlobId> {
-        self.map_ids
+    pub(super) fn into_stored(self) -> Stored {
+        self.stored
     }
 }
 

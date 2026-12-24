@@ -1,5 +1,6 @@
 //! Backing up a disk image into a repository (`docs/architecture.md` sections 4 to 6).
 
+mod partitions;
 mod pipeline;
 mod region;
 mod store;
@@ -9,13 +10,11 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use imgtool_format::config::ChunkSize;
-use imgtool_format::gpt::{Gpt, Partition};
+use imgtool_format::gpt::Gpt;
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, FileSystem, ManifestContent, PartitionStyle,
-    SourceKind, Statistics, Stream, StreamContent,
+    BackupInfo, Disk, ManifestContent, PartitionStyle, SourceKind, Statistics, StreamContent,
 };
-use imgtool_format::region_map::AllocationUnit;
 use imgtool_repo::Repository;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::{Session, SessionOptions, SessionReport};
@@ -25,12 +24,11 @@ use crate::layout::DiskLayout;
 use crate::progress::{Phase, Progress, ProgressSink};
 use crate::report::Report;
 use crate::source::BlockSource;
+use partitions::{Planned, plan};
 use pipeline::Pipeline;
 use region::regions;
 
 const MAX_LABEL_LEN: usize = 1024;
-/// The unit of partitions whose allocation is not known.
-const DEFAULT_UNIT: u32 = 4096;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackupOptions {
@@ -77,24 +75,24 @@ impl Backup<'_> {
     /// Creates the backup. `workers` threads hash and compress; their number does not change
     /// what is stored.
     ///
-    /// Everything about the options and the partition tables that can be refused is refused
-    /// before the repository is locked. The source is only read by the calling thread, and all
-    /// other threads have ended when the call returns. After an error there is no new backup,
-    /// except if only the check of the finished backup failed
+    /// Everything about the options, the partition tables and the file systems that can be
+    /// refused is refused before the repository is locked. The source is only read by the calling
+    /// thread, and all other threads have ended when the call returns. After an error there is no
+    /// new backup, except if only the check of the finished backup failed
     /// ([`Session::commit`](imgtool_repo::session::Session::commit)).
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
         let info = backup_info(&self.options.label)?;
         let layout = DiskLayout::read(self.source, self.options.sector_size)?;
 
-        let mut streams = unknown_streams(&layout.gpt);
-        let session = self.store(&mut streams, &layout.gpt, workers)?;
+        let (mut planned, warnings) = plan(self.source, &layout.gpt)?;
+        let (session, used) = self.store(&mut planned, &layout.gpt, workers)?;
         let stored = session.report();
-        let used = streams.iter().map(|stream| stream.len).sum();
+        let total = stored_len(&planned);
         self.control.progress.report(Progress {
             phase: Phase::Store,
-            done: used,
-            total: used,
+            done: total,
+            total,
             new_bytes: stored.raw_bytes,
         });
         self.source
@@ -111,22 +109,25 @@ impl Backup<'_> {
             info,
             disk: disk(&layout.gpt, self.source.size()),
             raw_extents: layout.raw_extents.into(),
-            streams,
+            streams: planned.into_iter().map(|it| it.stream).collect(),
             omitted: Vec::new(),
             statistics: Some(statistics),
         };
         let backup_id = session.commit(content, self.control.cancel)?;
-        Ok(report(backup_id, &stored, &statistics))
+        Ok(Report {
+            warnings,
+            ..report(backup_id, &stored, &statistics)
+        })
     }
 
-    /// Stores the content of all streams, adds the ids of their region maps to them, and returns
-    /// the session for the commit.
+    /// Stores the content of all streams and adds the ids of their region maps to them. Returns
+    /// the session for the commit, and the size of all used units.
     fn store(
         &self,
-        streams: &mut [Stream],
+        planned: &mut [Planned],
         gpt: &Gpt,
         workers: NonZeroUsize,
-    ) -> Result<Session<'_>, Error> {
+    ) -> Result<(Session<'_>, u64), Error> {
         let chunk_size = ChunkSize::new(self.repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size");
         let pipeline = Pipeline {
@@ -136,22 +137,25 @@ impl Backup<'_> {
             workers,
         };
         let session = self.repository.start_session(&SessionOptions::default())?;
-        let regions = regions(streams, gpt.sector_size.bytes(), chunk_size);
-        let (session, map_ids) = pipeline.run(session, regions)?;
-        for (region, map_id) in map_ids {
-            streams[region.stream].map_ids.push(map_id);
+        let regions = regions(self.source, planned, gpt.sector_size.bytes(), chunk_size);
+        let (session, stored) = pipeline.run(session, regions)?;
+        for (region, map_id) in stored.map_ids {
+            planned[region.stream].stream.map_ids.push(map_id);
         }
-        Ok(session)
+        Ok((session, stored.used_bytes))
     }
 }
 
-fn unknown_streams(gpt: &Gpt) -> Vec<Stream> {
-    let partitions = (0..).zip(&gpt.partitions);
-    partitions
-        .map(|(index, partition)| unknown_stream(index, partition))
-        .collect()
+/// Size of all partitions whose content is stored.
+fn stored_len(planned: &[Planned]) -> u64 {
+    let streams = planned.iter().map(|it| &it.stream);
+    streams
+        .filter(|stream| stream.content != StreamContent::NotStored)
+        .map(|stream| stream.len)
+        .sum()
 }
 
+/// The report without warnings.
 fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) -> Report {
     Report {
         backup_id,
@@ -197,27 +201,5 @@ fn disk(gpt: &Gpt, source_len: u64) -> Disk {
         guid: gpt.disk_guid,
         // A partition table has at most 128.
         partition_count: gpt.partitions.len() as u32,
-    }
-}
-
-/// A partition of which every sector is stored. Its maps are still missing.
-fn unknown_stream(index: u32, partition: &Partition) -> Stream {
-    Stream {
-        index,
-        partition_number: partition.number,
-        type_guid: partition.type_guid,
-        partition_guid: partition.guid,
-        attributes: partition.attributes,
-        first_lba: partition.first_lba,
-        len: partition.len,
-        allocation_unit: AllocationUnit::new(DEFAULT_UNIT)
-            .expect("4096 is a valid allocation unit"),
-        content: StreamContent::AllSectors,
-        consistency: Consistency::UnchangedFile,
-        encryption: Encryption::Unknown,
-        file_system: FileSystem::Unknown,
-        name: partition.name,
-        volume_serial: 0,
-        map_ids: Vec::new(),
     }
 }

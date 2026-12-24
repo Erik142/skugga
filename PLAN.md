@@ -738,7 +738,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_threads --test backup_failures`
 - Gate: host    Risk/notes: scoped threads, so that no call returns before all are joined. The first error wins.
 
-#### T-27 — Store only used units of NTFS; fallback and reserved partitions          [ ] todo
+#### T-27 — Store only used units of NTFS; fallback and reserved partitions          [x] done
 - Type: slice
 - Requirements: FR-01, FR-04, FR-05, BR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

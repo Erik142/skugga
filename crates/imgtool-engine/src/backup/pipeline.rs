@@ -4,21 +4,20 @@
 //! Threads stop when a channel they use is disconnected, so each end of a channel is dropped by
 //! the last thread that uses it.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, bounded};
-use imgtool_format::blob::{Blob, BlobId, BlobType};
+use imgtool_format::blob::{Blob, BlobType};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::region_map::Chunk;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::Session;
 
-use super::region::{Region, RegionKey};
-use super::store::{ChunkStore, Finished, Writer};
+use super::region::Region;
+use super::store::{ChunkStore, Finished, Stored, Writer};
 use crate::Error;
 use crate::source::BlockSource;
 
@@ -38,34 +37,34 @@ pub(super) struct Pipeline<'a> {
 struct Job {
     region: Arc<Region>,
     slot: usize,
-    /// From the pool, and as long as a full chunk. The content is in the first `len` bytes.
+    /// Its position in the source.
+    range: Range<u64>,
+    /// From the pool, and as long as a full chunk. It starts with the content.
     buffer: Vec<u8>,
-    len: usize,
 }
 
 impl Pipeline<'_> {
-    /// Stores all chunks and the maps of the regions, and returns the session and the map ids
-    /// sorted by region. All threads have ended when this returns.
+    /// Stores all chunks and the maps of the regions. All threads have ended when this returns.
     ///
     /// Of several errors, the first one is returned. It ends the session.
     pub(super) fn run<'r>(
         &self,
         session: Session<'r>,
-        regions: impl Iterator<Item = Region>,
-    ) -> Result<(Session<'r>, BTreeMap<RegionKey, BlobId>), Error> {
+        regions: impl Iterator<Item = Result<Region, Error>>,
+    ) -> Result<(Session<'r>, Stored), Error> {
         let store = ChunkStore::new(session);
         let failure = FirstError::default();
         let writer = Writer::new(&store, self.cancel);
-        let map_ids = thread::scope(|scope| {
+        let stored = thread::scope(|scope| {
             let (reader, results) = self.start_workers(scope, &store);
             let writer = scope.spawn(|| write(writer, results, &failure));
-            // The workers end after the reader, and the writer after the last worker.
+            // The workers end after the reader, and the writer after all of them.
             failure.keep(read(reader, regions));
             writer.join().expect("the writer does not panic")
         });
         match failure.0.into_inner() {
             Some(error) => Err(error),
-            None => Ok((store.into_session(), map_ids)),
+            None => Ok((store.into_session(), stored)),
         }
     }
 
@@ -100,6 +99,7 @@ impl Pipeline<'_> {
             cancel: self.cancel,
             jobs,
             free_buffers,
+            results,
         };
         (reader, result_queue)
     }
@@ -110,43 +110,76 @@ struct Reader<'a> {
     cancel: &'a CancelToken,
     jobs: Sender<Job>,
     free_buffers: Receiver<Vec<u8>>,
+    /// For chunks that no worker has to see.
+    results: Sender<Finished>,
 }
 
-/// Reads all chunks. Ends early without an error if the workers have ended.
-fn read(reader: Reader<'_>, regions: impl Iterator<Item = Region>) -> Result<(), Error> {
-    for (region, slot, range) in regions.flat_map(chunks) {
-        if reader.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let Ok(mut buffer) = reader.free_buffers.recv() else {
-            break;
-        };
-        // Not longer than a chunk.
-        let len = (range.end - range.start) as usize;
-        let read = reader.source.read_at(range.start, &mut buffer[..len]);
-        read.map_err(|source| Error::Source {
-            offset: range.start,
-            source,
-        })?;
-        let job = Job {
-            region,
-            slot,
-            buffer,
-            len,
-        };
-        if reader.jobs.send(job).is_err() {
+/// Reads all chunks with used units. Ends early without an error if the other threads have ended.
+fn read(
+    reader: Reader<'_>,
+    regions: impl Iterator<Item = Result<Region, Error>>,
+) -> Result<(), Error> {
+    for region in regions {
+        if !read_region(&reader, &Arc::new(region?))? {
             break;
         }
     }
     Ok(())
 }
 
-/// The chunks of a region with their slots and positions in the source.
-fn chunks(region: Region) -> impl Iterator<Item = (Arc<Region>, usize, Range<u64>)> {
-    let region = Arc::new(region);
-    let ranges: Vec<_> = region.chunks().collect();
-    let slots = ranges.into_iter().enumerate();
-    slots.map(move |(slot, range)| (Arc::clone(&region), slot, range))
+/// Returns whether the other threads still run.
+fn read_region(reader: &Reader<'_>, region: &Arc<Region>) -> Result<bool, Error> {
+    for (slot, range) in region.chunks().enumerate() {
+        if reader.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let is_sent = if region.units().any_used(&range) {
+            reader.read_chunk(region, slot, range)?
+        } else {
+            let unused = Finished {
+                region: Arc::clone(region),
+                slot,
+                chunk: Chunk::Unused,
+                new: None,
+            };
+            reader.results.send(unused).is_ok()
+        };
+        if !is_sent {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl Reader<'_> {
+    /// Returns whether the workers still run.
+    fn read_chunk(
+        &self,
+        region: &Arc<Region>,
+        slot: usize,
+        range: Range<u64>,
+    ) -> Result<bool, Error> {
+        let Ok(mut buffer) = self.free_buffers.recv() else {
+            return Ok(false);
+        };
+        let read = self.source.read_at(range.start, &mut buffer[..len(&range)]);
+        read.map_err(|source| Error::Source {
+            offset: range.start,
+            source,
+        })?;
+        let job = Job {
+            region: Arc::clone(region),
+            slot,
+            range,
+            buffer,
+        };
+        Ok(self.jobs.send(job).is_ok())
+    }
+}
+
+/// `chunk` is not longer than a chunk can be.
+const fn len(chunk: &Range<u64>) -> usize {
+    (chunk.end - chunk.start) as usize
 }
 
 /// The first of the errors of all threads.
@@ -178,20 +211,21 @@ impl Worker<'_, '_> {
     /// Ends when the reader or the writer has ended.
     fn run(self) {
         // The writer only ends early after an error, which it has kept.
-        let _ = self.jobs.iter().try_for_each(|job| {
-            let finished = self.finish(&job);
+        let _ = self.jobs.iter().try_for_each(|mut job| {
+            let finished = self.finish(&mut job);
             // The reader may have ended.
             let _ = self.free.send(job.buffer);
             self.results.send(finished)
         });
     }
 
-    fn finish(&self, job: &Job) -> Finished {
-        let bytes = &job.buffer[..job.len];
+    fn finish(&self, job: &mut Job) -> Finished {
+        let bytes = &mut job.buffer[..len(&job.range)];
+        job.region.units().clear_unused(&job.range, bytes);
         let (chunk, new) = if bytes.iter().all(|&byte| byte == 0) {
             (Chunk::Zero, None)
         } else {
-            let blob = Blob::new(BlobType::Data, bytes, self.chunk_size)
+            let blob = Blob::new(BlobType::Data, &*bytes, self.chunk_size)
                 .expect("a chunk is neither empty nor longer than the chunk size");
             let is_new = self.store.claim(blob.id());
             (
@@ -209,18 +243,14 @@ impl Worker<'_, '_> {
 }
 
 /// Stores the results until the workers have ended or something has failed.
-fn write(
-    mut writer: Writer<'_, '_>,
-    results: Receiver<Finished>,
-    failure: &FirstError,
-) -> BTreeMap<RegionKey, BlobId> {
+fn write(mut writer: Writer<'_, '_>, results: Receiver<Finished>, failure: &FirstError) -> Stored {
     for finished in results {
         // After an error of the reader, the rest is of no use.
         if failure.is_set() || !failure.keep(writer.add(finished)) {
             break;
         }
     }
-    writer.into_map_ids()
+    writer.into_stored()
 }
 
 #[cfg(test)]

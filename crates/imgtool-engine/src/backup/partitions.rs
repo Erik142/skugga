@@ -1,0 +1,191 @@
+//! What is stored of each partition.
+
+use std::io;
+use std::ops::Range;
+
+use imgtool_format::gpt::{Gpt, Partition, SectorSize};
+use imgtool_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
+use imgtool_format::region_map::AllocationUnit;
+
+use crate::Error;
+use crate::probe::{self, Allocation, UsedClusters};
+use crate::report::Warning;
+use crate::source::{BlockSource, read_range};
+
+/// The unit of partitions whose allocation is not known.
+const DEFAULT_UNIT: u32 = 4096;
+/// Microsoft reserved, E3C9E316-0B5C-4DB8-817D-F92DF00215AE. Nothing in it is worth keeping.
+const RESERVED: Guid = [
+    0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+];
+
+/// A partition and where its used units are recorded.
+pub(super) struct Planned {
+    /// Its maps are missing until they are stored.
+    pub(super) stream: Stream,
+    /// Present if and only if the content is [`StreamContent::UsedUnits`]. The unit is a cluster.
+    pub(super) clusters: Option<UsedClusters>,
+}
+
+/// Decides about all partitions, in the order of the table. Reads only file system metadata.
+pub(super) fn plan(
+    source: &dyn BlockSource,
+    gpt: &Gpt,
+) -> Result<(Vec<Planned>, Vec<Warning>), Error> {
+    let mut planned = Vec::new();
+    let mut warnings = Vec::new();
+    for (index, partition) in (0..).zip(&gpt.partitions) {
+        let stream = unknown(index, partition);
+        planned.push(if partition.type_guid == RESERVED {
+            not_stored(stream)
+        } else {
+            examine(source, gpt.sector_size, stream, &mut warnings)?
+        });
+    }
+    Ok((planned, warnings))
+}
+
+fn not_stored(stream: Stream) -> Planned {
+    let stream = Stream {
+        content: StreamContent::NotStored,
+        consistency: Consistency::NotApplicable,
+        encryption: Encryption::None,
+        ..stream
+    };
+    Planned {
+        stream,
+        clusters: None,
+    }
+}
+
+/// `stream` is returned as it is unless it holds NTFS.
+fn examine(
+    source: &dyn BlockSource,
+    sector_size: SectorSize,
+    mut stream: Stream,
+    warnings: &mut Vec<Warning>,
+) -> Result<Planned, Error> {
+    let range = source_range(&stream, sector_size.bytes());
+    let source = &FixedBootSector::read(source, range.start)?;
+    let mut clusters = None;
+    if let probe::FileSystem::Ntfs(boot) = probe::FileSystem::probe(source, range.clone())? {
+        stream.file_system = FileSystem::Ntfs;
+        stream.encryption = Encryption::None;
+        stream.volume_serial = boot.serial_number;
+        match Allocation::read(source, range, sector_size)? {
+            Allocation::Used(used) => {
+                stream.content = StreamContent::UsedUnits;
+                stream.allocation_unit = AllocationUnit::new(boot.cluster_size)
+                    .expect("a cluster size is a valid allocation unit");
+                clusters = Some(used);
+            }
+            Allocation::AllUsed { reason } => warnings.push(Warning::AllSectorsStored {
+                partition: stream.partition_number,
+                reason,
+            }),
+        }
+    }
+    Ok(Planned { stream, clusters })
+}
+
+/// A source whose content at the start of a partition was read once and stays the same.
+///
+/// The unit of the stream and the used clusters come from separate looks at the boot sector. If
+/// the source changed in between, they would not fit together.
+struct FixedBootSector<'a> {
+    source: &'a dyn BlockSource,
+    range: Range<u64>,
+    bytes: Vec<u8>,
+}
+
+impl<'a> FixedBootSector<'a> {
+    /// `start` is the position of a partition, which has at least one sector.
+    fn read(source: &'a dyn BlockSource, start: u64) -> Result<Self, Error> {
+        let range = start..start + u64::from(SectorSize::B512.bytes());
+        let bytes = read_range(source, range.clone())?;
+        Ok(Self {
+            source,
+            range,
+            bytes,
+        })
+    }
+}
+
+impl BlockSource for FixedBootSector<'_> {
+    fn size(&self) -> u64 {
+        self.source.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.source.read_at(offset, buf)?;
+        let start = offset.max(self.range.start);
+        let end = self.range.end.min(offset + buf.len() as u64);
+        if start < end {
+            // Both ends are inside the sector and inside the buffer.
+            let fixed = (start - self.range.start) as usize..(end - self.range.start) as usize;
+            buf[(start - offset) as usize..(end - offset) as usize]
+                .copy_from_slice(&self.bytes[fixed]);
+        }
+        Ok(())
+    }
+}
+
+/// The position of a partition in the source, in bytes.
+pub(super) const fn source_range(stream: &Stream, sector_size: u32) -> Range<u64> {
+    // The partition table was checked against the size of the source.
+    let start = stream.first_lba * sector_size as u64;
+    start..start + stream.len
+}
+
+/// A partition of which every sector is stored.
+fn unknown(index: u32, partition: &Partition) -> Stream {
+    Stream {
+        index,
+        partition_number: partition.number,
+        type_guid: partition.type_guid,
+        partition_guid: partition.guid,
+        attributes: partition.attributes,
+        first_lba: partition.first_lba,
+        len: partition.len,
+        allocation_unit: AllocationUnit::new(DEFAULT_UNIT)
+            .expect("4096 is a valid allocation unit"),
+        content: StreamContent::AllSectors,
+        consistency: Consistency::UnchangedFile,
+        encryption: Encryption::Unknown,
+        file_system: FileSystem::Unknown,
+        name: partition.name,
+        volume_serial: 0,
+        map_ids: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::MemorySource;
+
+    #[test]
+    fn only_the_boot_sector_is_fixed() {
+        let mut bytes = vec![1; 512];
+        bytes[511] = 2;
+        let source = FixedBootSector {
+            source: &MemorySource::new(vec![0; 2048]),
+            range: 512..1024,
+            bytes,
+        };
+        for (offset, expected) in [
+            (510, [0, 0, 1, 1]),
+            (512, [1; 4]),
+            (1022, [1, 2, 0, 0]),
+            (508, [0; 4]),
+            (1024, [0; 4]),
+        ] {
+            let mut bytes = [9; 4];
+            source.read_at(offset, &mut bytes).unwrap();
+            assert_eq!(bytes, expected, "{offset}");
+        }
+        let mut all = [9; 2048];
+        source.read_at(0, &mut all).unwrap();
+        assert_eq!(all.iter().filter(|&&byte| byte != 0).count(), 512);
+    }
+}

@@ -11,7 +11,6 @@ const FIRST_LBA: usize = 35;
 const GAP: usize = 3;
 const BACKUP_TABLE: usize = 33;
 
-/// An image with 512-byte sectors.
 pub struct Image {
     pub bytes: Vec<u8>,
     /// In bytes, by partition number.
@@ -19,40 +18,43 @@ pub struct Image {
 }
 
 impl Image {
-    /// The length of each content is a multiple of the sector size. What lies outside the
-    /// partitions and the tables is not zero.
+    /// An image with 512-byte sectors whose partitions have types that no program knows. For the
+    /// rest see [`Image::with_types`].
     pub fn new(contents: &[Vec<u8>]) -> Self {
+        let types = (1..).map(|number| [number; 16]);
+        let partitions: Vec<_> = types.zip(contents.iter().cloned()).collect();
+        Self::with_types(SECTOR, &partitions)
+    }
+
+    /// Takes the type GUID and the content of each partition. The length of each content is a
+    /// multiple of the sector size. What lies outside the partitions and the tables is not zero.
+    pub fn with_types(sector_size: usize, contents: &[([u8; 16], Vec<u8>)]) -> Self {
         let mut entries = Vec::new();
         let mut partitions = Vec::new();
         let mut next = FIRST_LBA;
-        for (seed, content) in (1..).zip(contents) {
-            assert!(content.len().is_multiple_of(SECTOR));
-            let end = next + content.len() / SECTOR;
-            entries.push(Some(entry(seed, next..end)));
-            partitions.push(next * SECTOR..end * SECTOR);
+        for (seed, (type_guid, content)) in (1..).zip(contents) {
+            assert!(content.len().is_multiple_of(sector_size));
+            let end = next + content.len() / sector_size;
+            entries.push(Some(entry(seed, *type_guid, next..end)));
+            partitions.push(next * sector_size..end * sector_size);
             next = end + GAP;
         }
 
-        let table = GptImage::new(SECTOR, (next + BACKUP_TABLE) as u64, entries);
+        let table = GptImage::new(sector_size, (next + BACKUP_TABLE) as u64, entries);
         let mut bytes = table.build();
-        for between in gaps(&partitions) {
-            bytes[between].fill(0xA5);
+        for partition in &partitions {
+            bytes[partition.end..][..GAP * sector_size].fill(0xA5);
         }
-        for (range, content) in partitions.iter().zip(contents) {
+        for (range, (_, content)) in partitions.iter().zip(contents) {
             bytes[range.clone()].copy_from_slice(content);
         }
         Self { bytes, partitions }
     }
 }
 
-fn gaps(partitions: &[Range<usize>]) -> impl Iterator<Item = Range<usize>> {
-    partitions.iter().map(|it| it.end..it.end + GAP * SECTOR)
-}
-
-/// A partition of a type that no program knows.
-fn entry(seed: u8, sectors: Range<usize>) -> Entry {
+fn entry(seed: u8, type_guid: [u8; 16], sectors: Range<usize>) -> Entry {
     Entry {
-        type_guid: [seed; 16],
+        type_guid,
         guid: [seed | 0x80; 16],
         first_lba: sectors.start as u64,
         last_lba: sectors.end as u64 - 1,
