@@ -646,3 +646,283 @@ started: 2026-12-23 | finished: 2026-12-24 | size: feature | difficulty: D3
 dispatches: implementer 10, task-planner 1, requirements 2 (resumed), qa-verifier 1, code-reviewer 1, security-auditor 1 | self-implemented: T-24 close-out, two test fixes
 gate reds: 2 | escalations: none | review findings: 0 blockers, 2 majors (both fixed: test gap, chkdsk-underway flag), 7 minors/low/nits
 spec rounds: 2 | tokens: n/a
+
+---
+
+## Plan: Back up a raw disk image into a repository          spec: reqs/image-backup.md   planned: 2026-12-24   status: planned
+
+Milestone 2, part 2 of 4. Design: [architecture](docs/architecture.md) (sections 2 to 7, 11, 13), [format](docs/format.md) (sections 2, 8, 9), [test plan](docs/test-plan.md) (sections 3, 5). Engineer for every task: `implementer`. Task ids continue.
+
+### Assumptions / open risks
+
+Where the spec and the code do not meet (resolved by the plan; change here if wrong)
+- A20 BR-01 gives an NTFS volume without trusted data the file system NTFS and a fallback warning. `FileSystem::probe` calls an NTFS boot sector with impossible sizes `Unknown`, and `Allocation::read` returns `AllUsed` for that and for non-NTFS alike, told apart only by the reason text. Backup calls `Allocation::read` for every partition that is stored, and T-28 makes the difference a matter of type in `engine/src/probe.rs`.
+- A21 "Reused" means stored before this run. `Session::contains` also counts blobs of the running session, so T-29 adds a query to `imgtool-repo`. A reused chunk is counted each time a stream refers to such a blob. A second occurrence of a chunk that this run stored is counted neither as new nor as reused, so a first backup reports 0 reused (AC-19).
+- A22 FR-16 tells the user to run `imgtool verify`, which does not exist until [repository-maintenance](reqs/repository-maintenance.md). Until then the CLI prints the text, and the command is a usage error (exit 2).
+
+Gaps in the spec, filled by assumption
+- A23 Exit codes BR-03 does not name: `NotARepository` is 3 (missing repository data), `NotEmpty` at `init` is 2, `Unsupported` is 1. `list` with a damaged manifest prints the valid ones and exits 3; if the only damaged entries are of a newer version or unreadable, 1.
+- A24 Statistics "used" is the bytes of used units in stored streams. New bytes raw and stored include map blobs, as `SessionReport` counts them. The duration ends just before the commit, so that report and manifest agree (AC-06).
+- A25 Progress total is the length of all stored partitions; unused chunks count as done. A cancel after the manifest rename has no effect.
+- A26 The source path is checked with `metadata` before it is opened and again on the open handle. A path swapped to a FIFO between the two would block; closing that needs an OS-specific open flag, which the engine does not have.
+- A27 Source failures are `Source{offset, source}` as architecture section 6 has it. A source that changed gives offset 0 (or the offset of the failed read) with a cause that says to unmount the image.
+
+Risks
+- NFR-01 is measured with a counting allocator, which does not see memory that the C code of zstd allocates. T-32 also records the maximum resident size. The test needs about 4 GiB of free temporary disk.
+- `clippy.toml` allows 4 arguments, so progress sink and cancel token are passed together in one struct.
+- A file written within one timestamp tick keeps its modification time (Linux). Tests set an old time first. A mounted image can change unnoticed (spec Risks).
+- The VSS and bitmap-on-snapshot spike that the spec lists as a prerequisite has not run and needs approval for the VM tools. `BlockSource` and `Allocation` may change in M3.
+- Linux: NOT VERIFIED until the SSH name of the host is known (Q4).
+
+### Code that changes outside the new modules
+| Where | Change | Task |
+|---|---|---|
+| `engine/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock` | Engine depends on `imgtool-repo` and `crossbeam-channel` | T-25 |
+| `engine/src/{error,source,lib}.rs` | Remaining error variants; `BlockSource` can report that it changed | T-25 |
+| `engine/src/probe.rs`, `fuzz/fuzz_targets/**` if they match on it | A20 | T-28 |
+| `repo/src/{session,mem_index}*` | A21 | T-29 |
+| Workspace `Cargo.toml` | Member `imgtool-cli`, dependency `clap` | T-33 |
+
+### Definition of Done (all tasks)
+- Code formatted, linted and builds; task acceptance tests written first and passing, with exactly the test names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; docs updated; no secrets; no commits unless the user allows them.
+- Functions at most 40 lines, files at most 400 lines, new test files included.
+- The program writes only to regular files and repository directories, never to a device node. The source is opened read-only, in `engine/src/image.rs` only.
+- **GATE** (run from the repository root after every task):
+  `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+  (T-25 and T-33 add dependencies, so their first build runs without `--locked`.)
+- A named test that does not appear in the test output counts as a failure.
+- All tasks must not touch `reqs/**`, or `docs/**` and `crates/imgtool-format/**` unless listed as owned.
+- Paths below: `repo/`, `engine/`, `cli/` mean `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+
+### Execution order
+Walking skeleton: T-25. Parallel groups: none; run T-25 to T-35 in id order (the engine tasks share the backup modules).
+Critical path: T-25 -> T-26 -> T-27 -> T-28 -> T-29 -> T-30 -> T-31 -> T-33 -> T-34 -> T-35.
+With commits and worktrees, T-32 may run beside T-33 (disjoint files).
+
+### Tasks
+
+#### T-25 — Walking skeleton: back up an image whose partitions are read in full          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-12, BR-02, NFR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — fixes the public API of the engine and writes real backups from untrusted input
+- Depends on: none
+- Files owned (may modify): `Cargo.lock`, `fuzz/Cargo.lock`, `engine/Cargo.toml`, `engine/src/{lib,error,source,image,report,progress}.rs`, `engine/src/backup*`, `engine/tests/backup_skeleton.rs`, `engine/tests/support/{backup_content,images}.rs`     Must not touch: `repo/src/**`, `fuzz/fuzz_targets/**`
+- Context: proves the whole path (image file, GPT, chunks, session, manifest, read back) with one thread and every partition treated as "anything else". Architecture sections 4 to 6.
+- Setup:
+  - `ImageFile::open` refuses anything but a regular file and opens read-only. `backup` takes a `&dyn BlockSource`, so that tests can inject sources. The calling thread is the only reader.
+  - `Error` gets `Cancelled`, `Locked`, `StorageFull`, `Storage`, `Corrupt`, `Missing`, `EncryptedVolume` (with the partition number), converted from the repository error.
+  - `Report`: backup id, used bytes, new and reused chunks, new bytes raw and stored, duration, bytes outside partitions, warnings. Fields that later tasks fill are zero or empty.
+  - The content helper uses manifest, region maps and blobs only. It includes `format/tests/support/gpt_builder.rs` by path.
+- Acceptance criteria (verifiable):
+  - [ ] AC-04 `zero_chunks_store_no_data`: an all-zero partition of unknown type gives 0 new data blobs.
+  - [ ] AC-06 `backup_records_image_source`: source kind 3, stored streams have consistency 4, statistics equal the report (A24).
+  - [ ] Two unknown partitions, one with a length that is no multiple of the chunk size, read back equal to the image; content "all sectors", unit 4096, encryption unknown.
+  - [ ] A device path (`/dev/null`) and a directory give `InvalidArgument` and nothing is read.
+  - [ ] A source that disk-layout refuses returns that error, and no writer lock was taken.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_skeleton`; `cargo +nightly fuzz build`
+- Gate: host    Risk/notes: manifest label and sector size come from the options; label above 1 KiB is `InvalidArgument` before a session starts.
+
+#### T-26 — Parallel pipeline with the same result for any thread count          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-07
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — concurrency, ordering and shutdown on failure
+- Depends on: T-25
+- Files owned (may modify): `engine/src/backup*`, `engine/src/report.rs`, `engine/tests/{backup_threads,backup_failures}.rs`, `engine/tests/support/**`     Must not touch: `repo/**`
+- Context: architecture section 5: reader, N workers, one writer, bounded `crossbeam-channel` queues, a buffer pool and an "in flight" set. Workers ask `Session::contains` through a mutex, as `repo/tests/parallel_put.rs` does. Done early, so that later rules are built on the final structure.
+- Acceptance criteria (verifiable):
+  - [ ] AC-10 `result_is_independent_of_thread_count`: 1, 2 and 16 workers, separate repositories: equal map ids and no data blob stored twice (with repeated chunks in the image).
+  - [ ] AC-15 `failed_backup_joins_threads_and_keeps_earlier_backups`: source read error, full repository and vanished one (FaultStorage from `repo/tests/common`), each mid-run, give `Source`, `StorageFull`, `Storage` within 10 s; the earlier backup has its full content.
+  - [ ] A panic-free shutdown when the writer fails while the reader waits for a buffer (1 worker, smallest pool).
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_threads --test backup_failures`
+- Gate: host    Risk/notes: scoped threads, so that no call returns before all are joined. The first error wins.
+
+#### T-27 — Store only used units of NTFS; fallback and reserved partitions          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-04, FR-05, BR-01
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a wrong unit map loses data silently
+- Depends on: T-26
+- Files owned (may modify): `engine/src/backup*`, `engine/src/report.rs`, `engine/tests/{backup_content,backup_random}.rs`, `engine/tests/support/**`     Must not touch: `engine/src/{probe.rs,ntfs/**}`, `repo/**`, `engine/tests/data/**`
+- Context: `Allocation::read` for every stored partition, before the session starts. `UsedClusters::within` has **no window cap**: call it for one region at a time, never for a whole partition. Region starts are multiples of 8 clusters. The reserved partition (type GUID E3C9E316-0B5C-4DB8-817D-F92DF00215AE) is recorded as not stored.
+- Acceptance criteria (verifiable):
+  - [ ] AC-01 `backup_holds_all_used_units`: F1 to F6, each with an EFI and a reserved partition; used units equal the image according to the committed `.bitmap` references (not the engine's parser), unused units read as zero, content, file system and encryption codes follow BR-01.
+  - [ ] AC-02 `random_layouts_back_up_correctly` (property): random partitions, cluster sizes 512 B to 2 MiB, bitmaps and chunk sizes; used units equal the image.
+  - [ ] AC-03 `fallback_stores_all_sectors_with_warning`: a dirty NTFS volume is stored in full with unit 4096; the report names partition and reason.
+  - [ ] A chunk with no used unit is not read and is recorded as unused; unused units are zeroed before hashing.
+  - [ ] No call of `within` asks for more than one region (asserted by a test).
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_content --test backup_random`
+- Gate: host    Risk/notes: keep the property test small enough for NFR-02.
+
+#### T-28 — Refuse BitLocker; report every warning and the bytes outside partitions          [ ] todo
+- Type: slice
+- Requirements: FR-09, FR-12, FR-13, BR-01
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — new cases over the existing probe and report
+- Depends on: T-27
+- Files owned (may modify): `engine/src/probe.rs`, `engine/src/backup*`, `engine/src/report.rs`, `engine/tests/{backup_refusals,backup_report}.rs`, `engine/tests/support/**`, `engine/tests/{ntfs_detect,disk_never_panic}.rs` (only where A20 changes a type), `fuzz/fuzz_targets/**` (same)     Must not touch: `engine/src/ntfs/**`, `repo/**`
+- Context: all partitions are probed before the session starts. A20 applies. A damaged index (`Session::damaged_indexes`) is a warning.
+- Acceptance criteria (verifiable):
+  - [ ] AC-13 `encrypted_partition_is_refused`: `EncryptedVolume` names the partition and no pack was written, also when it is the last partition.
+  - [ ] AC-17 `reports_bytes_outside_partitions`: an image with 3 MiB between partitions counts them; tables and partitions are not counted.
+  - [ ] An NTFS boot sector with impossible sizes is stored in full as file system NTFS, with a warning that carries the reason of `Allocation::read`. A non-NTFS partition gives no warning.
+  - [ ] With one damaged index file the backup succeeds and a warning names the file.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_refusals --test backup_report --test ntfs_detect`; `cargo +nightly fuzz build`
+- Gate: host    Risk/notes: existing assertions change type only; none is dropped.
+
+#### T-29 — Second runs store only what changed          [ ] todo
+- Type: slice
+- Requirements: FR-05, FR-06, FR-12
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — small query on the index, the rest is tests over the finished pipeline
+- Depends on: T-28
+- Files owned (may modify): `repo/src/{session,mem_index}*`, `repo/tests/stored_before.rs`, `engine/src/backup*`, `engine/src/report.rs`, `engine/tests/backup_incremental.rs`, `engine/tests/support/**`     Must not touch: `repo/src/{commit,pack_writer,storage,reader}*`
+- Context: A21. The index entry must not grow (repository-core NFR-01).
+- Acceptance criteria (verifiable):
+  - [ ] AC-07 `unchanged_image_stores_nothing_new`: 0 new data and 0 new map blobs; both backups have the full content.
+  - [ ] AC-08 `changed_chunks_bound_new_data` (property): k changed used chunks give at most k new data and k new map blobs; the first backup keeps its content.
+  - [ ] AC-09 `changes_in_free_space_store_nothing`: only unused clusters changed gives 0 new data blobs.
+  - [ ] The new query is false for a blob stored by the running session and true for one committed earlier. A first backup with repeated chunks reports 0 reused; the second reports the number of its data chunk references.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test stored_before --test index_memory`; `cargo test --locked -p imgtool-engine --test backup_incremental`
+- Gate: host    Risk/notes: none.
+
+#### T-30 — Cancel and progress          [ ] todo
+- Type: slice
+- Requirements: FR-10, FR-11
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — cancellation across blocked queues, and ordering against the commit
+- Depends on: T-29
+- Files owned (may modify): `engine/src/progress.rs`, `engine/src/backup*`, `engine/tests/{backup_cancel,backup_progress}.rs`, `engine/tests/support/**`     Must not touch: `repo/**`
+- Context: architecture section 6. Cancel is checked per chunk and passed to `put_record` and `commit`. At most 10 events a second; the final event of each phase is always sent.
+- Acceptance criteria (verifiable):
+  - [ ] AC-14 `cancelled_backup_leaves_no_trace_in_list`: cancel at 20 random points of the run (a source wrapper cancels after a random number of bytes, which does not depend on how often events arrive; one more row cancels on the last event before the commit). Each returns `Cancelled`, all threads have ended, the list is unchanged. The seed is printed.
+  - [ ] AC-16 `progress_is_monotonic_and_rate_limited`: a run slowed to at least 1 s: bytes done never decrease, the last equals the total, no second has more than 10 events besides the final one of each phase.
+  - [ ] Events carry phase, bytes done, bytes total and new bytes stored.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_cancel --test backup_progress`
+- Gate: host    Risk/notes: an event after the commit point must not be able to turn a success into `Cancelled` (A25).
+
+#### T-31 — The source is a regular file, unchanged and never modified          [ ] todo
+- Type: security
+- Requirements: FR-02, FR-03, FR-08, NFR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted paths, device nodes, and a change that must not yield a backup
+- Depends on: T-30
+- Files owned (may modify): `engine/src/{image,source}.rs`, `engine/src/backup*`, `engine/tests/{backup_source,backup_changed}.rs`, `engine/tests/support/**`     Must not touch: `repo/**`
+- Context: size and modification time are taken at open and compared before the commit, and after a failed read. A26 and A27 apply.
+- Acceptance criteria (verifiable):
+  - [ ] AC-05 `source_is_never_modified`: a mode 0400 image keeps its bytes and modification time.
+  - [ ] AC-11 `refuses_source_that_is_not_a_regular_file`: `/dev/zero`, a FIFO without a writer, a socket and a directory each give `InvalidArgument` within 1 s; no session was started. Each case runs with a timeout.
+  - [ ] AC-12 `changed_source_creates_no_backup`: written to during the run, and truncated: `Source` with a cause that says to unmount the image; the list is unchanged. Also an image that grew.
+  - [ ] A link to a regular file is followed; a link to a device is refused.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|fs::" crates/imgtool-engine/src` names `image.rs` only
+- Gate: host    Risk/notes: tests only read device nodes' metadata and never open them for writing. The socket path must be short (macOS limit of about 100 bytes); `mkfifo` is run as a command.
+
+#### T-32 — Memory stays bounded at any chunk size          [ ] todo
+- Type: slice
+- Requirements: NFR-01
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — a hard memory limit across threads
+- Depends on: T-31
+- Files owned (may modify): `engine/src/backup*`, `engine/tests/backup_memory.rs`     Must not touch: `repo/src/**`
+- Context: the buffer pool is sized in bytes, not chunks (spec Risks). Own test binary with `repo/tests/support/counting_alloc.rs`, included by path.
+- Acceptance criteria (verifiable):
+  - [ ] A synthetic 4 GiB image of distinct, incompressible chunks (generated on the fly), chunk sizes 256 KiB and 4 MiB, 16 workers: peak heap at most 512 MiB plus 64 bytes per indexed blob. Peak and run time are printed.
+  - [ ] Queued compressed records are part of the bound.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_memory -- --nocapture`; `/usr/bin/time -l` on the built test binary, maximum resident size reported
+- Gate: host    Risk/notes: generate chunks by copying a block and stamping a counter, or the unoptimised test is too slow. About 4 GiB of temporary disk, removed afterwards.
+
+#### T-33 — CLI: init, backup and list          [ ] todo
+- Type: slice
+- Requirements: FR-14, FR-15, FR-17, FR-19, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — thin binary over finished APIs
+- Depends on: T-31
+- Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `cli/**`     Must not touch: `engine/**`, `repo/**`
+- Context: binary `imgtool`, dependency `clap`, no backup logic. Inputs table of the spec. Results to stdout; progress, warnings and errors to stderr. All text from images and repositories goes through one escaping function. UTC formatting is written by hand (no new dependency).
+- Acceptance criteria (verifiable):
+  - [ ] AC-18 `cli_init_backup_list`: `init`, `backup`, `list` each exit 0 and `list` shows the id that `backup` printed.
+  - [ ] AC-21 `cli_escapes_control_characters`: a label with escape sequences and a line break; no byte below 0x20 but the list's line ends, no 0x7F and no U+0080 to U+009F. The same holds for error and warning output.
+  - [ ] `list` shows id, UTC time, label, source kind and disk size, and each damaged backup with file name and cause.
+  - [ ] The default label is the file name; `--sector-size` and `--chunk-size` work, and an invalid value exits 2.
+  - [ ] The report shows every field of FR-12 and FR-13, with all warnings.
+- Verification: GATE; `cargo test --locked -p imgtool-cli --test cli_basic --test cli_escape`
+- Gate: host    Risk/notes: `clap` may need network on first build.
+
+#### T-34 — CLI: reused chunks, exit codes and damaged images          [ ] todo
+- Type: slice
+- Requirements: FR-16, FR-18, BR-03
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — mapping and text over T-33
+- Depends on: T-33
+- Files owned (may modify): `cli/**`     Must not touch: `engine/**`, `repo/**`
+- Context: BR-03, A22, A23.
+- Acceptance criteria (verifiable):
+  - [ ] AC-19 `cli_says_reused_chunks_were_not_read`: a second backup prints the number of reused chunks, that they were **not** read again, and `imgtool verify`; the first backup into a new repository prints none of it.
+  - [ ] AC-20 `cli_exit_codes`: success 0, missing image 1, unknown option 2, damaged manifest at `list` 3, locked repository 4 (the test holds a session).
+  - [ ] AC-22 `cli_refuses_damaged_image`: damaged primary table, cut-off image and MBR disk exit 1, stderr names the table or the kind of disk, no pack was written.
+  - [ ] An unit test maps every error variant to its code (A23).
+- Verification: GATE; `cargo test --locked -p imgtool-cli`
+- Gate: host    Risk/notes: none.
+
+#### T-35 — Chunk size measurement, documents and close          [ ] todo
+- Type: docs
+- Requirements: FR-20, NFR-02, NFR-03, NFR-04
+- Agent: implementer    Priority: P1    Size: M    Parallel group: -
+- Difficulty: D2 — measurement script and required document changes
+- Depends on: T-32, T-34
+- Files owned (may modify): `engine/examples/chunk_sizes.rs`, `docs/format.md` (section 2), `docs/architecture.md` (sections 3, 6, 11)     Must not touch: `crates/*/src/**`, `reqs/**`
+- Context: spec "Required document changes" and NFR-03. The measurement uses a synthetic image of stated size and content mix, and writes temporary regular files only.
+- Acceptance criteria (verifiable):
+  - [ ] For 64 KiB, 256 KiB and 1 MiB: index bytes, stored bytes and run time, for a first run and after 1 % random 4 KiB changes (release build). The table and how the image is made are in format.md section 2, marked as synthetic, to be repeated on a real volume in M3.
+  - [ ] architecture.md: fake `SnapshotProvider` moves to M3; `InvalidArgument` covers sources that are not regular files; exit codes; a BitLocker partition in an image is refused.
+  - [ ] NFR-02: `time cargo test --locked --offline` passes within 10 minutes on the Mac; the time is reported. Linux is reported as NOT VERIFIED unless the host was used.
+  - [ ] NFR-04: only `image.rs` opens files in the engine.
+- Verification: GATE; `cargo run --release --locked -p imgtool-engine --example chunk_sizes`; `time cargo test --locked --offline`; `grep -rnE "File::|OpenOptions|fs::" crates/imgtool-engine/src`
+- Gate: host    Risk/notes: figures compare designs only (test plan section 8).
+
+### Traceability
+| Requirement | Tasks | Verified by (test/procedure) |
+|---|---|---|
+| FR-01 | T-25, T-26, T-27 | AC-01, AC-02, AC-15 |
+| FR-02 | T-25, T-31 | AC-11 |
+| FR-03 | T-31 | AC-05 |
+| FR-04 | T-27 | AC-01, AC-03, AC-04 |
+| FR-05 | T-27, T-29 | AC-01, AC-09 |
+| FR-06 | T-29 | AC-07, AC-08 |
+| FR-07 | T-26 | AC-10 |
+| FR-08 | T-31 | AC-12 |
+| FR-09 | T-28 | AC-13 |
+| FR-10 | T-30 | AC-14 |
+| FR-11 | T-30 | AC-16 |
+| FR-12 | T-25, T-28, T-29 | AC-06 |
+| FR-13 | T-28 | AC-17 |
+| FR-14, FR-15, FR-17 | T-33 | AC-18, `list` criterion |
+| FR-16 | T-34 | AC-19 |
+| FR-18 | T-34 | AC-20, AC-22 |
+| FR-19 | T-33 | AC-21 |
+| FR-20 | T-35 | table in format.md |
+| BR-01 | T-27, T-28 | AC-01, AC-03, AC-13 |
+| BR-02 | T-25 | AC-04 |
+| BR-03 | T-34 | AC-20 |
+| BR-04 | T-33 | AC-18, AC-19 (streams asserted) |
+| NFR-01 | T-32 | 4 GiB memory test |
+| NFR-02 | T-35 | timed test run; Linux NOT VERIFIED |
+| NFR-03 | T-35 | table in format.md |
+| NFR-04 | T-25, T-31, T-35 | grep inspection |
+
+| Acceptance criteria | Task |
+|---|---|
+| AC-04, 06 | T-25 |
+| AC-10, 15 | T-26 |
+| AC-01, 02, 03 | T-27 |
+| AC-13, 17 | T-28 |
+| AC-07, 08, 09 | T-29 |
+| AC-14, 16 | T-30 |
+| AC-05, 11, 12 | T-31 |
+| AC-18, 21 | T-33 |
+| AC-19, 20, 22 | T-34 |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-24: plan created, T-25 to T-35, all todo.
+- 2026-12-24: user approved the plan, with a local commit after each task.
