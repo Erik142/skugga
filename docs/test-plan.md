@@ -41,13 +41,13 @@ No Hyper-V and no Hyper-V PowerShell cmdlets. VHDX files are created and attache
 
 | Target | Input |
 |---|---|
-| `fuzz_config`, `fuzz_index`, `fuzz_manifest`, `fuzz_tombstone` | Raw file bytes; a second mode fixes the trailer hash so the fuzzer gets past the checksum |
+| `fuzz_config`, `fuzz_index`, `fuzz_manifest`, `fuzz_tombstone` | Raw file bytes; a second mode fixes the trailer hash so the fuzzer gets past the checksum. `fuzz_manifest` has a mode that also corrects the GPT CRCs in the raw extents |
 | `fuzz_pack` | Footer, directory and record walk |
 | `fuzz_region_map` | Map blob plus stream parameters |
 | `fuzz_blob_decode` | Zstd bytes with arbitrary declared lengths |
-| `fuzz_gpt` (M2) | Sector 0 onwards |
-| `fuzz_ntfs_boot` (M2) | Boot sector |
-| `fuzz_ntfs_bitmap` (M2) | `$Bitmap` file record, run list and data |
+| `fuzz_gpt` (M2) | Sector 0 onwards; a second mode corrects the GPT CRCs |
+| `fuzz_ntfs_boot` (M2) | Boot sector; a second mode adds the NTFS name and signature |
+| `fuzz_ntfs_bitmap` (M2) | Boot sector, `$MFT`, `$LogFile`, `$Volume` and `$Bitmap` records, restart pages and bitmap data; a second mode corrects the fixups |
 
 Pass: no panic, no sanitizer report, no allocation above the format limits, and accepted input re-encodes to identical bytes (files without unknown sections). Run each target for 30 minutes before a milestone closes. Every crash becomes a regression test. If fuzzing cannot run, proptest mutation tests run instead and fuzzing is reported as NOT VERIFIED.
 

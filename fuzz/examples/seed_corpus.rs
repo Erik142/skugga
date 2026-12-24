@@ -1,5 +1,18 @@
-//! Writes seed inputs for every fuzz target into `fuzz/corpus`, from the golden repository.
-//! The input layouts are described in the targets.
+//! Writes seed inputs for every fuzz target into `fuzz/corpus`, from the golden repository and,
+//! for the disk targets, from the test builders. The input layouts are described in the targets.
+
+#[path = "../../crates/imgtool-format/tests/support/gpt_builder.rs"]
+mod gpt_builder;
+#[path = "../../crates/imgtool-engine/tests/support/ntfs_builder.rs"]
+mod ntfs_builder;
+#[path = "../fuzz_targets/common/ntfs_layout.rs"]
+mod ntfs_layout;
+#[allow(dead_code, reason = "shared with the tests")]
+#[path = "../../crates/imgtool-engine/tests/support/ntfs_log.rs"]
+mod ntfs_log;
+#[allow(dead_code, reason = "shared with the tests")]
+#[path = "../../crates/imgtool-engine/tests/support/ntfs_volume.rs"]
+mod ntfs_volume;
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,10 +25,18 @@ use imgtool_format::manifest::{Manifest, Stream, StreamContent};
 use imgtool_format::pack::RecordWalk;
 use imgtool_format::region_map::CHUNKS_PER_REGION;
 
+use gpt_builder::{Entry, GptImage, name as partition_name};
+use ntfs_builder::Boot;
+use ntfs_layout::{CLUSTER, LOG_RUNS, PARTS, RECORD};
+use ntfs_log::RestartPage;
+use ntfs_volume::Volume;
+
 const RAW: u8 = 0;
 const FIX: u8 = 1;
 /// Tells `fuzz_region_map` that the stream holds all sectors.
 const ALL_SECTORS: u8 = 0x80;
+/// Tells `fuzz_manifest` to correct the partition tables too.
+const FIX_TABLES: u8 = 0x80;
 /// The chunk size of the golden repository, which the targets select with 0.
 const CHUNK_SIZE: u32 = 64 << 10;
 
@@ -29,6 +50,9 @@ fn main() {
     seed_sealed("tombstone", &files(&golden.join("tombstones")));
     let manifests = files(&golden.join("manifests"));
     seed_sealed("manifest", &manifests);
+    seed_manifest_tables(&manifests);
+    seed_gpt();
+    seed_ntfs();
 
     let blobs = seed_packs(&files(&golden.join("packs")), chunk_size);
     seed_region_maps(&manifests, &blobs, chunk_size);
@@ -70,6 +94,82 @@ fn seed_sealed(target: &str, paths: &[PathBuf]) {
         let content = &file[..file.len() - TRAILER_LEN];
         write(target, &format!("{name}-fix"), FIX, &[content]);
     }
+}
+
+fn seed_manifest_tables(paths: &[PathBuf]) {
+    for path in paths {
+        let file = fs::read(path).expect("golden manifest");
+        let content = &file[..file.len() - TRAILER_LEN];
+        let name = format!("{}-tables", name(path));
+        write("manifest", &name, FIX | FIX_TABLES, &[content]);
+    }
+}
+
+/// Small disks with both sector sizes, in both modes.
+fn seed_gpt() {
+    for (sector_size, sectors, selector) in [(512, 64, 1), (4096, 10, 2)] {
+        let entry = Entry {
+            type_guid: [1; 16],
+            guid: [2; 16],
+            first_lba: 3,
+            last_lba: 4,
+            attributes: 1,
+            name: partition_name("seed"),
+        };
+        let mut disk = GptImage::new(sector_size, sectors, vec![Some(entry)]);
+        disk.entry_count = 4;
+        let image = disk.build();
+        for (mode, suffix) in [(RAW, "raw"), (FIX | selector << 1, "fix")] {
+            write("gpt", &format!("{sector_size}-{suffix}"), mode, &[&image]);
+        }
+    }
+}
+
+/// A clean volume with an empty log and one with restart pages.
+fn seed_ntfs() {
+    let boot = Boot {
+        total_sectors: 100 * CLUSTER / 512,
+        ..Boot::DEFAULT
+    };
+    for (mode, suffix) in [(RAW, "raw"), (FIX, "fix")] {
+        write("ntfs_boot", suffix, mode, &[&boot.build()]);
+    }
+    let volume = Volume {
+        boot,
+        cluster_size: CLUSTER as usize,
+        record_size: RECORD,
+        mft: vec![(4, 2)],
+        bitmap: vec![(7, 1)],
+        log: LOG_RUNS.to_vec(),
+        flags: 0,
+    };
+    let restart = RestartPage::CLEAN.build().repeat(2);
+    for (log, pages) in [("empty", vec![0xFF; restart.len()]), ("restart", restart)] {
+        let mut bitmap = vec![0; 512];
+        for cluster in volume.system_clusters() {
+            bitmap[cluster as usize / 8] |= 1 << (cluster % 8);
+        }
+        let mut pieces = volume.metadata();
+        pieces.extend(volume.place(&volume.log, &pages));
+        pieces.extend(volume.place(&volume.bitmap, &bitmap));
+        let input = volume_input(&pieces);
+        for (mode, suffix) in [(RAW, "raw"), (FIX, "fix")] {
+            write("ntfs_bitmap", &format!("{log}-{suffix}"), mode, &[&input]);
+        }
+    }
+}
+
+/// The parts of a volume that `fuzz_ntfs_bitmap` takes, from pieces with their offsets.
+fn volume_input(pieces: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut volume = vec![0; 100 * CLUSTER as usize];
+    for (offset, bytes) in pieces {
+        volume[*offset as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+    PARTS
+        .iter()
+        .flat_map(|&(at, len)| &volume[at as usize..][..len])
+        .copied()
+        .collect()
 }
 
 /// Seeds the pack and blob targets and returns the content of all blobs.

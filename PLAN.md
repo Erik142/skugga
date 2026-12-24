@@ -557,7 +557,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_clean --test ntfs_allocation --test ntfs_memory`
 - Gate: host    Risk/notes: that Windows always leaves one of these signs is unverified until M3.
 
-#### T-23 — Arbitrary disk bytes never panic; fuzz targets for GPT and NTFS          [ ] todo
+#### T-23 — Arbitrary disk bytes never panic; fuzz targets for GPT and NTFS          [x] done
 - Type: security
 - Requirements: FR-17, NFR-02
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

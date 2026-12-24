@@ -13,6 +13,9 @@ use imgtool_format::config::ChunkSize;
 use imgtool_format::header::{HEADER_LEN, ObjectId, TRAILER_LEN, seal};
 
 const MODE_FIX: u8 = 1;
+/// Asks `fuzz_manifest` to correct the checksums of the partition tables in the raw extents too.
+/// Outside the bits of the chunk size that any target uses.
+pub const MODE_FIX_TABLES: u8 = 0x80;
 
 pub fn fixes_checksum(mode: u8) -> bool {
     mode & MODE_FIX != 0
@@ -67,8 +70,8 @@ pub fn check_encoding(file: &[u8], known: &[u16], encoded: &[u8]) -> bool {
 
 /// Shows in the log that accepted input is reached: prints at 1, 2, 4, 8, ... per mode.
 pub fn accepted(mode: u8) {
-    static COUNTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    let index = usize::from(mode & MODE_FIX);
+    static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    let index = usize::from(mode & MODE_FIX) | usize::from(mode & MODE_FIX_TABLES != 0) << 1;
     let count = COUNTS[index].fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         eprintln!("accepted mode {index}: {count}");

@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 blake3 = { version = "1.8.9", default-features = false }
 libfuzzer-sys = "0.4.13"
+imgtool-engine = { path = "../crates/imgtool-engine" }
 imgtool-format = { path = "../crates/imgtool-format" }
 
 [[bin]]
@@ -58,6 +59,27 @@ bench = false
 [[bin]]
 name = "fuzz_blob_decode"
 path = "fuzz_targets/fuzz_blob_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_gpt"
+path = "fuzz_targets/fuzz_gpt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ntfs_boot"
+path = "fuzz_targets/fuzz_ntfs_boot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ntfs_bitmap"
+path = "fuzz_targets/fuzz_ntfs_bitmap.rs"
 test = false
 doc = false
 bench = false

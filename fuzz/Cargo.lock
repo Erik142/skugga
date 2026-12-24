@@ -81,6 +81,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "imgtool-engine"
+version = "0.1.0"
+dependencies = [
+ "imgtool-format",
+ "thiserror",
+]
+
+[[package]]
 name = "imgtool-format"
 version = "0.1.0"
 dependencies = [
@@ -94,6 +102,7 @@ name = "imgtool-fuzz"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "imgtool-engine",
  "imgtool-format",
  "libfuzzer-sys",
 ]
