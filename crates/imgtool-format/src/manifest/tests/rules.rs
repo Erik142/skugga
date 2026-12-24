@@ -200,6 +200,22 @@ fn source_kind_decides_about_partitions() {
     assert_all_accepted(&[("volume", make_volume)]);
 }
 
+/// Without extents, only the partition style rule can refuse these.
+#[test]
+fn disk_and_image_need_a_partition_style() {
+    assert_all_refused(&[
+        ("disk without partition style or extents", |c| {
+            c.disk.partition_style = PartitionStyle::None;
+            c.raw_extents.clear();
+        }),
+        ("image without partition style or extents", |c| {
+            make_image(c);
+            c.disk.partition_style = PartitionStyle::None;
+            c.raw_extents.clear();
+        }),
+    ]);
+}
+
 #[test]
 fn image_file_has_gpt_and_its_own_consistency() {
     assert_all_refused(&[
