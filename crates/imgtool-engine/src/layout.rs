@@ -1,6 +1,6 @@
 //! Partitions of a disk and the bytes of its partition tables.
 
-use imgtool_format::gpt::{DiskSize, Gpt, Header, SectorSize};
+use imgtool_format::gpt::{DiskSize, Gpt, Header, Mbr, SectorSize, TableCopy};
 use imgtool_format::manifest::{ExtentRole, RawExtent};
 
 use crate::Error;
@@ -42,11 +42,13 @@ impl DiskLayout {
     }
 }
 
-/// Returns the first of the sector sizes that has a GPT header, and the sector with that header.
+/// Returns the disk with the sector size whose header is valid, and the sector with that header.
+/// If none is valid, a sector that at least has the signature is returned.
 fn find_primary(
     source: &dyn BlockSource,
     sector_sizes: &[SectorSize],
 ) -> Result<(DiskSize, Vec<u8>), Error> {
+    let mut signed = Vec::new();
     for &sector_size in sector_sizes {
         let disk = DiskSize {
             sector_size,
@@ -55,14 +57,50 @@ fn find_primary(
         let Some(range) = Header::primary_range(disk) else {
             continue;
         };
-        let sector = read_range(source, range)?;
-        if Header::has_signature(&sector) {
-            return Ok((disk, sector));
+        let signature = range.start..range.start + Header::SIGNATURE.len() as u64;
+        if read_range(source, signature)? == Header::SIGNATURE {
+            signed.push((disk, read_range(source, range)?));
         }
     }
-    Err(Error::Unsupported {
-        what: "a disk without a GPT header",
-    })
+
+    let (mut valid, mut invalid): (Vec<_>, Vec<_>) = signed
+        .into_iter()
+        .partition(|(disk, sector)| Header::parse_primary(*disk, sector).is_ok());
+    if valid.len() > 1 {
+        return Err(Error::InvalidArgument {
+            detail: "the image has partition tables for 512 and 4096 bytes, \
+                     so the sector size must be stated",
+        });
+    }
+    match valid.pop().or_else(|| invalid.pop()) {
+        Some(found) => Ok(found),
+        None => Err(without_header(source)?),
+    }
+}
+
+/// Says what an image without a GPT header is.
+fn without_header(source: &dyn BlockSource) -> Result<Error, Error> {
+    let what = match source.size() {
+        0 => "an empty file",
+        1..512 => "a file shorter than one sector",
+        _ => {
+            let sector = read_range(source, 0..512)?;
+            match Mbr::read(&sector) {
+                Mbr::Protective => {
+                    return Ok(Error::InvalidTable {
+                        table: TableCopy::Primary,
+                        detail: "header is missing",
+                    });
+                }
+                Mbr::Partitioned => "an MBR disk",
+                Mbr::Absent if sector[3..].starts_with(b"NTFS    ") => {
+                    "an NTFS volume without a partition table"
+                }
+                Mbr::Absent => "an image without a partition table",
+            }
+        }
+    };
+    Ok(Error::Unsupported { what })
 }
 
 fn raw_extent(

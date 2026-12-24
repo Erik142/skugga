@@ -8,7 +8,7 @@ use crate::FormatError;
 use crate::bytes::Reader;
 use crate::manifest::{Guid, RawExtent};
 
-const SIGNATURE: &[u8; 8] = b"EFI PART";
+const REVISION: u32 = 0x0001_0000;
 const PRIMARY_LBA: u64 = 1;
 const MIN_HEADER_LEN: usize = 92;
 /// Position of the header's own checksum, which counts as zero when it is computed.
@@ -20,27 +20,27 @@ const ENTRY_SIZES: [u32; 6] = [128, 256, 512, 1024, 2048, 4096];
 pub struct Header {
     copy: TableCopy,
     alternate_lba: u64,
-    disk_guid: Guid,
+    common: Common,
     /// Position of the entry array on the disk.
     entries: Range<u64>,
-    entry_size: u32,
-    entries_crc: u32,
     extent: Range<u64>,
 }
 
 impl Header {
+    pub const SIGNATURE: &[u8; 8] = b"EFI PART";
+
     /// Where the primary header is, or `None` if the disk ends before.
     pub fn primary_range(disk: DiskSize) -> Option<Range<u64>> {
         disk.sector(PRIMARY_LBA)
     }
 
-    /// Whether a sector looks like a header at all.
-    pub fn has_signature(sector: &[u8]) -> bool {
-        sector.starts_with(SIGNATURE)
-    }
-
     /// Parses the bytes of [`Self::primary_range`]. Bytes after them are ignored.
     pub fn parse_primary(disk: DiskSize, sector: &[u8]) -> Result<Self, GptError> {
+        if !disk.len.is_multiple_of(disk.sector_len()) {
+            return Err(GptError::Unsupported {
+                what: "an image length that is no multiple of the sector size",
+            });
+        }
         Self::parse(disk, TableCopy::Primary, PRIMARY_LBA, sector)
     }
 
@@ -52,9 +52,20 @@ impl Header {
         })
     }
 
-    /// Parses the bytes of [`Self::backup_range`].
+    /// Parses the bytes of [`Self::backup_range`], which must agree with this primary header.
     pub fn parse_backup(&self, disk: DiskSize, sector: &[u8]) -> Result<Self, GptError> {
-        Self::parse(disk, TableCopy::Backup, self.alternate_lba, sector)
+        let backup = Self::parse(disk, TableCopy::Backup, self.alternate_lba, sector)?;
+        let detail = if backup.common != self.common {
+            "the headers disagree"
+        } else if backup.extent.start < self.extent.end {
+            "the tables overlap"
+        } else {
+            return Ok(backup);
+        };
+        Err(GptError::Invalid {
+            table: TableCopy::Both,
+            detail,
+        })
     }
 
     /// The bytes to keep as a raw extent, in whole sectors: from the start of the disk to the
@@ -64,7 +75,12 @@ impl Header {
     }
 
     pub(super) const fn disk_guid(&self) -> Guid {
-        self.disk_guid
+        self.common.disk_guid
+    }
+
+    /// Whether partitions may use all of these sectors. Both ends are inclusive.
+    pub(super) const fn is_usable(&self, first_lba: u64, last_lba: u64) -> bool {
+        self.common.first_usable <= first_lba && last_lba <= self.common.last_usable
     }
 
     /// The entry array inside the raw extent, after comparing its checksum.
@@ -81,14 +97,14 @@ impl Header {
         let start = (self.entries.start - self.extent.start) as usize;
         let end = (self.entries.end - self.extent.start) as usize;
         let entries = &raw.bytes[start..end];
-        if crc32(entries) != self.entries_crc {
+        if crc32(entries) != self.common.entries_crc {
             return Err(invalid("wrong checksum of the entries"));
         }
         Ok(entries)
     }
 
     pub(super) fn split_entries<'a>(&self, entries: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
-        entries.chunks_exact(self.entry_size as usize)
+        entries.chunks_exact(self.common.entry_size as usize)
     }
 
     fn parse(disk: DiskSize, copy: TableCopy, lba: u64, sector: &[u8]) -> Result<Self, GptError> {
@@ -104,7 +120,7 @@ impl Header {
         if fields.own_lba != lba {
             return Err(invalid("header states another position"));
         }
-        if !ENTRY_SIZES.contains(&fields.entry_size) {
+        if !ENTRY_SIZES.contains(&fields.common.entry_size) {
             return Err(invalid("entry size is not 128 x 2^n up to 4096"));
         }
 
@@ -121,22 +137,23 @@ impl Header {
         Ok(Self {
             copy,
             alternate_lba: fields.alternate_lba,
-            disk_guid: fields.disk_guid,
+            common: fields.common,
             entries,
-            entry_size: fields.entry_size,
-            entries_crc: fields.entries_crc,
             extent,
         })
     }
 }
 
-/// Checks signature, length and checksum of the header at the start of a sector.
+/// Checks signature, revision, length and checksum of the header at the start of a sector.
 fn verify(sector: &[u8]) -> Result<(), &'static str> {
     const CUT_OFF: fn(FormatError) -> &'static str = |_| "header is cut off";
-    if !Header::has_signature(sector) {
+    if !sector.starts_with(Header::SIGNATURE) {
         return Err("header has no signature");
     }
-    let mut reader = Reader::new(&sector[12..]);
+    let mut reader = Reader::new(&sector[Header::SIGNATURE.len()..]);
+    if reader.u32().map_err(CUT_OFF)? != REVISION {
+        return Err("header revision is not 1.0");
+    }
     let len = reader.u32().map_err(CUT_OFF)? as usize;
     let stored_crc = reader.u32().map_err(CUT_OFF)?;
     let header = sector
@@ -157,8 +174,17 @@ fn verify(sector: &[u8]) -> Result<(), &'static str> {
 struct Fields {
     own_lba: u64,
     alternate_lba: u64,
-    disk_guid: Guid,
     entries_lba: u64,
+    common: Common,
+}
+
+/// The fields that are equal in both headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Common {
+    first_usable: u64,
+    /// Inclusive.
+    last_usable: u64,
+    disk_guid: Guid,
     entry_count: u32,
     entry_size: u32,
     entries_crc: u32,
@@ -170,23 +196,28 @@ impl Fields {
         reader.take(24)?;
         let own_lba = reader.u64()?;
         let alternate_lba = reader.u64()?;
-        // First and last usable sector.
-        reader.take(16)?;
+        let first_usable = reader.u64()?;
+        let last_usable = reader.u64()?;
+        let disk_guid = reader.array()?;
         Ok(Self {
             own_lba,
             alternate_lba,
-            disk_guid: reader.array()?,
             entries_lba: reader.u64()?,
-            entry_count: reader.u32()?,
-            entry_size: reader.u32()?,
-            entries_crc: reader.u32()?,
+            common: Common {
+                first_usable,
+                last_usable,
+                disk_guid,
+                entry_count: reader.u32()?,
+                entry_size: reader.u32()?,
+                entries_crc: reader.u32()?,
+            },
         })
     }
 
     /// Position of the entry array, or `None` if it is not completely on the disk.
     fn entries(&self, disk: DiskSize) -> Option<Range<u64>> {
         let start = self.entries_lba.checked_mul(disk.sector_len())?;
-        let len = u64::from(self.entry_count) * u64::from(self.entry_size);
+        let len = u64::from(self.common.entry_count) * u64::from(self.common.entry_size);
         let end = start.checked_add(len)?;
         (end <= disk.len).then_some(start..end)
     }

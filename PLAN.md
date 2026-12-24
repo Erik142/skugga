@@ -427,7 +427,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: `tools/make-ntfs-fixtures.sh` -> exit 0 (run once); `cargo test --locked -p imgtool-engine --test ntfs_fixtures`; `du -sk crates/imgtool-engine/tests/data/ntfs` at most 5120
 - Gate: host    Risk/notes: see the FUSE risk. A rerun gives new serial numbers, so all files of one run are kept together.
 
-#### T-15 — Refuse inconsistent, ambiguous and non-GPT images          [ ] todo
+#### T-15 — Refuse inconsistent, ambiguous and non-GPT images          [x] done
 - Type: slice
 - Requirements: FR-03, FR-04, FR-05, BR-01, BR-05
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
