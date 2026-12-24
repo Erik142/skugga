@@ -1,6 +1,9 @@
 //! Why a command failed, and the exit code that says so (image-backup BR-03).
 
 use imgtool_engine::Error;
+use imgtool_format::header::ObjectId;
+
+use crate::text::with_causes;
 
 /// Any failure that no other code describes.
 pub(crate) const OTHER: u8 = 1;
@@ -16,6 +19,11 @@ pub(crate) enum Failure {
     Engine(#[from] Error),
     #[error("writing the result failed")]
     Output(#[from] std::io::Error),
+    #[error("backup {backup} was created, but reporting it failed")]
+    Unreported {
+        backup: ObjectId,
+        source: std::io::Error,
+    },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
@@ -41,10 +49,22 @@ impl Failure {
         })
     }
 
+    /// The whole message. `context` says what could not be done, so it is left out if the backup
+    /// was created nevertheless.
+    pub(crate) fn message(&self, context: &str) -> String {
+        let causes = with_causes(self);
+        match self {
+            Self::Unreported { .. } | Self::Engine(Error::Unverified { .. }) => causes,
+            Self::Engine(_) | Self::Output(_) | Self::UnusableBackups { .. } => {
+                format!("{context}: {causes}")
+            }
+        }
+    }
+
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Engine(error) => code(error),
-            Self::Output(_) => OTHER,
+            Self::Output(_) | Self::Unreported { .. } => OTHER,
             Self::UnusableBackups { code, .. } => *code,
         }
     }
@@ -56,6 +76,7 @@ const fn code(error: &Error) -> u8 {
         Error::InvalidArgument { .. } | Error::NotEmpty => USAGE,
         Error::NotARepository | Error::Corrupt { .. } | Error::Missing { .. } => DAMAGED,
         Error::Locked => LOCKED,
+        Error::Unverified { source, .. } => code(source),
         Error::Unsupported { .. }
         | Error::InvalidTable { .. }
         | Error::Source { .. }
@@ -90,6 +111,13 @@ mod tests {
         Error::Corrupt {
             object: ObjectName::Config,
             detail: "",
+        }
+    }
+
+    fn unverified(cause: Error) -> Error {
+        Error::Unverified {
+            backup: ObjectId::from_bytes([0xab; 16]),
+            source: Box::new(cause),
         }
     }
 
@@ -128,12 +156,25 @@ mod tests {
             (unreadable(), 1),
             (Error::SessionEnded, 1),
             (Error::RandomSource { source: io() }, 1),
+            (unverified(corrupt()), 3),
+            (unverified(unreadable()), 1),
         ];
         for (error, expected) in cases {
             let name = format!("{error:?}");
             assert_eq!(Failure::from(error).exit_code(), expected, "{name}");
         }
         assert_eq!(Failure::from(io()).exit_code(), 1);
+    }
+
+    #[test]
+    fn message_does_not_deny_a_backup_that_was_created() {
+        let message = |error| Failure::from(error).message("cannot back up");
+        assert_eq!(
+            message(unverified(corrupt())),
+            "backup abababababababababababababababab was created, but confirming it failed: \
+             repo.cfg is damaged: "
+        );
+        assert_eq!(message(corrupt()), "cannot back up: repo.cfg is damaged: ");
     }
 
     #[test]

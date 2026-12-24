@@ -18,8 +18,8 @@ impl Session<'_> {
     /// Ends the session by creating a backup, and returns its id.
     ///
     /// Everything the manifest refers to must be stored, otherwise the commit is refused with
-    /// [`Error::Missing`]. Success means that the backup was read back and checked. If only
-    /// that check fails, an error is returned although the backup is listed.
+    /// [`Error::Missing`]. Success means that the backup was flushed, read back and checked. If
+    /// only that fails, the backup is listed and the error is [`Error::Unverified`].
     pub fn commit(self, content: ManifestContent, cancel: &CancelToken) -> Result<ObjectId, Error> {
         let Session {
             mut blobs,
@@ -50,13 +50,17 @@ impl Session<'_> {
 
         // Frees the index before the check loads it again from the published files.
         drop(blobs);
-        read_back(repository, &id)?;
+        confirm(repository, &id).map_err(|error| Error::Unverified {
+            backup: id,
+            source: Box::new(error),
+        })?;
         Ok(id)
     }
 }
 
-/// Checks a published backup using nothing but what is in storage.
-fn read_back(repository: &Repository, id: &ObjectId) -> Result<(), Error> {
+/// Flushes a published backup and checks it using nothing but what is in storage.
+fn confirm(repository: &Repository, id: &ObjectId) -> Result<(), Error> {
+    files::sync_published(repository.storage(), &ObjectName::Manifest(*id))?;
     let manifest = repository.manifest(id)?;
     let blobs = BlobReader::load_for_writing(repository)?;
     // The backup exists, so it is too late to cancel.

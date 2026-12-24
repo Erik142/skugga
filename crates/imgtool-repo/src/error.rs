@@ -3,6 +3,7 @@
 use std::io;
 
 use imgtool_format::blob::BlobId;
+use imgtool_format::header::ObjectId;
 use imgtool_format::{Feature, FormatError};
 
 use crate::storage::ObjectName;
@@ -41,6 +42,10 @@ pub enum Error {
     /// The operating system could not supply random bytes for an identifier.
     #[error("no random data available")]
     RandomSource { source: io::Error },
+    /// The backup exists and is listed, but flushing it or reading it back failed. It may be
+    /// damaged, or be lost if the power fails.
+    #[error("backup {backup} was created, but confirming it failed")]
+    Unverified { backup: ObjectId, source: Box<Self> },
 }
 
 impl Error {

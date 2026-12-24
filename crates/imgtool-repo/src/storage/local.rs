@@ -1,9 +1,10 @@
 //! Storage in a directory: a local disk, a mounted share or a UNC path.
 
+mod lock;
 mod platform;
 
-use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use imgtool_format::header::ObjectId;
@@ -13,10 +14,6 @@ use super::{
     TmpFile,
 };
 use crate::error::{Error, StorageOp};
-
-/// The writer lock file is empty, or holds the byte that [`LockHandle::confirm`] writes. In a
-/// longer file, that write would destroy something.
-const MAX_WRITER_LOCK_LEN: u64 = 1;
 
 /// A repository directory on a file system.
 #[derive(Debug)]
@@ -53,7 +50,12 @@ impl LocalStorage {
             }
             result => result,
         };
-        let mut entries = entries.map_err(|source| Error::storage(StorageOp::List, source))?;
+        let mut entries = entries.map_err(|source| match source.kind() {
+            ErrorKind::NotADirectory => Error::InvalidArgument {
+                detail: "the path of the repository is not a directory",
+            },
+            _ => Error::storage(StorageOp::List, source),
+        })?;
         if entries.next().is_some() {
             return Err(Error::NotEmpty);
         }
@@ -101,21 +103,6 @@ impl LocalStorage {
         let owner_only = self.is_owner_only();
         let mut parents = parents.into_iter().rev();
         parents.try_for_each(|dir| create_dir_if_absent(dir, owner_only))
-    }
-
-    /// Opens a lock file for writing, and creates it if it does not exist.
-    fn open_writable_lock(&self, path: &Path) -> io::Result<File> {
-        self.create_parents(path)?;
-        let mut options = self.write_options();
-        platform::refuse_links(&mut options);
-        options.read(true).create(true).truncate(false).open(path)
-    }
-
-    fn create_file_if_absent(&self, path: &Path) -> io::Result<()> {
-        match self.write_options().create_new(true).open(path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            result => result.map(drop),
-        }
     }
 
     /// The entries of all directories that can hold files of this kind.
@@ -192,39 +179,6 @@ fn remove_unless_directory(entry: &DirEntry) -> io::Result<()> {
     fs::remove_file(entry.path())
 }
 
-/// Opens a lock file for a shared lock, which needs no write access unless the file is absent.
-///
-/// Returns `None` if the file does not exist and its file system is read-only, as on read-only
-/// media, where nothing can be removed. A share that only this host mounts read-only looks the
-/// same, and is then not protected from other hosts. Mere lack of permission to create the file
-/// is an error, because another user may have it and remove what is being read.
-fn open_shared_lock(
-    path: &Path,
-    create: impl FnOnce() -> io::Result<File>,
-) -> io::Result<Option<File>> {
-    let mut options = OpenOptions::new();
-    platform::refuse_links(&mut options);
-    let result = match options.read(true).open(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => create(),
-        result => result,
-    };
-    match result {
-        Err(error) if error.kind() == ErrorKind::ReadOnlyFilesystem => Ok(None),
-        result => result.map(Some),
-    }
-}
-
-/// Checks an open lock file. The path may lead to a device, or be a hard link to the file of
-/// another program.
-fn expect_lock_file(file: &File, max_len: u64) -> io::Result<()> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > max_len {
-        let detail = "the lock file is not a regular file or is too long";
-        return Err(io::Error::new(ErrorKind::InvalidData, detail));
-    }
-    Ok(())
-}
-
 fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     if owner_only {
@@ -254,17 +208,13 @@ impl Storage for LocalStorage {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target)?;
-        match name {
-            // Flushing needs write access on Windows; the content is not modified.
-            ObjectName::Config | ObjectName::Manifest(_) => {
-                OpenOptions::new().write(true).open(&target)?.sync_all()
-            }
-            ObjectName::Pack(_)
-            | ObjectName::Index(_)
-            | ObjectName::Tombstone(_)
-            | ObjectName::Tmp(_) => Ok(()),
-        }
+        fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target)
+    }
+
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        // Flushing needs write access on Windows; the content is not modified.
+        let file = OpenOptions::new().write(true).open(self.path(name))?;
+        file.sync_all()
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
@@ -301,39 +251,7 @@ impl Storage for LocalStorage {
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
-        is_directory(&self.root.join("locks"))?;
-        let readers = self.resolve("locks/readers");
-        let path = match name {
-            LockName::Writer => self.resolve("locks/writer"),
-            LockName::Readers => readers.clone(),
-        };
-        let open_writable = || self.open_writable_lock(&path);
-        let file = match mode {
-            LockMode::Shared => open_shared_lock(&path, open_writable)?,
-            LockMode::Exclusive => Some(open_writable()?),
-        };
-        let Some(file) = file else {
-            return Ok(Some(Box::new(NoLock)));
-        };
-        let max_len = match name {
-            LockName::Writer => MAX_WRITER_LOCK_LEN,
-            // Nothing is ever written to it.
-            LockName::Readers => u64::MAX,
-        };
-        expect_lock_file(&file, max_len)?;
-        let result = match mode {
-            LockMode::Shared => file.try_lock_shared(),
-            LockMode::Exclusive => file.try_lock(),
-        };
-        match result {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-        if name == LockName::Writer {
-            self.create_file_if_absent(&readers)?;
-        }
-        Ok(Some(Box::new(file)))
+        self.take_lock(name, mode)
     }
 }
 
@@ -351,24 +269,6 @@ impl ReadFile for File {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.seek(SeekFrom::Start(offset))?;
         self.read_exact(buf)
-    }
-}
-
-/// Stands for a shared lock that a read-only file system has no file for.
-struct NoLock;
-
-impl LockHandle for NoLock {
-    fn confirm(&mut self) -> io::Result<()> {
-        Err(ErrorKind::ReadOnlyFilesystem.into())
-    }
-}
-
-impl LockHandle for File {
-    fn confirm(&mut self) -> io::Result<()> {
-        expect_lock_file(self, MAX_WRITER_LOCK_LEN)?;
-        self.seek(SeekFrom::Start(0))?;
-        self.write_all(&[0])?;
-        self.sync_all()
     }
 }
 

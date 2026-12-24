@@ -334,6 +334,10 @@ impl Storage for Watching {
         self.inner.publish(tmp, name)
     }
 
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.inner.sync_published(name)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         if let (ObjectName::Pack(_), Some(token)) = (name, &self.cancel_on_pack) {
             token.cancel();

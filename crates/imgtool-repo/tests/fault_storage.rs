@@ -47,6 +47,7 @@ fn log_records_operations_in_order() {
     let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
     let mut lock = lock.unwrap().unwrap();
     publish(&storage, name, b"content").unwrap();
+    storage.sync_published(&name).unwrap();
     lock.confirm().unwrap();
     let mut file = storage.open_read(&name).unwrap();
     file.size().unwrap();
@@ -61,6 +62,7 @@ fn log_records_operations_in_order() {
         Op::Write(ID, 7),
         Op::Sync(ID),
         Op::Publish(ID, name),
+        Op::SyncPublished(name),
         Op::Confirm,
         Op::OpenRead(name),
         Op::Size(name),
@@ -89,6 +91,7 @@ fn every_operation_fails_after_the_stop_and_works_after_recovery() {
         ("write", tmp.write_all(b"x")),
         ("sync", tmp.sync()),
         ("publish", storage.publish(&ID, &ObjectName::Index(ID))),
+        ("sync_published", storage.sync_published(&name)),
         ("open_read", storage.open_read(&name).map(drop)),
         ("size", file.size().map(drop)),
         ("read", file.read_exact_at(0, &mut [0; 1])),

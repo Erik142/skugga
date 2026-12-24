@@ -926,3 +926,11 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-24: plan created, T-25 to T-35, all todo.
 - 2026-12-24: user approved the plan, with a local commit after each task.
+- 2026-12-24: final review done. Fixed: source in `<repo>/tmp/` was deleted (path and inode check), lock release race, "cannot back up" for a backup that exists, `init` on a file exit 2.
+- 2026-12-24: open, not fixed: `clear_tmp` removes any name (AC-21 of repository-core); unaligned truncated image is `Unsupported`, AC-22 expects a named table; bidi characters unescaped in CLI output; FIFO `repo.cfg` hangs; manifest size limit checked only at commit; planning not cancellable; `list` reads manifests twice without the readers lock. Windows file identity: M3.
+
+### Metrics (image-backup)
+started: 2026-12-24 | finished: 2026-12-24 | size: feature | difficulty: D3
+dispatches: about 25 (implementer 11 tasks plus resumes and 1 fix run, task-planner 1, qa-verifier per task plus 1, code-reviewer 1, security-auditor 2) | self-implemented tasks: 0 (small test and doc fixes only)
+gate reds: 0 at task gates | escalations: none | review findings: 0 blockers, 0 majors, 2 medium fixed, minors listed above
+spec rounds: 1 | tokens: n/a

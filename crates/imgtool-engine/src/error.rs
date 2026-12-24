@@ -4,6 +4,7 @@ use std::io;
 
 use imgtool_format::Feature;
 use imgtool_format::gpt::{GptError, TableCopy};
+use imgtool_format::header::ObjectId;
 use imgtool_repo::error::{MissingObject, StorageOp};
 use imgtool_repo::storage::ObjectName;
 
@@ -59,6 +60,10 @@ pub enum Error {
     /// The operating system could not supply random bytes for an identifier.
     #[error("no random data available")]
     RandomSource { source: io::Error },
+    /// The backup exists and is listed, but flushing it or reading it back failed. It may be
+    /// damaged, or be lost if the power fails.
+    #[error("backup {backup} was created, but confirming it failed")]
+    Unverified { backup: ObjectId, source: Box<Self> },
 }
 
 impl From<GptError> for Error {
@@ -86,6 +91,10 @@ impl From<imgtool_repo::Error> for Error {
             Repo::StorageFull => Self::StorageFull,
             Repo::Storage { op, source } => Self::Storage { op, source },
             Repo::RandomSource { source } => Self::RandomSource { source },
+            Repo::Unverified { backup, source } => Self::Unverified {
+                backup,
+                source: Box::new((*source).into()),
+            },
         }
     }
 }

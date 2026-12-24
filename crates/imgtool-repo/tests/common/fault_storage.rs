@@ -29,6 +29,7 @@ pub enum Op {
     Sync(ObjectId),
     /// The rename from `tmp/` to the final name.
     Publish(ObjectId, ObjectName),
+    SyncPublished(ObjectName),
     OpenRead(ObjectName),
     Size(ObjectName),
     Read(ObjectName),
@@ -282,6 +283,11 @@ impl Storage for FaultStorage {
         self.faults.begin(Op::Publish(*tmp, *name))?;
         self.inner.publish(tmp, name)?;
         self.faults.published(tmp, name)
+    }
+
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.faults.begin(Op::SyncPublished(*name))?;
+        self.inner.sync_published(name)
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {

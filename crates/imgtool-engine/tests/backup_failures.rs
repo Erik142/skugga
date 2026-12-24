@@ -232,6 +232,10 @@ impl Storage for StallingStorage {
         self.inner.publish(tmp, name)
     }
 
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.inner.sync_published(name)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         self.inner.open_read(name)
     }

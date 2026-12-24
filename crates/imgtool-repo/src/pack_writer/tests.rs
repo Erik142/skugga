@@ -69,6 +69,10 @@ impl Storage for Lengths {
         Ok(())
     }
 
+    fn sync_published(&self, _: &ObjectName) -> io::Result<()> {
+        Ok(())
+    }
+
     fn open_read(&self, _: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         Err(io::ErrorKind::NotFound.into())
     }

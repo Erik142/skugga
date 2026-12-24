@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     match commands::run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            let message = format!("{context}: {}", text::with_causes(&failure));
+            let message = failure.message(&context);
             // Nothing is left to do if standard error cannot be written.
             let _ = writeln!(io::stderr(), "error: {}", text::escape(&message));
             ExitCode::from(failure.exit_code())

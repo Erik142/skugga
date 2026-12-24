@@ -164,6 +164,10 @@ impl Storage for CancelAt {
         self.0.publish(tmp, name)
     }
 
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.0.sync_published(name)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         if matches!(name, ObjectName::Pack(_)) {
             self.reached(Moment::MapRead);

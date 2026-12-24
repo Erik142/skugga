@@ -55,6 +55,17 @@ fn missing(result: Result<ObjectId, Error>) -> MissingObject {
     }
 }
 
+/// Why the finished backup could not be read back, after checking that it is the one named.
+fn unverified(root: &Path, result: Result<ObjectId, Error>) -> Result<ObjectId, Error> {
+    let Err(Error::Unverified { backup, source }) = result else {
+        panic!("expected Unverified, got {result:?}");
+    };
+    let manifests = LocalStorage::new(root).list(ObjectKind::Manifest).unwrap();
+    let name = ObjectName::Manifest(backup);
+    assert!(manifests.iter().any(|file| file.name == name), "{backup}");
+    Err(*source)
+}
+
 fn corrupt(result: Result<ObjectId, Error>) -> ObjectName {
     match result {
         Err(Error::Corrupt { object, .. }) => object,
@@ -338,7 +349,8 @@ fn success_requires_readback() {
         let (repository, faults) = open_with_faults(dir.path());
         faults.damage_on_publish(kind, damage);
 
-        let object = corrupt(back_up(&repository, "", &noise_chunks(0..2)));
+        let result = back_up(&repository, "", &noise_chunks(0..2));
+        let object = corrupt(unverified(dir.path(), result));
 
         assert!(is_expected(&object), "{kind:?}: {object}");
         // The manifest stays: only its presence decides whether a backup exists (A4, BR-01).
@@ -362,7 +374,7 @@ fn readback_notices_a_pack_that_disappeared() {
     let victim = packs.iter().max_by_key(|pack| pack.len).unwrap().name;
     storage.remove(&victim).unwrap();
 
-    let result = commit(session, content);
+    let result = unverified(dir.path(), commit(session, content));
     assert_eq!(missing(result), MissingObject::File(victim));
 }
 

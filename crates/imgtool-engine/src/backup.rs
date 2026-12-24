@@ -48,6 +48,9 @@ pub struct Control<'a> {
 
 /// Creates one backup of all partitions of a disk image with a GPT, with one worker thread per
 /// available processor. See [`Backup::run`].
+///
+/// A source inside the repository directory can be deleted by this. Callers refuse it with
+/// [`ImageFile::expect_outside`](crate::image::ImageFile::expect_outside).
 pub fn backup(
     source: &dyn BlockSource,
     repository: &Repository,
@@ -79,8 +82,7 @@ impl Backup<'_> {
     /// Everything about the options, the partition tables and the file systems that can be
     /// refused is refused before the repository is locked. The source is only read by the calling
     /// thread, and all other threads have ended when the call returns. After an error there is no
-    /// new backup, except if only the check of the finished backup failed
-    /// ([`Session::commit`](imgtool_repo::session::Session::commit)).
+    /// new backup, except after [`Error::Unverified`].
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
         let info = backup_info(&self.options.label)?;
@@ -205,7 +207,7 @@ fn backup_info(label: &str) -> Result<BackupInfo, Error> {
     })
 }
 
-/// `source_len` is in bytes. An incomplete sector at the end does not belong to the disk.
+/// `source_len` is in bytes. The parser has refused a source that ends within a sector.
 fn disk(gpt: &Gpt, source_len: u64) -> Disk {
     let sector_size = gpt.sector_size.bytes();
     Disk {

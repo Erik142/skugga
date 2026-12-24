@@ -111,6 +111,19 @@ fn refuses_create_in_nonempty_directory() {
 }
 
 #[test]
+fn refuses_create_where_a_file_is() {
+    let parent = tempfile::tempdir().unwrap();
+    let file = parent.path().join("file");
+    fs::write(&file, b"content").unwrap();
+    for path in [&file, &file.join("below")] {
+        let result = Repository::create(path, &CreateOptions::default());
+        let refused = matches!(result, Err(Error::InvalidArgument { .. }));
+        assert!(refused, "{path:?}: {result:?}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), b"content");
+}
+
+#[test]
 fn rejects_chunk_size_outside_limits() {
     let parent = tempfile::tempdir().unwrap();
     let path = parent.path().join("repository");
@@ -234,7 +247,14 @@ fn config_is_flushed_and_then_published_last() {
 
     let created = Repository::create_in(Box::new(storage), &options).unwrap();
 
-    let expected = ["lock", "create", "write", "sync", "publish repo.cfg"];
+    let expected = [
+        "lock",
+        "create",
+        "write",
+        "sync",
+        "publish repo.cfg",
+        "sync repo.cfg",
+    ];
     assert_eq!(*log.0.lock().unwrap(), expected);
     assert_eq!(Repository::open(dir.path()).unwrap().id(), created.id());
 }
@@ -336,6 +356,11 @@ impl Storage for RecordingStorage {
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
         self.log.add(format!("publish {name}"));
         self.inner.publish(tmp, name)
+    }
+
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.log.add(format!("sync {name}"));
+        self.inner.sync_published(name)
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {

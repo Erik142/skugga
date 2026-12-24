@@ -59,6 +59,7 @@ fn back_up(
 ) -> Result<(), Failure> {
     let source = ImageFile::open(image)?;
     let repository = Repository::open(repo)?;
+    source.expect_outside(repo)?;
     let shown = Cell::new(None);
     let control = Control {
         progress: &|progress| show(&progress, &shown),
@@ -69,8 +70,10 @@ fn back_up(
     for warning in &report.warnings {
         let _ = writeln!(io::stderr(), "warning: {}", escape(&describe(warning)));
     }
-    print_report(out, &report)?;
-    Ok(())
+    print_report(out, &report).map_err(|source| Failure::Unreported {
+        backup: report.backup_id,
+        source,
+    })
 }
 
 /// What a command was doing, for its error message. It names the paths.

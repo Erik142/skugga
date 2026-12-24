@@ -51,7 +51,7 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | `BlockTarget` | `BlockSource` + `write_at`, `flush` | memory, raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
-| `Storage` | `create_tmp`, `publish(tmp, final)`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+| `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
 `Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
 
@@ -104,9 +104,9 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`. No strings to parse, no panics on bad input.
-- `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it.
-- CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty); 3 damaged or missing repository data; 4 repository locked.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
+- `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
+- CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
 
 ## 7. Repository commit protocol
@@ -118,7 +118,7 @@ Files are immutable once published. Only the prune sweep deletes them.
 3. Every 8 GiB of new data or 131,072 new blobs, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
 4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
 5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
-6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success.
+6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success. A failure after the rename in step 5 is reported as `Unverified`, because the backup exists.
 
 A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
 

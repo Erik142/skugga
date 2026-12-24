@@ -82,10 +82,13 @@ pub trait Storage: fmt::Debug + Send + Sync {
     /// nothing, if that name is taken.
     ///
     /// The caller holds the exclusive writer lock, without which a name taken at the same
-    /// moment could be replaced, and has flushed and dropped the [`TmpFile`]. For a config or
-    /// manifest, whose appearance commits something, this also flushes the renamed file. If only
-    /// that flush fails, an error is returned although the file is in place.
+    /// moment could be replaced, and has flushed and dropped the [`TmpFile`].
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()>;
+
+    /// Flushes a published file, so that its new name reaches stable storage. This is for a
+    /// config or manifest, whose appearance commits something. It is separate from
+    /// [`publish`](Self::publish) because the file is in place even if this fails.
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()>;
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>>;
 

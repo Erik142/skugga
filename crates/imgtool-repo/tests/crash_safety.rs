@@ -173,7 +173,7 @@ fn reported_as(op: &Op) -> StorageOp {
         Op::Confirm => StorageOp::ConfirmLock,
         Op::CreateTmp(_) => StorageOp::CreateTmp,
         Op::Write(..) => StorageOp::Write,
-        Op::Sync(_) => StorageOp::Flush,
+        Op::Sync(_) | Op::SyncPublished(_) => StorageOp::Flush,
         Op::Publish(..) => StorageOp::Publish,
         Op::OpenRead(_) => StorageOp::OpenRead,
         Op::Read(_) => StorageOp::Read,
@@ -193,7 +193,11 @@ fn lost_storage_keeps_earlier_backups() {
     for (steps, failed) in control.iter().enumerate() {
         let run = Run::stopped_after(&scenario, steps);
         let case = format!("lost after {steps} operations");
-        match run.result {
+        let (created, result) = match run.result {
+            Err(Error::Unverified { backup, source }) => (Some(backup), Err(*source)),
+            result => (None, result),
+        };
+        match result {
             Err(Error::Storage { op, .. }) => assert_eq!(op, reported_as(failed), "{case}"),
             other => panic!("{case}: {other:?}"),
         }
@@ -202,9 +206,35 @@ fn lost_storage_keeps_earlier_backups() {
 
         let second = scenario.check(run.dir.path(), &case);
         assert_eq!(second.is_some(), steps > commit, "{case}");
+        assert_eq!(
+            created, second,
+            "{case}: the error tells whether there is a backup"
+        );
         // The program that lost the storage can go on using it.
         scenario.check_new_session(&run.repository, run.dir.path(), &case);
     }
+}
+
+#[test]
+fn failed_flush_of_the_manifest_does_not_deny_the_backup() {
+    let scenario = Scenario::new();
+    let control = Run::control(&scenario);
+    let commit = commit_step(&control);
+    let flush = &control[commit + 1];
+    assert!(matches!(flush, Op::SyncPublished(ObjectName::Manifest(_))));
+
+    let run = Run::stopped_after(&scenario, commit + 1);
+
+    let Err(Error::Unverified { backup, source }) = run.result else {
+        panic!("expected Unverified, got {:?}", run.result);
+    };
+    let flush_failed = |error: &Error| {
+        let op = StorageOp::Flush;
+        matches!(error, Error::Storage { op: failed, .. } if *failed == op)
+    };
+    assert!(flush_failed(&source), "{source:?}");
+    let listed = scenario.check(run.dir.path(), "manifest not flushed");
+    assert_eq!(listed, Some(backup));
 }
 
 /// The data blobs listed in the index file that `op` publishes.

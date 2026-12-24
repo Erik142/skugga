@@ -71,6 +71,7 @@ impl Repository {
 
         let id = config.repository_id();
         files::publish_file(storage.as_ref(), &id, &ObjectName::Config, &config.encode())?;
+        files::sync_published(storage.as_ref(), &ObjectName::Config)?;
         drop(lock);
         Ok(Self { storage, config })
     }
