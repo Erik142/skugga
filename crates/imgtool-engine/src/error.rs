@@ -2,7 +2,10 @@
 
 use std::io;
 
+use imgtool_format::Feature;
 use imgtool_format::gpt::{GptError, TableCopy};
+use imgtool_repo::error::{MissingObject, StorageOp};
+use imgtool_repo::storage::ObjectName;
 
 /// Why an engine operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +24,41 @@ pub enum Error {
     /// `offset` is where the failed read started, in bytes from the start of the source.
     #[error("reading the source at offset {offset} failed")]
     Source { offset: u64, source: io::Error },
+    /// `partition` is its number in the partition table.
+    #[error("partition {partition} is encrypted with BitLocker")]
+    EncryptedVolume { partition: u32 },
+    #[error("the operation was cancelled")]
+    Cancelled,
+
+    // The repository. These have the meaning they have in `imgtool_repo::Error`.
+    /// A repository can only be created in an empty directory.
+    #[error("the directory is not empty")]
+    NotEmpty,
+    #[error("the directory does not contain a repository")]
+    NotARepository,
+    /// Another process is using the repository.
+    #[error("the repository is locked by another process")]
+    Locked,
+    /// The repository needs a newer version.
+    #[error("not supported by this version: {what}")]
+    UnsupportedFormat { what: Feature },
+    #[error("{object} is damaged: {detail}")]
+    Corrupt {
+        object: ObjectName,
+        detail: &'static str,
+    },
+    #[error("missing: {object}")]
+    Missing { object: MissingObject },
+    #[error("the storage is full")]
+    StorageFull,
+    #[error("storage operation {op:?} failed")]
+    Storage { op: StorageOp, source: io::Error },
+    /// An earlier write failed or was cancelled, so nothing more can be written.
+    #[error("the session has already ended")]
+    SessionEnded,
+    /// The operating system could not supply random bytes for an identifier.
+    #[error("no random data available")]
+    RandomSource { source: io::Error },
 }
 
 impl From<GptError> for Error {
@@ -28,6 +66,26 @@ impl From<GptError> for Error {
         match error {
             GptError::Unsupported { what } => Self::Unsupported { what },
             GptError::Invalid { table, detail } => Self::InvalidTable { table, detail },
+        }
+    }
+}
+
+impl From<imgtool_repo::Error> for Error {
+    fn from(error: imgtool_repo::Error) -> Self {
+        use imgtool_repo::Error as Repo;
+        match error {
+            Repo::InvalidArgument { detail } => Self::InvalidArgument { detail },
+            Repo::NotEmpty => Self::NotEmpty,
+            Repo::NotARepository => Self::NotARepository,
+            Repo::Cancelled => Self::Cancelled,
+            Repo::SessionEnded => Self::SessionEnded,
+            Repo::Locked => Self::Locked,
+            Repo::Unsupported { what } => Self::UnsupportedFormat { what },
+            Repo::Corrupt { object, detail } => Self::Corrupt { object, detail },
+            Repo::Missing { object } => Self::Missing { object },
+            Repo::StorageFull => Self::StorageFull,
+            Repo::Storage { op, source } => Self::Storage { op, source },
+            Repo::RandomSource { source } => Self::RandomSource { source },
         }
     }
 }

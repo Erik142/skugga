@@ -1,0 +1,37 @@
+//! The result of a backup.
+
+use std::time::Duration;
+
+use imgtool_format::header::ObjectId;
+
+/// What a finished backup consists of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub backup_id: ObjectId,
+    /// Bytes of the used units in all stored partitions.
+    pub used_bytes: u64,
+    /// Data blobs that this backup added.
+    pub new_chunks: u64,
+    /// References to data blobs that were stored before this backup. They were not read again.
+    pub reused_chunks: u64,
+    /// Total size of the new blobs, including region maps, uncompressed.
+    pub new_raw_bytes: u64,
+    /// The same as stored.
+    pub new_stored_bytes: u64,
+    /// Until just before the commit, in whole milliseconds, as recorded in the manifest.
+    pub duration: Duration,
+    /// Bytes outside all partitions and partition tables, which are not stored.
+    pub bytes_outside_partitions: u64,
+    pub warnings: Vec<Warning>,
+}
+
+/// Something about a successful backup that the user should know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Warning {
+    /// Free space of an NTFS partition was stored too, because its allocation data cannot be
+    /// trusted.
+    AllSectorsStored {
+        partition: u32,
+        reason: &'static str,
+    },
+}

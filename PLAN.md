@@ -701,7 +701,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 
 ### Tasks
 
-#### T-25 — Walking skeleton: back up an image whose partitions are read in full          [ ] todo
+#### T-25 — Walking skeleton: back up an image whose partitions are read in full          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-12, BR-02, NFR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

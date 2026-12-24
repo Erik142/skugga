@@ -12,6 +12,12 @@ pub trait BlockSource {
 
     /// Fills `buf` from `offset`, or fails with `UnexpectedEof` if the source ends before.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+
+    /// Fails if the content may have changed since the source was opened. The default is for
+    /// sources that cannot change.
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A disk image held in memory.
