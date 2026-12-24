@@ -71,6 +71,14 @@ fn make_volume(content: &mut ManifestContent) {
         .for_each(|s| s.partition_number = 0);
 }
 
+fn make_image(content: &mut ManifestContent) {
+    content.info.source = SourceKind::ImageFile;
+    content
+        .streams
+        .iter_mut()
+        .for_each(|s| s.consistency = Consistency::UnchangedFile);
+}
+
 #[test]
 fn sizes_and_positions_on_the_disk_are_checked() {
     assert_all_refused(&[
@@ -156,6 +164,48 @@ fn source_kind_decides_about_partitions() {
         }),
     ]);
     assert_all_accepted(&[("volume", make_volume)]);
+}
+
+#[test]
+fn image_file_has_gpt_and_its_own_consistency() {
+    assert_all_refused(&[
+        ("image without partition style", |c| {
+            make_image(c);
+            c.disk.partition_style = PartitionStyle::None;
+        }),
+        ("image with partition number 0", |c| {
+            make_image(c);
+            c.streams[0].partition_number = 0;
+        }),
+        ("one stream without consistency", |c| {
+            make_image(c);
+            c.streams[1].consistency = Consistency::NotApplicable;
+        }),
+        ("one stream from a snapshot", |c| {
+            make_image(c);
+            c.streams[1].consistency = Consistency::Vss;
+        }),
+        ("one stream locked", |c| {
+            make_image(c);
+            c.streams[1].consistency = Consistency::Locked;
+        }),
+        ("one stream read twice", |c| {
+            make_image(c);
+            c.streams[1].consistency = Consistency::StableRead;
+        }),
+        ("disk with one stream of an image", |c| {
+            c.streams[1].consistency = Consistency::UnchangedFile;
+        }),
+    ]);
+    assert_all_accepted(&[
+        ("image", make_image),
+        ("image with a stream that is not stored", |c| {
+            make_image(c);
+            c.streams[0].content = StreamContent::NotStored;
+            c.streams[0].consistency = Consistency::NotApplicable;
+            c.streams[0].map_ids.clear();
+        }),
+    ]);
 }
 
 #[test]

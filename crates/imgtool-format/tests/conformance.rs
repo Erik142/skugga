@@ -261,7 +261,7 @@ fn manifest_content(info: BackupInfo, mut streams: Vec<Stream>, disk: DiskDraw) 
     let (guid, physical_sector_size, partition_count) = disk;
     let total_sectors = place(&mut streams, info.source).max(1);
     let partition_style = match info.source {
-        SourceKind::Disk => PartitionStyle::Gpt,
+        SourceKind::Disk | SourceKind::ImageFile => PartitionStyle::Gpt,
         SourceKind::Volume => PartitionStyle::None,
     };
     ManifestContent {

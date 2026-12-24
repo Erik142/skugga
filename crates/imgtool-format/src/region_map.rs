@@ -52,6 +52,7 @@ pub struct RegionShape {
     allocation_unit: AllocationUnit,
     /// From 1 byte to `region_len(chunk_size)`, so at most 4 GiB.
     len: u64,
+    all_used: bool,
 }
 
 impl RegionShape {
@@ -71,7 +72,17 @@ impl RegionShape {
             chunk_size,
             allocation_unit,
             len,
+            all_used: false,
         })
+    }
+
+    /// For a stream of all sectors, in which no unit may be unused.
+    #[must_use]
+    pub const fn with_all_units_used(self) -> Self {
+        Self {
+            all_used: true,
+            ..self
+        }
     }
 
     fn chunk_count(&self) -> usize {
@@ -224,6 +235,9 @@ fn check(shape: &RegionShape, chunks: &[Chunk], used: &[u8]) -> Result<(), &'sta
     let is_used = |unit: usize| used[unit / 8] >> (unit % 8) & 1 != 0;
     if (shape.unit_count()..used.len() * 8).any(is_used) {
         return Err("region map has a used unit after its end");
+    }
+    if shape.all_used && !(0..shape.unit_count()).all(is_used) {
+        return Err("region map has an unused unit in a stream of all sectors");
     }
     for (index, &chunk) in chunks.iter().enumerate() {
         if (chunk == Chunk::Unused) == shape.units_of(index).any(is_used) {

@@ -129,3 +129,32 @@ fn map_of_another_shape_is_refused() {
         );
     }
 }
+
+#[test]
+fn unused_units_are_refused_where_all_must_be_used() {
+    // Two chunks of 16 units; the last unit is short.
+    let any = shape(64 * KIB, 4096, 128 * 1024 - 100);
+    let all_used = any.with_all_units_used();
+    let zeros = || vec![Chunk::Zero; 2];
+
+    let full = RegionMap::new(&all_used, zeros(), vec![0xff; 4]).unwrap();
+    assert_eq!(RegionMap::parse(&full.encode(), &all_used), Ok(full));
+
+    let detail = "region map has an unused unit in a stream of all sectors";
+    for (name, chunks, used) in [
+        ("first unit", zeros(), [0xfe, 0xff, 0xff, 0xff]),
+        ("short last unit", zeros(), [0xff, 0xff, 0xff, 0x7f]),
+        (
+            "whole chunk",
+            vec![Chunk::Unused, Chunk::Zero],
+            [0, 0, 0xff, 0xff],
+        ),
+    ] {
+        let new = |shape| RegionMap::new(shape, chunks.clone(), used.to_vec());
+        let refused = Err(FormatError::InvalidArgument { detail });
+        assert_eq!(new(&all_used), refused, "{name}");
+        let bytes = new(&any).unwrap().encode();
+        let corrupt = Err(FormatError::Corrupt { detail });
+        assert_eq!(RegionMap::parse(&bytes, &all_used), corrupt, "{name}");
+    }
+}

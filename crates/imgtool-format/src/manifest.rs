@@ -121,7 +121,11 @@ impl Stream {
         let region_len = region_len(chunk_size);
         let start = u64::try_from(region).ok()?.checked_mul(region_len)?;
         let len = self.len.checked_sub(start)?.min(region_len);
-        RegionShape::new(chunk_size, self.allocation_unit, len).ok()
+        let shape = RegionShape::new(chunk_size, self.allocation_unit, len).ok()?;
+        Some(match self.content {
+            StreamContent::AllSectors => shape.with_all_units_used(),
+            StreamContent::UsedUnits | StreamContent::NotStored => shape,
+        })
     }
 }
 

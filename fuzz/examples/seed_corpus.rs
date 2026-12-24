@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use imgtool_format::blob::{BlobId, BlobRecord, Encoding, RECORD_HEADER_LEN};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::{ObjectId, TRAILER_LEN};
-use imgtool_format::manifest::{Manifest, Stream};
+use imgtool_format::manifest::{Manifest, Stream, StreamContent};
 use imgtool_format::pack::RecordWalk;
 use imgtool_format::region_map::CHUNKS_PER_REGION;
 
 const RAW: u8 = 0;
 const FIX: u8 = 1;
+/// Tells `fuzz_region_map` that the stream holds all sectors.
+const ALL_SECTORS: u8 = 0x80;
 /// The chunk size of the golden repository, which the targets select with 0.
 const CHUNK_SIZE: u32 = 64 << 10;
 
@@ -117,10 +119,14 @@ fn seed_region_maps(paths: &[PathBuf], blobs: &HashMap<BlobId, Vec<u8>>, chunk_s
 fn seed_stream_maps(stream: &Stream, blobs: &HashMap<BlobId, Vec<u8>>) {
     let region_len = u64::from(CHUNKS_PER_REGION) * u64::from(CHUNK_SIZE);
     let unit_log2 = stream.allocation_unit.bytes().trailing_zeros() as u8;
+    // The first byte is the chunk size selector here.
+    let selector = match stream.content {
+        StreamContent::AllSectors => ALL_SECTORS,
+        StreamContent::UsedUnits | StreamContent::NotStored => 0,
+    };
     for (region, map_id) in stream.map_ids.iter().enumerate() {
         let len = (stream.len - region as u64 * region_len).min(region_len);
-        // The mode byte is the chunk size selector here.
         let parts = [&[unit_log2][..], &len.to_le_bytes(), &blobs[map_id]];
-        write("region_map", &map_id.to_string(), 0, &parts);
+        write("region_map", &map_id.to_string(), selector, &parts);
     }
 }

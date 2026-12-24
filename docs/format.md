@@ -155,7 +155,7 @@ Header (64; object id = backup id) · sections · trailer (40).
 | 5 | Omitted ranges | no | 0 to 1 per stream |
 | 6 | Statistics | no | 0 to 1 |
 
-**Backup info**: created u64 (Unix seconds) · source kind u8 (1 disk, 2 volume) · reserved 7 · u16 lengths of tool version, host and label · reserved u16 · the three strings. Fixed part: 24 bytes.
+**Backup info**: created u64 (Unix seconds) · source kind u8 (1 disk, 2 volume, 3 disk image file) · reserved 7 · u16 lengths of tool version, host and label · reserved u16 · the three strings. Fixed part: 24 bytes. A disk image file has partition style GPT and follows all rules of a disk; only a volume has style "none".
 
 **Disk (48 bytes)**
 
@@ -185,7 +185,7 @@ Header (64; object id = backup id) · sections · trailer (40).
 | 56 | 8 | Length in bytes |
 | 64 | 4 | Allocation unit (cluster size): power of two, 512 to 2 MiB |
 | 68 | 1 | Content: 1 all sectors, 2 used units only, 3 not stored; 4 reserved for BitLocker ciphertext |
-| 69 | 1 | Consistency: 0 n/a, 1 VSS, 2 locked, 3 stable double read |
+| 69 | 1 | Consistency: 0 n/a, 1 VSS, 2 locked, 3 stable double read, 4 image file whose size and modification time did not change during the backup. 4 is allowed only with source kind 3, and required there for stored streams |
 | 70 | 1 | Source encryption: 0 none, 1 was BitLocker and is stored decrypted, 255 unknown |
 | 71 | 1 | File system: 0 unknown, 1 NTFS, 2 FAT |
 | 72 | 72 | GPT partition name, UTF-16LE |
@@ -209,7 +209,7 @@ Describes up to 1024 consecutive chunks (256 MiB at the default size).
 | Prefix | 16: magic `MAPR`, chunk count n (1 to 1024), allocation unit, bitmap length |
 | Kinds | n bytes, zero-padded to a multiple of 8 |
 | Ids | 32 x n |
-| Used bitmap | one bit per allocation unit, least significant bit first, zero-padded to a multiple of 8 |
+| Used bitmap | one bit per allocation unit, least significant bit first, zero-padded to a multiple of 8. The bitmap length in the prefix does not count the padding |
 
 | Kind | Meaning | Id | Restore |
 |---|---|---|---|
@@ -220,6 +220,7 @@ Describes up to 1024 consecutive chunks (256 MiB at the default size).
 Rules, all checked on read:
 - Bytes in unused units are **replaced with zeros before hashing**. Deleted-file remnants therefore neither enter the repository nor cause false changes.
 - Kind 0 if and only if no bitmap bit covers the chunk. Unused trailing bitmap bits are zero. Any other combination is rejected, so each region has exactly one valid encoding and deduplicates.
+- In a stream with content "all sectors", every unit is used.
 - The chunk count follows from the stream length. The last chunk and last allocation unit may be short; the blob's raw length equals the actual chunk length.
 - The space after an NTFS volume's last whole cluster (backup boot sector) is marked used.
 

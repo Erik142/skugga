@@ -1,8 +1,8 @@
 //! Rules a manifest must keep beyond the types of its fields, for writing and reading alike.
 
 use super::{
-    BackupInfo, Disk, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges, PartitionStyle, RawExtent,
-    SourceKind, Stream, StreamContent,
+    BackupInfo, Consistency, Disk, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
+    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
 };
 use crate::config::ChunkSize;
 use crate::region_map::region_len;
@@ -28,6 +28,7 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
 
     strings(&content.info)?;
     source_kind(content)?;
+    consistency(content)?;
     raw_extents(&content.raw_extents, disk_len)?;
     for stream in &content.streams {
         stream_size(stream, disk, chunk_size)?;
@@ -55,6 +56,22 @@ fn source_kind(content: &ManifestContent) -> Check {
     require(
         streams.all(|stream| (stream.partition_number == 0) == is_volume),
         "partition number does not match the source kind",
+    )
+}
+
+/// Every stored stream of an image file has the consistency that only image files have.
+fn consistency(content: &ManifestContent) -> Check {
+    let is_image = content.info.source == SourceKind::ImageFile;
+    let mut streams = content.streams.iter();
+    require(
+        streams.all(|stream| match stream.consistency {
+            Consistency::UnchangedFile => is_image,
+            Consistency::NotApplicable
+            | Consistency::Vss
+            | Consistency::Locked
+            | Consistency::StableRead => !is_image || stream.content == StreamContent::NotStored,
+        }),
+        "consistency does not match the source kind",
     )
 }
 

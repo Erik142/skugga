@@ -95,3 +95,13 @@ fn region_shapes_follow_the_stream_length() {
     assert_eq!(stream.region_shape(2, CHUNK_SIZE), None);
     assert_eq!(stream.region_shape(usize::MAX, CHUNK_SIZE), None);
 }
+
+#[test]
+fn only_a_stream_of_all_sectors_needs_every_unit_used() {
+    let mut stream = stream(0, 0, MIB);
+    let any = RegionShape::new(CHUNK_SIZE, stream.allocation_unit, MIB).unwrap();
+    assert_eq!(stream.region_shape(0, CHUNK_SIZE), Some(any));
+    stream.content = StreamContent::AllSectors;
+    let all_used = Some(any.with_all_units_used());
+    assert_eq!(stream.region_shape(0, CHUNK_SIZE), all_used);
+}

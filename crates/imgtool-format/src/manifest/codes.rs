@@ -39,6 +39,8 @@ coded_enums! {
         Disk = 1,
         /// A single volume, without a partition table.
         Volume = 2,
+        /// An image file of a disk. It follows all rules of a disk.
+        ImageFile = 3,
     }
 
     PartitionStyle: u8 {
@@ -70,6 +72,8 @@ coded_enums! {
         Locked = 2,
         /// Two reads gave the same bytes.
         StableRead = 3,
+        /// Size and modification time of the image file did not change during the backup.
+        UnchangedFile = 4,
     }
 
     /// Encryption of the source. The stored data is always decrypted.

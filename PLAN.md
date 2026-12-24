@@ -444,7 +444,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_refusals`
 - Gate: host    Risk/notes: each table row must fail for its own reason, not for an earlier rule.
 
-#### T-16 — Manifest records image files; "all sectors" maps have no unused unit          [ ] todo
+#### T-16 — Manifest records image files; "all sectors" maps have no unused unit          [x] done
 - Type: slice
 - Requirements: FR-14, FR-16
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -

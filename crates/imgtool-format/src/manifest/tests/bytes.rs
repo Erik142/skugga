@@ -94,7 +94,7 @@ fn invalid_section_fields_are_corrupt() {
     // (name, section, offset in its body, value)
     let rows: [(&str, usize, usize, &[u8]); 29] = [
         ("source kind 0", 0, 8, &[0]),
-        ("source kind 3", 0, 8, &[3]),
+        ("source kind 4", 0, 8, &[4]),
         ("info reserved bytes", 0, 15, &[1]),
         ("info reserved field", 0, 23, &[1]),
         ("strings longer than the section", 0, 20, &[4]),
@@ -113,7 +113,7 @@ fn invalid_section_fields_are_corrupt() {
         ("allocation unit 4 MiB", 3, 64, &[0, 0, 0x40]),
         ("content 0", 3, 68, &[0]),
         ("content 5", 3, 68, &[5]),
-        ("consistency 4", 3, 69, &[4]),
+        ("consistency 5", 3, 69, &[5]),
         ("encryption 2", 3, 70, &[2]),
         ("file system 3", 3, 71, &[3]),
         ("region count near 2^32", 3, 152, &[0xff; 4]),
