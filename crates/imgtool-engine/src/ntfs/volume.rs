@@ -11,8 +11,9 @@ const LOG_FILE_RECORD: u64 = 2;
 const VOLUME_RECORD: u64 = 3;
 pub(crate) const BITMAP_RECORD: u64 = 6;
 
-/// A flag of the volume.
+/// Flags of the volume.
 const DIRTY: u16 = 1;
+const CHKDSK_UNDERWAY: u16 = 0x4000;
 
 /// Why the metadata gives no result.
 pub(crate) enum Failure {
@@ -59,9 +60,7 @@ impl Mft {
     /// Otherwise `$Bitmap` can lack clusters that are in use.
     fn check_closed(&self, source: &dyn BlockSource) -> Result<(), Failure> {
         let volume = self.record(source, VOLUME_RECORD)?;
-        if volume.volume_flags()? & DIRTY != 0 {
-            return Err("the volume was not closed cleanly: it is marked as dirty".into());
-        }
+        check_flags(volume.volume_flags()?)?;
         let log = self.record(source, LOG_FILE_RECORD)?;
         logfile::check_closed(source, &log.whole_data(self.geometry)?)
     }
@@ -73,4 +72,14 @@ impl Mft {
         self.content.runs.read(source, number * len, &mut record)?;
         Ok(FileRecord::parse(record)?)
     }
+}
+
+fn check_flags(flags: u16) -> Result<(), Failure> {
+    if flags & DIRTY != 0 {
+        return Err("the volume was not closed cleanly: it is marked as dirty".into());
+    }
+    if flags & CHKDSK_UNDERWAY != 0 {
+        return Err("the volume was not closed cleanly: chkdsk is marked as underway".into());
+    }
+    Ok(())
 }

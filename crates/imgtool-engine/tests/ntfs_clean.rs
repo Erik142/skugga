@@ -30,6 +30,7 @@ const LOG_LEN: usize = 50 * 4096;
 
 const UNCLEAN: &str = "not closed cleanly";
 const DIRTY: &str = "not closed cleanly: it is marked as dirty";
+const CHKDSK: &str = "not closed cleanly: chkdsk is marked as underway";
 const NO_PAGES: &str = "not closed cleanly: $LogFile is not empty and has no two valid restart";
 const VERSION: &str = "not closed cleanly: $LogFile has another version";
 const OPEN: &str = "not closed cleanly: $LogFile is still open";
@@ -148,6 +149,12 @@ fn log_is_empty_only_if_every_byte_is_0xff() {
     let flags = VOLUME_RECORD + 162;
     assert_result(volume(&empty, &[(flags, &[1])]), DIRTY, "dirty");
     assert_result(volume(&empty, &[(flags, &[3])]), DIRTY, "dirty and more");
+    assert_result(
+        volume(&empty, &[(flags, &[0, 0x40])]),
+        CHKDSK,
+        "chkdsk underway",
+    );
+    assert_result(volume(&empty, &[(flags, &[1, 0x40])]), DIRTY, "both");
     // Other flags say nothing about it.
     assert_result(volume(&empty, &[(flags, &[2, 0x80])]), "", "other flags");
 

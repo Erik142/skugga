@@ -639,9 +639,10 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - 2026-12-23: plan created, T-13 to T-24, all todo.
 - 2026-12-24: note for image-backup from T-21: only Allocation::read reports why an NTFS volume with impossible sizes is stored in full; call it for every partition.
 - 2026-12-24: T-24: all ten fuzz targets ran 1800 s with no finding; cargo test --offline passed in 77 s; fixtures 968 KiB; Linux not verified.
+- 2026-12-24: user approved that a volume with the "chkdsk underway" flag (0x4000) is stored in full (BR-03).
 
 ### Metrics (disk-layout)
 started: 2026-12-23 | finished: 2026-12-24 | size: feature | difficulty: D3
 dispatches: implementer 10, task-planner 1, requirements 2 (resumed), qa-verifier 1, code-reviewer 1, security-auditor 1 | self-implemented: T-24 close-out, two test fixes
-gate reds: 2 | escalations: none | review findings: 0 blockers, 2 majors (1 fixed: test gap; 1 open: chkdsk-underway flag), 7 minors/low/nits
+gate reds: 2 | escalations: none | review findings: 0 blockers, 2 majors (both fixed: test gap, chkdsk-underway flag), 7 minors/low/nits
 spec rounds: 2 | tokens: n/a

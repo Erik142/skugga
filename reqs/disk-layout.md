@@ -56,7 +56,7 @@ Terms: *cluster* = NTFS allocation unit. *Used* = must be stored. *Fallback* = t
   - Its unnamed data attribute is non-resident and not compressed, sparse or encrypted. Its runs lie inside the volume. Its valid length covers every cluster.
   - The clusters of the boot sector, the first `$MFT` record and `$Bitmap` itself are marked used.
   - Valid structures outside these rules, such as an attribute list on `$Bitmap`, also lead to the fallback.
-- BR-03: A volume counts as clean only if the dirty flag (0x0001) in `$Volume` is clear **and** `$LogFile` meets one of these conditions. Otherwise clusters may be in use that `$Bitmap` does not show yet.
+- BR-03: A volume counts as clean only if the dirty flag (0x0001) and the "chkdsk underway" flag (0x4000) in `$Volume` are clear **and** `$LogFile` meets one of these conditions. Otherwise clusters may be in use that `$Bitmap` does not show yet.
   - It was emptied: every byte is 0xFF.
   - Both restart pages, at offset 0 and at the system page size, are valid: signature `RSTR`, correct fixups, and all offsets and lengths inside the page. Of these, the page with the higher `current_lsn` (the first if equal) has log version 1.1, and either no client in use (0xFFFF) or the clean flag (0x0002).
 
@@ -122,7 +122,7 @@ One criterion = one test. Fixtures F1 to F6 are NTFS images from a separate tool
   | All bytes 0xFF | clean |
   | Newer page (first, then second) with clean flag, older one without | clean |
   | Newer page without a client in use | clean |
-  | Dirty flag in `$Volume` | not clean |
+  | Dirty flag or "chkdsk underway" flag in `$Volume` | not clean |
   | Newer page without clean flag, older one with it | not clean |
   | Clean page beside one with a broken fixup | not clean |
   | Log version 2.0 with clean flag (fast startup) | not clean |
@@ -181,7 +181,7 @@ Source kind 3 was chosen over a separate "medium" byte because it leaves the lay
 - Test builders can share a misunderstanding with the parser. Only F1 to F6 are independent, so AC-08 must not use test-built images.
 - Prerequisite: the 30-minute M1 fuzz runs predate the last parser change and have to be rerun.
 
-- BR-03 was checked on 2026-12-23 against the source of [ntfs-3g](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/logfile.c) (`logfile.c`, `logfile.h`, `volume.c`) **[V]**. It names the flags and pages above and takes version 2.0 as metadata cached by Windows. That Windows always leaves one of these signs is **[U]**, to be checked in M3. ntfs-3g also looks into `hiberfil.sys`; leaving that out saves a directory parser and is a residual risk.
+- BR-03 was checked on 2026-12-23 against the source of [ntfs-3g](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/logfile.c) (`logfile.c`, `logfile.h`, `volume.c`, `layout.h`) **[V]**. It names the dirty flag and the pages above, defines the "chkdsk underway" flag, and takes version 2.0 as metadata cached by Windows. That Windows always leaves one of these signs is **[U]**, to be checked in M3. ntfs-3g also looks into `hiberfil.sys`; leaving that out saves a directory parser and is a residual risk.
 
 ### Assumptions
 - A-01: `$Bitmap` with an attribute list is so rare that the fallback is acceptable. **[U]**
