@@ -14,22 +14,8 @@ use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::{CreateOptions, Repository};
 
 use crate::Command;
+use crate::failure::Failure;
 use crate::text::{escape, utc, with_causes};
-
-/// Why a command failed.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum Failure {
-    #[error(transparent)]
-    Engine(#[from] imgtool_engine::Error),
-    #[error("writing the result failed")]
-    Output(#[from] io::Error),
-}
-
-impl From<imgtool_repo::Error> for Failure {
-    fn from(error: imgtool_repo::Error) -> Self {
-        Self::Engine(error.into())
-    }
-}
 
 pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let out = &mut io::stdout().lock();
@@ -87,6 +73,18 @@ fn back_up(
     Ok(())
 }
 
+/// What a command was doing, for its error message. It names the paths.
+pub(crate) fn context(command: &Command) -> String {
+    match command {
+        Command::Init { repo, .. } => format!("cannot create a repository at {}", repo.display()),
+        Command::Backup { image, repo, .. } => {
+            let (image, repo) = (image.display(), repo.display());
+            format!("cannot back up {image} into {repo}")
+        }
+        Command::List { repo } => format!("cannot list {}", repo.display()),
+    }
+}
+
 /// One line for each new percentage, which keeps logs short.
 fn show(progress: &Progress, shown: &Cell<Option<u128>>) {
     let Progress {
@@ -128,7 +126,16 @@ fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
     writeln!(out, "new bytes stored: {}", report.new_stored_bytes)?;
     writeln!(out, "duration: {:.3} s", report.duration.as_secs_f64())?;
     let outside = report.bytes_outside_partitions;
-    writeln!(out, "bytes outside partitions: {outside}")
+    writeln!(out, "bytes outside partitions: {outside}")?;
+    let reused = report.reused_chunks;
+    if reused > 0 {
+        // Damage to them goes unnoticed until then.
+        writeln!(
+            out,
+            "reused chunks were not read again: {reused}; `imgtool verify` checks them"
+        )?;
+    }
+    Ok(())
 }
 
 /// One line per backup, with the label last because it may contain anything.
@@ -149,9 +156,11 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
         let label = escape(&backup.info.label);
         writeln!(out, "{id}  {time}  {source}  {size} bytes  {label}")?;
     }
+    let mut causes = Vec::new();
     for damaged in backups.damaged {
         let cause = escape(&with_causes(&damaged.error));
         writeln!(out, "damaged  {}  {cause}", damaged.file)?;
+        causes.push(damaged.error.into());
     }
-    Ok(())
+    Failure::unless_all_usable(&causes)
 }

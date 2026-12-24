@@ -46,8 +46,9 @@ fn list_shows_every_field_and_damaged_backups() {
     let bytes = fs::read(&path).unwrap();
     fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
 
-    let list = workspace.run([&"list"]).succeeded();
+    let list = workspace.run([&"list"]);
 
+    assert_eq!(list.code, Some(3), "{list:?}");
     let lines: Vec<_> = list.stdout.lines().collect();
     assert_eq!(lines.len(), 2, "{list:?}");
     let fields: Vec<_> = lines[0].splitn(5, "  ").collect();

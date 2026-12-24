@@ -42,6 +42,13 @@ fn cli_escapes_control_characters() {
     assert_clean(&list);
     assert_eq!(list.stdout.lines().count(), 2, "{list:?}");
 
+    // Errors name the paths.
+    let missing = workspace.run([&"backup", &HOSTILE]);
+    assert_eq!(missing.code, Some(1), "{missing:?}");
+    assert_clean(&missing);
+    assert!(missing.stderr.contains(ESCAPED), "{missing:?}");
+    assert_eq!(missing.stderr.lines().count(), 1, "{missing:?}");
+
     // Errors that repeat what was given.
     let usage = [
         workspace.run([&"backup", &image, &HOSTILE]),

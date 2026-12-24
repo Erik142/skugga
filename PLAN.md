@@ -849,7 +849,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-cli --test cli_basic --test cli_escape`
 - Gate: host    Risk/notes: `clap` may need network on first build.
 
-#### T-34 — CLI: reused chunks, exit codes and damaged images          [ ] todo
+#### T-34 — CLI: reused chunks, exit codes and damaged images          [x] done
 - Type: slice
 - Requirements: FR-16, FR-18, BR-03
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -

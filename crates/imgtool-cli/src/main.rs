@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod failure;
 mod text;
 
 use std::env;
@@ -17,8 +18,6 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::gpt::SectorSize;
-
-const USAGE_ERROR: u8 = 2;
 
 /// Backs up disk images into a repository.
 #[derive(Debug, Parser)]
@@ -78,13 +77,14 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return usage(&error),
     };
+    let context = commands::context(&cli.command);
     match commands::run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let message = text::escape(&text::with_causes(&error));
+        Err(failure) => {
+            let message = format!("{context}: {}", text::with_causes(&failure));
             // Nothing is left to do if standard error cannot be written.
-            let _ = writeln!(io::stderr(), "error: {message}");
-            ExitCode::FAILURE
+            let _ = writeln!(io::stderr(), "error: {}", text::escape(&message));
+            ExitCode::from(failure.exit_code())
         }
     }
 }
@@ -105,10 +105,10 @@ fn usage(error: &clap::Error) -> ExitCode {
     };
     if error.use_stderr() {
         let _ = write!(io::stderr(), "{message}");
-        return ExitCode::from(USAGE_ERROR);
+        return ExitCode::from(failure::USAGE);
     }
     match write!(io::stdout(), "{message}") {
         Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+        Err(_) => ExitCode::from(failure::OTHER),
     }
 }
