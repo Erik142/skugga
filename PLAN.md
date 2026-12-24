@@ -663,7 +663,7 @@ Where the spec and the code do not meet (resolved by the plan; change here if wr
 Gaps in the spec, filled by assumption
 - A23 Exit codes BR-03 does not name: `NotARepository` is 3 (missing repository data), `NotEmpty` at `init` is 2, `Unsupported` is 1. `list` with a damaged manifest prints the valid ones and exits 3; if the only damaged entries are of a newer version or unreadable, 1.
 - A24 Statistics "used" is the bytes of used units in stored streams. New bytes raw and stored include map blobs, as `SessionReport` counts them. The duration ends just before the commit, so that report and manifest agree (AC-06).
-- A25 Progress total is the length of all stored partitions; unused chunks count as done. A cancel after the manifest rename has no effect.
+- A25 Progress total is the length of all stored partitions; unused chunks count as done. A cancel has no effect once publishing the manifest has begun.
 - A26 The source path is checked with `metadata` before it is opened and again on the open handle. A path swapped to a FIFO between the two would block; closing that needs an OS-specific open flag, which the engine does not have.
 - A27 Source failures are `Source{offset, source}` as architecture section 6 has it. A source that changed gives offset 0 (or the offset of the failed read) with a cause that says to unmount the image.
 
@@ -787,7 +787,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test stored_before --test index_memory`; `cargo test --locked -p imgtool-engine --test backup_incremental`
 - Gate: host    Risk/notes: none.
 
-#### T-30 — Cancel and progress          [ ] todo
+#### T-30 — Cancel and progress          [x] done
 - Type: slice
 - Requirements: FR-10, FR-11
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

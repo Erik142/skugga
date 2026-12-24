@@ -21,7 +21,7 @@ use imgtool_repo::session::{Session, SessionOptions, SessionReport};
 
 use crate::Error;
 use crate::layout::DiskLayout;
-use crate::progress::{Phase, Progress, ProgressSink};
+use crate::progress::{ProgressSink, Reporter};
 use crate::report::{Report, Warning};
 use crate::source::BlockSource;
 use partitions::{Planned, plan};
@@ -90,13 +90,6 @@ impl Backup<'_> {
         let (session, results) = self.store(&mut planned, &layout.gpt, workers)?;
         warnings.extend(damaged_indexes(&session));
         let stored = session.report();
-        let total = stored_len(&planned);
-        self.control.progress.report(Progress {
-            phase: Phase::Store,
-            done: total,
-            total,
-            new_bytes: stored.raw_bytes,
-        });
         self.source
             .check_unchanged()
             .map_err(|source| Error::Source { offset: 0, source })?;
@@ -126,7 +119,8 @@ impl Backup<'_> {
     }
 
     /// Stores the content of all streams and adds the ids of their region maps to them. Returns
-    /// the session for the commit, and what the writer counted.
+    /// the session for the commit, and what the writer counted. All progress is reported here,
+    /// so before the commit.
     fn store(
         &self,
         planned: &mut [Planned],
@@ -135,15 +129,18 @@ impl Backup<'_> {
     ) -> Result<(Session<'_>, Stored), Error> {
         let chunk_size = ChunkSize::new(self.repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size");
+        let progress = Reporter::new(self.control.progress, stored_len(planned));
         let pipeline = Pipeline {
             source: self.source,
             cancel: self.control.cancel,
+            progress: &progress,
             chunk_size,
             workers,
         };
         let session = self.repository.start_session(&SessionOptions::default())?;
         let regions = regions(self.source, planned, gpt.sector_size.bytes(), chunk_size);
         let (session, stored) = pipeline.run(session, regions)?;
+        progress.report();
         for (region, map_id) in &stored.map_ids {
             planned[region.stream].stream.map_ids.push(*map_id);
         }

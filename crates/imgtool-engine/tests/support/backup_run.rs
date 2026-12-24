@@ -27,14 +27,23 @@ pub fn new_repository(chunk_size: usize) -> (TempDir, Repository) {
 }
 
 pub fn run(source: &dyn BlockSource, repository: &Repository) -> Result<Report, Error> {
+    let control = Control {
+        progress: &|_: Progress| {},
+        cancel: &CancelToken::default(),
+    };
+    run_with(source, repository, &control)
+}
+
+pub fn run_with(
+    source: &dyn BlockSource,
+    repository: &Repository,
+    control: &Control<'_>,
+) -> Result<Report, Error> {
     let backup = Backup {
         source,
         repository,
         options: &BackupOptions::default(),
-        control: &Control {
-            progress: &|_: Progress| {},
-            cancel: &CancelToken::default(),
-        },
+        control,
     };
     backup.run(NonZeroUsize::new(4).unwrap())
 }

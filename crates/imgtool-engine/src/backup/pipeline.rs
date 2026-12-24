@@ -19,6 +19,7 @@ use imgtool_repo::session::Session;
 use super::region::Region;
 use super::store::{Action, ChunkStore, Claim, Finished, Stored, Writer};
 use crate::Error;
+use crate::progress::Reporter;
 use crate::source::BlockSource;
 
 /// So that workers find the next chunk while the reader waits for the source.
@@ -29,6 +30,7 @@ const MAX_WORKERS: usize = 256;
 pub(super) struct Pipeline<'a> {
     pub(super) source: &'a dyn BlockSource,
     pub(super) cancel: &'a CancelToken,
+    pub(super) progress: &'a Reporter<'a>,
     pub(super) chunk_size: ChunkSize,
     pub(super) workers: NonZeroUsize,
 }
@@ -54,7 +56,7 @@ impl Pipeline<'_> {
     ) -> Result<(Session<'r>, Stored), Error> {
         let store = ChunkStore::new(session);
         let failure = FirstError::default();
-        let writer = Writer::new(&store, self.cancel);
+        let writer = Writer::new(&store, self.cancel, self.progress.counts());
         let stored = thread::scope(|scope| {
             let (reader, results) = self.start_workers(scope, &store);
             let writer = scope.spawn(|| write(writer, results, &failure));
@@ -97,6 +99,7 @@ impl Pipeline<'_> {
         let reader = Reader {
             source: self.source,
             cancel: self.cancel,
+            progress: self.progress,
             jobs,
             free_buffers,
             results,
@@ -108,6 +111,7 @@ impl Pipeline<'_> {
 struct Reader<'a> {
     source: &'a dyn BlockSource,
     cancel: &'a CancelToken,
+    progress: &'a Reporter<'a>,
     jobs: Sender<Job>,
     free_buffers: Receiver<Vec<u8>>,
     /// For chunks that no worker has to see.
@@ -133,12 +137,14 @@ fn read_region(reader: &Reader<'_>, region: &Arc<Region>) -> Result<bool, Error>
         if reader.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        reader.progress.report_if_due();
         let is_sent = if region.units().any_used(&range) {
             reader.read_chunk(region, slot, range)?
         } else {
             let unused = Finished {
                 region: Arc::clone(region),
                 slot,
+                len: range.end - range.start,
                 chunk: Chunk::Unused,
                 action: Action::Nothing,
             };
@@ -238,6 +244,7 @@ impl Worker<'_, '_> {
         Finished {
             region: Arc::clone(&job.region),
             slot: job.slot,
+            len: job.range.end - job.range.start,
             chunk,
             action,
         }

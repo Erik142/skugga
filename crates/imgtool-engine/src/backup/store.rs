@@ -10,6 +10,7 @@ use imgtool_repo::session::Session;
 
 use super::region::{Region, RegionKey};
 use crate::Error;
+use crate::progress::Counts;
 
 /// The session, shared by the writer and the workers, which ask it what is already stored.
 pub(super) struct ChunkStore<'r>(Mutex<State<'r>>);
@@ -57,6 +58,11 @@ impl<'r> ChunkStore<'r> {
         Ok(self.lock().session.put(BlobType::Map, &map, cancel)?)
     }
 
+    /// Size of all blobs that this run has stored, uncompressed.
+    fn new_bytes(&self) -> u64 {
+        self.lock().session.report().raw_bytes
+    }
+
     fn lock(&self) -> MutexGuard<'_, State<'r>> {
         self.0.lock().expect(NOT_POISONED)
     }
@@ -87,6 +93,8 @@ pub(super) struct Finished {
     pub(super) region: Arc<Region>,
     /// Position in the region.
     pub(super) slot: usize,
+    /// In bytes.
+    pub(super) len: u64,
     pub(super) chunk: Chunk,
     pub(super) action: Action,
 }
@@ -95,6 +103,7 @@ pub(super) struct Finished {
 pub(super) struct Writer<'a, 'r> {
     store: &'a ChunkStore<'r>,
     cancel: &'a CancelToken,
+    progress: &'a Counts,
     incomplete: BTreeMap<RegionKey, Incomplete>,
     stored: Stored,
 }
@@ -117,10 +126,15 @@ struct Incomplete {
 }
 
 impl<'a, 'r> Writer<'a, 'r> {
-    pub(super) fn new(store: &'a ChunkStore<'r>, cancel: &'a CancelToken) -> Self {
+    pub(super) fn new(
+        store: &'a ChunkStore<'r>,
+        cancel: &'a CancelToken,
+        progress: &'a Counts,
+    ) -> Self {
         Self {
             store,
             cancel,
+            progress,
             incomplete: BTreeMap::new(),
             stored: Stored::default(),
         }
@@ -131,6 +145,7 @@ impl<'a, 'r> Writer<'a, 'r> {
         let Finished {
             region,
             slot,
+            len,
             chunk,
             action,
         } = finished;
@@ -139,6 +154,13 @@ impl<'a, 'r> Writer<'a, 'r> {
             Action::CountReused => self.stored.reused_chunks += 1,
             Action::Nothing => {}
         }
+        self.enter(&region, slot, chunk)?;
+        self.progress.update(len, self.store.new_bytes());
+        Ok(())
+    }
+
+    /// Enters a chunk in the map of its region, and stores the map if it is complete.
+    fn enter(&mut self, region: &Region, slot: usize, chunk: Chunk) -> Result<(), Error> {
         let incomplete = self.incomplete.entry(region.key).or_insert_with(|| {
             let missing = region.chunks().len();
             Incomplete {
