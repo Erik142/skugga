@@ -19,9 +19,11 @@ const NTFS_ID: &[u8] = b"NTFS    ";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileSystem {
     Ntfs(NtfsBoot),
+    /// An NTFS boot sector with impossible sizes.
+    InvalidNtfs,
     /// The content is encrypted.
     BitLocker,
-    /// Anything else, including an NTFS boot sector with impossible sizes.
+    /// Anything else.
     Unknown,
 }
 
@@ -35,7 +37,7 @@ impl FileSystem {
     /// `sector` has `BOOT_SECTOR_LEN` bytes.
     fn identify(sector: &[u8]) -> Self {
         match &sector[OEM_ID] {
-            NTFS_ID => NtfsBoot::parse(sector).map_or(Self::Unknown, Self::Ntfs),
+            NTFS_ID => NtfsBoot::parse(sector).map_or(Self::InvalidNtfs, Self::Ntfs),
             b"-FVE-FS-" => Self::BitLocker,
             _ => Self::Unknown,
         }

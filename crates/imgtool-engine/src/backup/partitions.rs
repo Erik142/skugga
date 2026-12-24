@@ -58,7 +58,7 @@ fn not_stored(stream: Stream) -> Planned {
     }
 }
 
-/// `stream` is returned as it is unless it holds NTFS.
+/// `stream` is returned as it is unless it holds NTFS. BitLocker is refused.
 fn examine(
     source: &dyn BlockSource,
     sector_size: SectorSize,
@@ -67,23 +67,37 @@ fn examine(
 ) -> Result<Planned, Error> {
     let range = source_range(&stream, sector_size.bytes());
     let source = &FixedBootSector::read(source, range.start)?;
-    let mut clusters = None;
-    if let probe::FileSystem::Ntfs(boot) = probe::FileSystem::probe(source, range.clone())? {
-        stream.file_system = FileSystem::Ntfs;
-        stream.encryption = Encryption::None;
-        stream.volume_serial = boot.serial_number;
-        match Allocation::read(source, range, sector_size)? {
-            Allocation::Used(used) => {
-                stream.content = StreamContent::UsedUnits;
-                stream.allocation_unit = AllocationUnit::new(boot.cluster_size)
-                    .expect("a cluster size is a valid allocation unit");
-                clusters = Some(used);
-            }
-            Allocation::AllUsed { reason } => warnings.push(Warning::AllSectorsStored {
+    let boot = match probe::FileSystem::probe(source, range.clone())? {
+        probe::FileSystem::Ntfs(boot) => Some(boot),
+        probe::FileSystem::InvalidNtfs => None,
+        probe::FileSystem::BitLocker => {
+            return Err(Error::EncryptedVolume {
                 partition: stream.partition_number,
-                reason,
-            }),
+            });
         }
+        probe::FileSystem::Unknown => {
+            return Ok(Planned {
+                stream,
+                clusters: None,
+            });
+        }
+    };
+    stream.file_system = FileSystem::Ntfs;
+    stream.encryption = Encryption::None;
+    stream.volume_serial = boot.map_or(0, |boot| boot.serial_number);
+    let mut clusters = None;
+    match Allocation::read(source, range, sector_size)? {
+        Allocation::Used(used) => {
+            let boot = boot.expect("clusters are only read if the boot sector is valid");
+            stream.content = StreamContent::UsedUnits;
+            stream.allocation_unit = AllocationUnit::new(boot.cluster_size)
+                .expect("a cluster size is a valid allocation unit");
+            clusters = Some(used);
+        }
+        Allocation::AllUsed { reason } => warnings.push(Warning::AllSectorsStored {
+            partition: stream.partition_number,
+            reason,
+        }),
     }
     Ok(Planned { stream, clusters })
 }

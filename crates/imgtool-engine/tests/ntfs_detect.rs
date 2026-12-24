@@ -80,9 +80,9 @@ fn fallback_reason(source: &MemorySource, sector_size: SectorSize) -> &'static s
     }
 }
 
-/// Unknown, but the allocation says which size is the reason (FR-10).
+/// Not usable as NTFS, and the allocation says which size is the reason (FR-10).
 #[test]
-fn ntfs_boot_sector_with_impossible_sizes_is_unknown() {
+fn ntfs_boot_sector_with_impossible_sizes_is_invalid() {
     const SECTOR: &str = "sector size";
     const CLUSTER: &str = "cluster size";
     const RECORD: &str = "file record size";
@@ -120,7 +120,7 @@ fn ntfs_boot_sector_with_impossible_sizes_is_unknown() {
         };
         let source = image(&boot.build());
         let file_system = FileSystem::probe(&source, PARTITION).unwrap();
-        assert_eq!(file_system, FileSystem::Unknown, "{row:?}");
+        assert_eq!(file_system, FileSystem::InvalidNtfs, "{row:?}");
 
         let sector_size = SectorSize::new(bytes_per_sector.into()).unwrap_or(SectorSize::B512);
         let reason = fallback_reason(&source, sector_size);

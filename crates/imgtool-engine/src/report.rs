@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use imgtool_format::header::ObjectId;
+use imgtool_repo::storage::ObjectName;
 
 /// What a finished backup consists of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,4 +35,6 @@ pub enum Warning {
         partition: u32,
         reason: &'static str,
     },
+    /// An index file of the repository cannot be used. What only it lists was stored again.
+    DamagedIndex { file: ObjectName },
 }

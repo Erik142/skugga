@@ -755,7 +755,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_content --test backup_random`
 - Gate: host    Risk/notes: keep the property test small enough for NFR-02.
 
-#### T-28 — Refuse BitLocker; report every warning and the bytes outside partitions          [ ] todo
+#### T-28 — Refuse BitLocker; report every warning and the bytes outside partitions          [x] done
 - Type: slice
 - Requirements: FR-09, FR-12, FR-13, BR-01
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -

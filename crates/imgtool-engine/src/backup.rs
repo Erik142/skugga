@@ -22,7 +22,7 @@ use imgtool_repo::session::{Session, SessionOptions, SessionReport};
 use crate::Error;
 use crate::layout::DiskLayout;
 use crate::progress::{Phase, Progress, ProgressSink};
-use crate::report::Report;
+use crate::report::{Report, Warning};
 use crate::source::BlockSource;
 use partitions::{Planned, plan};
 use pipeline::Pipeline;
@@ -85,8 +85,9 @@ impl Backup<'_> {
         let info = backup_info(&self.options.label)?;
         let layout = DiskLayout::read(self.source, self.options.sector_size)?;
 
-        let (mut planned, warnings) = plan(self.source, &layout.gpt)?;
+        let (mut planned, mut warnings) = plan(self.source, &layout.gpt)?;
         let (session, used) = self.store(&mut planned, &layout.gpt, workers)?;
+        warnings.extend(damaged_indexes(&session));
         let stored = session.report();
         let total = stored_len(&planned);
         self.control.progress.report(Progress {
@@ -105,6 +106,7 @@ impl Backup<'_> {
             new_stored: stored.stored_bytes,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         };
+        let outside = bytes_outside(&layout, self.source.size());
         let content = ManifestContent {
             info,
             disk: disk(&layout.gpt, self.source.size()),
@@ -115,6 +117,7 @@ impl Backup<'_> {
         };
         let backup_id = session.commit(content, self.control.cancel)?;
         Ok(Report {
+            bytes_outside_partitions: outside,
             warnings,
             ..report(backup_id, &stored, &statistics)
         })
@@ -155,7 +158,20 @@ fn stored_len(planned: &[Planned]) -> u64 {
         .sum()
 }
 
-/// The report without warnings.
+fn damaged_indexes<'a>(session: &'a Session<'_>) -> impl Iterator<Item = Warning> + 'a {
+    let damaged = session.damaged_indexes().iter();
+    damaged.map(|index| Warning::DamagedIndex { file: index.file })
+}
+
+/// Bytes of the source that are in no partition and no partition table.
+fn bytes_outside(layout: &DiskLayout, source_len: u64) -> u64 {
+    let tables = layout.raw_extents.iter().map(|it| it.bytes.len() as u64);
+    let partitions = layout.gpt.partitions.iter().map(|it| it.len);
+    // The parser has checked that they lie inside the source and do not overlap.
+    source_len - tables.chain(partitions).sum::<u64>()
+}
+
+/// The report of the counts, without what is known only to the caller.
 fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) -> Report {
     Report {
         backup_id,
