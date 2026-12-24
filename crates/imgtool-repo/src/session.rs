@@ -14,8 +14,9 @@ use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 /// Settings of one session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionOptions {
-    /// An index is published each time new packs reach this many bytes. If the session is
-    /// interrupted, later ones reuse the blobs indexed so far.
+    /// An index is published each time new packs reach this many bytes, or earlier if they have
+    /// many small blobs. If the session is interrupted, later ones reuse the blobs indexed so
+    /// far.
     pub index_interval: u64,
 }
 

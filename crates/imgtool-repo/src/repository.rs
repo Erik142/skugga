@@ -17,7 +17,8 @@ use crate::storage::{LocalStorage, LockMode, LockName, ObjectName, Storage};
 pub struct CreateOptions {
     /// Bytes per chunk: a power of two from 64 KiB to 4 MiB.
     pub chunk_size: u32,
-    /// A pack file is closed once it reaches this many bytes; at most 1 GiB.
+    /// A pack file is closed once it reaches this many bytes, or earlier if it has many small
+    /// blobs; at most 1 GiB.
     pub target_pack_size: u32,
     /// On Unix, gives nobody but the owner access: directories are created with mode 0700 and
     /// files with 0600. If false, the umask decides. Later sessions follow the mode of

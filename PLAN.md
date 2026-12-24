@@ -818,7 +818,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|\bfs::" crates/imgtool-engine/src` names `image.rs` only
 - Gate: host    Risk/notes: tests only read device nodes' metadata and never open them for writing. The socket path must be short (macOS limit of about 100 bytes); `mkfifo` is run as a command.
 
-#### T-32 — Memory stays bounded at any chunk size          [ ] todo
+#### T-32 — Memory stays bounded at any chunk size          [x] done
 - Type: slice
 - Requirements: NFR-01
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -

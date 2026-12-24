@@ -145,12 +145,29 @@ fn starts_a_new_pack_before_one_gib_is_exceeded() {
 fn starts_a_new_pack_after_2_to_the_20_blobs() {
     let (repository, storage) = repository();
     let mut writer = PackWriter::new(&repository, u64::MAX);
+    writer.max_unindexed_blobs = usize::MAX;
     append(&mut writer, 1, MAX_PACK_BLOBS + 1);
 
     // Each blob takes a record of 56 bytes and a directory entry of 48.
     let len = |blobs: u64| 64 + blobs * (56 + 48) + 64;
     assert_eq!(storage.packs(), [len(1 << 20), len(1)]);
     assert_eq!(storage.indexes().len(), 1);
+}
+
+/// Neither the target size of a pack nor the index interval is reached. The lists of blobs that
+/// are not indexed take memory, so their length must not depend on how well blobs compress.
+#[test]
+fn publishes_an_index_after_2_to_the_17_blobs() {
+    let (repository, storage) = repository();
+    let mut writer = PackWriter::new(&repository, u64::MAX);
+    append(&mut writer, 1, 2 * (1 << 17) + 1);
+
+    let pack_len = |blobs: u64| 64 + blobs * (56 + 48) + 64;
+    let packs = [pack_len(1 << 17), pack_len(1 << 17), pack_len(1)];
+    assert_eq!(storage.packs(), packs);
+    let index_len = |blobs: u64| EMPTY_INDEX_LEN as u64 + 32 + blobs * 48;
+    let indexes = [index_len(1 << 17), index_len(1 << 17), index_len(1)];
+    assert_eq!(storage.indexes(), indexes);
 }
 
 #[test]

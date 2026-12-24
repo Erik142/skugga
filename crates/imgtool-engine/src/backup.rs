@@ -73,8 +73,8 @@ pub struct Backup<'a> {
 }
 
 impl Backup<'_> {
-    /// Creates the backup. `workers` threads hash and compress; their number does not change
-    /// what is stored.
+    /// Creates the backup. `workers` threads hash and compress, or fewer if their chunks would
+    /// need too much memory; their number does not change what is stored.
     ///
     /// Everything about the options, the partition tables and the file systems that can be
     /// refused is refused before the repository is locked. The source is only read by the calling

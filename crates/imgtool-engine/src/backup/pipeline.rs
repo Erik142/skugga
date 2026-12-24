@@ -24,8 +24,19 @@ use crate::source::BlockSource;
 
 /// So that workers find the next chunk while the reader waits for the source.
 const BUFFERS_PER_WORKER: usize = 2;
-/// More than this gains nothing, and the queues would not fit in memory.
-const MAX_WORKERS: usize = 256;
+/// One that the worker has finished, and one in the queue to the writer.
+const RESULTS_PER_WORKER: usize = 2;
+
+/// Memory for everything that grows with the number of workers. Of the 512 MiB that a backup may
+/// use besides the index, this leaves 64 MiB to the reader and the writer. With the largest chunks
+/// they need up to 25 MiB for the chunk and the region map at hand, and the session needs up to
+/// 20 MiB for the lists of the blobs that are in no index file yet.
+const MAX_WORKER_BYTES: usize = 448 << 20;
+/// More than zstd allocates to compress a chunk of the largest size (1.3 MB, measured).
+const COMPRESSOR_BYTES: usize = 3 << 19;
+/// For each chunk in flight: the list of the chunks of its region (33 KiB), and what the buffer
+/// for a compressed chunk has in addition to the chunk size (up to 16 KiB).
+const CHUNK_OVERHEAD: usize = 64 << 10;
 
 pub(super) struct Pipeline<'a> {
     pub(super) source: &'a dyn BlockSource,
@@ -76,7 +87,7 @@ impl Pipeline<'_> {
         scope: &'scope thread::Scope<'scope, '_>,
         store: &'scope ChunkStore<'_>,
     ) -> (Reader<'_>, Receiver<Finished>) {
-        let workers = self.workers.get().min(MAX_WORKERS);
+        let workers = worker_count(self.workers, self.chunk_size);
         let buffer_count = workers * BUFFERS_PER_WORKER;
         // There is room for all buffers in both queues, so only their number stops the reader.
         let (jobs, job_queue) = bounded(buffer_count);
@@ -106,6 +117,17 @@ impl Pipeline<'_> {
         };
         (reader, result_queue)
     }
+}
+
+/// As many workers as wanted, if there is memory for what they have in flight.
+fn worker_count(wanted: NonZeroUsize, chunk_size: ChunkSize) -> usize {
+    let chunk_len = chunk_size.bytes() as usize;
+    // Each chunk can keep another region alive, whose bitmap has a bit for each 512 bytes of
+    // 1024 chunks. A compressed chunk has a buffer as large as an uncompressed one.
+    let chunk_bytes = chunk_len + chunk_len / 4 + CHUNK_OVERHEAD;
+    let worker_bytes = (BUFFERS_PER_WORKER + RESULTS_PER_WORKER) * chunk_bytes + COMPRESSOR_BYTES;
+    // There is room for 20 workers with the largest chunks.
+    wanted.get().min(MAX_WORKER_BYTES / worker_bytes)
 }
 
 struct Reader<'a> {
@@ -265,6 +287,25 @@ fn write(mut writer: Writer<'_, '_>, results: Receiver<Finished>, failure: &Firs
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_chunks_limit_the_number_of_workers() {
+        // Chunk size in KiB, wanted workers, actual workers.
+        for (chunk_kib, wanted, expected) in [
+            (64, 1, 1),
+            (64, 1000, 217),
+            (256, 16, 16),
+            (256, 1000, 149),
+            (4096, 1, 1),
+            (4096, 16, 16),
+            (4096, 20, 20),
+            (4096, 21, 20),
+        ] {
+            let chunk_size = ChunkSize::new(chunk_kib << 10).unwrap();
+            let count = worker_count(NonZeroUsize::new(wanted).unwrap(), chunk_size);
+            assert_eq!(count, expected, "{chunk_kib} KiB, {wanted} workers");
+        }
+    }
 
     #[test]
     fn first_error_stays() {

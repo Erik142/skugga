@@ -113,7 +113,7 @@ Files are immutable once published. Only the prune sweep deletes them.
 
 1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`.
 2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
-3. Every 8 GiB of new data, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
+3. Every 8 GiB of new data or 131,072 new blobs, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
 4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
 5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
 6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success.

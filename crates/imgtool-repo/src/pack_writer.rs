@@ -10,29 +10,38 @@ use crate::mem_index::{MemIndex, PackKey};
 use crate::repository::{Repository, files, random_id};
 use crate::storage::{ObjectName, TmpFile};
 
+/// Blobs that no index file lists yet are kept in lists of 48 bytes each, up to three at a time
+/// while a pack is finished. With this limit they take about 20 MiB, however small the blobs are.
+const MAX_UNINDEXED_BLOBS: usize = 1 << 17;
+
 /// Fills one pack after the other. After an error it must not be used any more.
 pub(crate) struct PackWriter<'r> {
     repository: &'r Repository,
     index_interval: u64,
     max_index_len: usize,
+    max_unindexed_blobs: usize,
     open: Option<OpenPack>,
-    /// Published packs that no index file lists yet, their total size, and the length of an
-    /// index file for them.
+    /// Published packs that no index file lists yet, their total size, the number of their blobs,
+    /// and the length of an index file for them.
     unindexed: Vec<IndexedPack>,
     unindexed_len: u64,
+    unindexed_blobs: usize,
     index_len: usize,
 }
 
 impl<'r> PackWriter<'r> {
-    /// Publishes an index each time new packs reach `index_interval` bytes.
+    /// Publishes an index each time new packs reach `index_interval` bytes or
+    /// [`MAX_UNINDEXED_BLOBS`].
     pub(crate) fn new(repository: &'r Repository, index_interval: u64) -> Self {
         Self {
             repository,
             index_interval,
             max_index_len: MAX_INDEX_LEN,
+            max_unindexed_blobs: MAX_UNINDEXED_BLOBS,
             open: None,
             unindexed: Vec::new(),
             unindexed_len: 0,
+            unindexed_blobs: 0,
             index_len: EMPTY_INDEX_LEN,
         }
     }
@@ -53,7 +62,8 @@ impl<'r> PackWriter<'r> {
         };
         pack.append(record, index)?;
         let target_len = self.repository.config().target_pack_size().into();
-        let is_complete = pack.builder.file_len() >= target_len;
+        let is_complete = pack.builder.file_len() >= target_len
+            || self.unindexed_blobs + pack.blob_count >= self.max_unindexed_blobs;
         self.open = Some(pack);
         if is_complete {
             self.close_pack(index)?;
@@ -79,9 +89,12 @@ impl<'r> PackWriter<'r> {
             self.publish_index()?;
         }
         self.unindexed_len += pack.file_len();
+        self.unindexed_blobs += pack.entries().len();
         self.index_len += pack.encoded_len();
         self.unindexed.push(pack);
-        if self.unindexed_len >= self.index_interval {
+        if self.unindexed_len >= self.index_interval
+            || self.unindexed_blobs >= self.max_unindexed_blobs
+        {
             self.publish_index()?;
         }
         Ok(())
@@ -93,6 +106,7 @@ impl<'r> PackWriter<'r> {
         }
         let packs = std::mem::take(&mut self.unindexed);
         self.unindexed_len = 0;
+        self.unindexed_blobs = 0;
         self.index_len = EMPTY_INDEX_LEN;
         let id = random_id()?;
         let name = ObjectName::Index(id);
@@ -107,6 +121,7 @@ struct OpenPack {
     id: ObjectId,
     key: PackKey,
     builder: PackBuilder,
+    blob_count: usize,
     file: Box<dyn TmpFile>,
     /// Bytes written to the file, which is where the next record starts.
     len: u64,
@@ -123,6 +138,7 @@ impl OpenPack {
             id,
             key: index.start_pack(id),
             builder,
+            blob_count: 0,
             file: files::create_tmp(repository.storage(), &id)?,
             len: 0,
             buffer,
@@ -141,6 +157,7 @@ impl OpenPack {
             .map_err(|error| Error::format(ObjectName::Pack(self.id), error))?;
         self.write_buffer()?;
         index.insert(self.key, &entry);
+        self.blob_count += 1;
         Ok(())
     }
 
