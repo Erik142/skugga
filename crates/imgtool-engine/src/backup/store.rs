@@ -1,123 +1,161 @@
-//! Cutting partitions into chunks and storing them with their region maps.
+//! Storing chunks and region maps in the order in which workers finish them.
 
-use std::ops::Range;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use imgtool_format::blob::{BlobId, BlobType};
-use imgtool_format::config::ChunkSize;
-use imgtool_format::manifest::Stream;
-use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap, RegionShape};
+use imgtool_format::blob::{BlobId, BlobType, CompressedBlob};
+use imgtool_format::region_map::{Chunk, RegionMap};
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::Session;
 
+use super::region::{Region, RegionKey};
 use crate::Error;
-use crate::source::BlockSource;
 
-/// Moves chunks from the source to the repository.
-pub(super) struct ChunkStore<'a> {
-    source: &'a dyn BlockSource,
-    session: Session<'a>,
-    chunk_size: ChunkSize,
-    cancel: &'a CancelToken,
-    /// Has the size of a chunk.
-    buffer: Vec<u8>,
+/// The session, shared by the writer and the workers, which ask it what is already stored.
+pub(super) struct ChunkStore<'r>(Mutex<State<'r>>);
+
+struct State<'r> {
+    session: Session<'r>,
+    /// Chunks that a worker has claimed and the writer has not stored yet.
+    in_flight: HashSet<BlobId>,
 }
 
-impl<'a> ChunkStore<'a> {
-    pub(super) fn new(
-        source: &'a dyn BlockSource,
-        session: Session<'a>,
-        chunk_size: ChunkSize,
-        cancel: &'a CancelToken,
-    ) -> Self {
-        Self {
-            source,
+impl<'r> ChunkStore<'r> {
+    pub(super) fn new(session: Session<'r>) -> Self {
+        Self(Mutex::new(State {
             session,
-            chunk_size,
-            cancel,
-            buffer: vec![0; chunk_size.bytes() as usize],
-        }
+            in_flight: HashSet::new(),
+        }))
     }
 
-    pub(super) fn into_session(self) -> Session<'a> {
-        self.session
+    pub(super) fn into_session(self) -> Session<'r> {
+        self.0.into_inner().expect(NOT_POISONED).session
     }
 
-    /// Stores all sectors of a stream that begins at `start` in the source, and returns the ids
-    /// of its region maps.
-    pub(super) fn store(&mut self, stream: &Stream, start: u64) -> Result<Vec<BlobId>, Error> {
-        let end = start + stream.len;
-        let region_len = u64::from(CHUNKS_PER_REGION) * u64::from(self.chunk_size.bytes());
-        let mut map_ids = Vec::new();
-        let mut position = start;
-        while let Some(shape) = stream.region_shape(map_ids.len(), self.chunk_size) {
-            let region_end = end.min(position + region_len);
-            let units = (region_end - position).div_ceil(stream.allocation_unit.bytes().into());
-            let map = self.store_region(&shape, position..region_end, all_used(units))?;
-            let map_id = self
-                .session
-                .put(BlobType::Map, &map.encode(), self.cancel)?;
-            map_ids.push(map_id);
-            position = region_end;
-        }
-        Ok(map_ids)
+    /// Whether the caller has to compress this chunk and hand it to the writer. For each chunk
+    /// that is not stored, only one caller gets `true`.
+    pub(super) fn claim(&self, id: BlobId) -> bool {
+        let mut state = self.lock();
+        !state.session.contains(&id) && state.in_flight.insert(id)
     }
 
-    /// `region` is its position in the source.
-    fn store_region(
-        &mut self,
-        shape: &RegionShape,
-        region: Range<u64>,
-        used: Vec<u8>,
-    ) -> Result<RegionMap, Error> {
-        let mut chunks = Vec::new();
-        for start in region.clone().step_by(self.buffer.len()) {
-            let end = region.end.min(start + self.buffer.len() as u64);
-            chunks.push(self.store_chunk(start..end)?);
-        }
-        Ok(RegionMap::new(shape, chunks, used)
-            .expect("every chunk of the region is used and in the map"))
+    fn put(&self, blob: CompressedBlob, cancel: &CancelToken) -> Result<(), Error> {
+        let mut state = self.lock();
+        let id = state.session.put_record(blob, cancel)?;
+        state.in_flight.remove(&id);
+        Ok(())
     }
 
-    /// `range` is not longer than a chunk.
-    fn store_chunk(&mut self, range: Range<u64>) -> Result<Chunk, Error> {
-        let chunk = &mut self.buffer[..(range.end - range.start) as usize];
-        self.source
-            .read_at(range.start, chunk)
-            .map_err(|source| Error::Source {
-                offset: range.start,
-                source,
-            })?;
-        if chunk.iter().all(|&byte| byte == 0) {
-            return Ok(Chunk::Zero);
-        }
-        let id = self.session.put(BlobType::Data, chunk, self.cancel)?;
-        Ok(Chunk::Data(id))
+    fn put_map(&self, map: &RegionMap, cancel: &CancelToken) -> Result<BlobId, Error> {
+        let map = map.encode();
+        Ok(self.lock().session.put(BlobType::Map, &map, cancel)?)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State<'r>> {
+        self.0.lock().expect(NOT_POISONED)
     }
 }
 
-/// A bitmap in which `units` units are used, at most 2^23.
-fn all_used(units: u64) -> Vec<u8> {
-    let mut used = vec![0xFF; units.div_ceil(8) as usize];
-    if let (Some(last), rest @ 1..) = (used.last_mut(), units % 8) {
-        *last = (1 << rest) - 1;
+const NOT_POISONED: &str = "no thread panics while it uses the session";
+
+/// What a worker found out about one chunk.
+pub(super) struct Finished {
+    pub(super) region: Arc<Region>,
+    /// Position in the region.
+    pub(super) slot: usize,
+    pub(super) chunk: Chunk,
+    /// Present if this chunk must be stored.
+    pub(super) new: Option<CompressedBlob>,
+}
+
+/// The only writer to the repository. Chunks may arrive in any order.
+pub(super) struct Writer<'a, 'r> {
+    store: &'a ChunkStore<'r>,
+    cancel: &'a CancelToken,
+    incomplete: BTreeMap<RegionKey, Incomplete>,
+    map_ids: BTreeMap<RegionKey, BlobId>,
+}
+
+/// The chunks of a region of which not all have arrived.
+struct Incomplete {
+    chunks: Vec<Chunk>,
+    missing: usize,
+}
+
+impl<'a, 'r> Writer<'a, 'r> {
+    pub(super) const fn new(store: &'a ChunkStore<'r>, cancel: &'a CancelToken) -> Self {
+        Self {
+            store,
+            cancel,
+            incomplete: BTreeMap::new(),
+            map_ids: BTreeMap::new(),
+        }
     }
-    used
+
+    /// Stores a chunk, and the map of its region if this was the last one missing.
+    pub(super) fn add(&mut self, finished: Finished) -> Result<(), Error> {
+        let Finished {
+            region,
+            slot,
+            chunk,
+            new,
+        } = finished;
+        if let Some(blob) = new {
+            self.store.put(blob, self.cancel)?;
+        }
+        let incomplete = self.incomplete.entry(region.key).or_insert_with(|| {
+            let missing = region.chunks().len();
+            Incomplete {
+                chunks: vec![Chunk::Unused; missing],
+                missing,
+            }
+        });
+        incomplete.chunks[slot] = chunk;
+        incomplete.missing -= 1;
+        if incomplete.missing > 0 {
+            return Ok(());
+        }
+
+        let chunks = std::mem::take(&mut incomplete.chunks);
+        self.incomplete.remove(&region.key);
+        let map = RegionMap::new(&region.shape, chunks, region.used.clone())
+            .expect("every chunk of the region is used and in the map");
+        let map_id = self.store.put_map(&map, self.cancel)?;
+        self.map_ids.insert(region.key, map_id);
+        Ok(())
+    }
+
+    /// The ids of the maps of all complete regions, in the order of the regions.
+    pub(super) fn into_map_ids(self) -> BTreeMap<RegionKey, BlobId> {
+        self.map_ids
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use imgtool_format::blob::Blob;
+    use imgtool_format::config::ChunkSize;
+    use imgtool_repo::session::SessionOptions;
+    use imgtool_repo::{CreateOptions, Repository};
+
     use super::*;
 
     #[test]
-    fn bitmap_of_all_used_units_has_no_bit_after_its_end() {
-        for (units, expected) in [
-            (1, vec![0b1]),
-            (7, vec![0x7F]),
-            (8, vec![0xFF]),
-            (9, vec![0xFF, 0b1]),
-            (16, vec![0xFF, 0xFF]),
-        ] {
-            assert_eq!(all_used(units), expected, "{units}");
-        }
+    fn a_chunk_is_claimed_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = Repository::create(directory.path(), &CreateOptions::default()).unwrap();
+        let session = repository.start_session(&SessionOptions::default());
+        let store = ChunkStore::new(session.unwrap());
+        let blob = |raw| Blob::new(BlobType::Data, raw, ChunkSize::DEFAULT).unwrap();
+        let (first, second) = (blob(b"first"), blob(b"second"));
+
+        assert!(store.claim(first.id()));
+        assert!(!store.claim(first.id()), "in flight");
+        assert!(store.claim(second.id()));
+
+        let record = first.compress_owned();
+        store.put(record, &CancelToken::default()).unwrap();
+        assert!(!store.claim(first.id()), "stored");
+        assert!(store.lock().in_flight.iter().eq([&second.id()]));
     }
 }

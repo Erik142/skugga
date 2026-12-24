@@ -723,7 +723,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_skeleton`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: manifest label and sector size come from the options; label above 1 KiB is `InvalidArgument` before a session starts.
 
-#### T-26 — Parallel pipeline with the same result for any thread count          [ ] todo
+#### T-26 — Parallel pipeline with the same result for any thread count          [x] done
 - Type: slice
 - Requirements: FR-01, FR-07
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

@@ -1,7 +1,11 @@
 //! Backing up a disk image into a repository (`docs/architecture.md` sections 4 to 6).
 
+mod pipeline;
+mod region;
 mod store;
 
+use std::num::NonZeroUsize;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use imgtool_format::config::ChunkSize;
@@ -14,14 +18,15 @@ use imgtool_format::manifest::{
 use imgtool_format::region_map::AllocationUnit;
 use imgtool_repo::Repository;
 use imgtool_repo::cancel::CancelToken;
-use imgtool_repo::session::{SessionOptions, SessionReport};
+use imgtool_repo::session::{Session, SessionOptions, SessionReport};
 
 use crate::Error;
 use crate::layout::DiskLayout;
 use crate::progress::{Phase, Progress, ProgressSink};
 use crate::report::Report;
 use crate::source::BlockSource;
-use store::ChunkStore;
+use pipeline::Pipeline;
+use region::regions;
 
 const MAX_LABEL_LEN: usize = 1024;
 /// The unit of partitions whose allocation is not known.
@@ -42,69 +47,109 @@ pub struct Control<'a> {
     pub cancel: &'a CancelToken,
 }
 
-/// Creates one backup of all partitions of a disk image with a GPT.
-///
-/// Everything about the options and the partition tables that can be refused is refused before
-/// the repository is locked. The source is only read by the calling thread. After an error there
-/// is no new backup, except if only the check of the finished backup failed
-/// ([`Session::commit`](imgtool_repo::session::Session::commit)).
+/// Creates one backup of all partitions of a disk image with a GPT, with one worker thread per
+/// available processor. See [`Backup::run`].
 pub fn backup(
     source: &dyn BlockSource,
     repository: &Repository,
     options: &BackupOptions,
     control: &Control<'_>,
 ) -> Result<Report, Error> {
-    let started = Instant::now();
-    let info = backup_info(&options.label)?;
-    let layout = DiskLayout::read(source, options.sector_size)?;
-    let chunk_size = ChunkSize::new(repository.chunk_size())
-        .expect("the configuration of an open repository has a valid chunk size");
-
-    let session = repository.start_session(&SessionOptions::default())?;
-    let mut store = ChunkStore::new(source, session, chunk_size, control.cancel);
-    let streams = store_partitions(&mut store, &layout.gpt)?;
-    let session = store.into_session();
-
-    let stored = session.report();
-    let used = streams.iter().map(|stream| stream.len).sum();
-    control.progress.report(Progress {
-        phase: Phase::Store,
-        done: used,
-        total: used,
-        new_bytes: stored.raw_bytes,
-    });
-    source
-        .check_unchanged()
-        .map_err(|source| Error::Source { offset: 0, source })?;
-
-    let statistics = Statistics {
-        used,
-        new_raw: stored.raw_bytes,
-        new_stored: stored.stored_bytes,
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    let backup = Backup {
+        source,
+        repository,
+        options,
+        control,
     };
-    let content = ManifestContent {
-        info,
-        disk: disk(&layout.gpt, source.size()),
-        raw_extents: layout.raw_extents.into(),
-        streams,
-        omitted: Vec::new(),
-        statistics: Some(statistics),
-    };
-    let backup_id = session.commit(content, control.cancel)?;
-    Ok(report(backup_id, &stored, &statistics))
+    backup.run(thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
 }
 
-fn store_partitions(store: &mut ChunkStore<'_>, gpt: &Gpt) -> Result<Vec<Stream>, Error> {
-    let mut streams = Vec::new();
-    for (index, partition) in (0..).zip(&gpt.partitions) {
-        let mut stream = unknown_stream(index, partition);
-        // The partition table was checked against the size of the source.
-        let start = partition.first_lba * u64::from(gpt.sector_size.bytes());
-        stream.map_ids = store.store(&stream, start)?;
-        streams.push(stream);
+/// The arguments of [`backup`], for callers that choose the number of threads.
+#[derive(Clone, Copy)]
+pub struct Backup<'a> {
+    pub source: &'a dyn BlockSource,
+    pub repository: &'a Repository,
+    pub options: &'a BackupOptions,
+    pub control: &'a Control<'a>,
+}
+
+impl Backup<'_> {
+    /// Creates the backup. `workers` threads hash and compress; their number does not change
+    /// what is stored.
+    ///
+    /// Everything about the options and the partition tables that can be refused is refused
+    /// before the repository is locked. The source is only read by the calling thread, and all
+    /// other threads have ended when the call returns. After an error there is no new backup,
+    /// except if only the check of the finished backup failed
+    /// ([`Session::commit`](imgtool_repo::session::Session::commit)).
+    pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
+        let started = Instant::now();
+        let info = backup_info(&self.options.label)?;
+        let layout = DiskLayout::read(self.source, self.options.sector_size)?;
+
+        let mut streams = unknown_streams(&layout.gpt);
+        let session = self.store(&mut streams, &layout.gpt, workers)?;
+        let stored = session.report();
+        let used = streams.iter().map(|stream| stream.len).sum();
+        self.control.progress.report(Progress {
+            phase: Phase::Store,
+            done: used,
+            total: used,
+            new_bytes: stored.raw_bytes,
+        });
+        self.source
+            .check_unchanged()
+            .map_err(|source| Error::Source { offset: 0, source })?;
+
+        let statistics = Statistics {
+            used,
+            new_raw: stored.raw_bytes,
+            new_stored: stored.stored_bytes,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+        let content = ManifestContent {
+            info,
+            disk: disk(&layout.gpt, self.source.size()),
+            raw_extents: layout.raw_extents.into(),
+            streams,
+            omitted: Vec::new(),
+            statistics: Some(statistics),
+        };
+        let backup_id = session.commit(content, self.control.cancel)?;
+        Ok(report(backup_id, &stored, &statistics))
     }
-    Ok(streams)
+
+    /// Stores the content of all streams, adds the ids of their region maps to them, and returns
+    /// the session for the commit.
+    fn store(
+        &self,
+        streams: &mut [Stream],
+        gpt: &Gpt,
+        workers: NonZeroUsize,
+    ) -> Result<Session<'_>, Error> {
+        let chunk_size = ChunkSize::new(self.repository.chunk_size())
+            .expect("the configuration of an open repository has a valid chunk size");
+        let pipeline = Pipeline {
+            source: self.source,
+            cancel: self.control.cancel,
+            chunk_size,
+            workers,
+        };
+        let session = self.repository.start_session(&SessionOptions::default())?;
+        let regions = regions(streams, gpt.sector_size.bytes(), chunk_size);
+        let (session, map_ids) = pipeline.run(session, regions)?;
+        for (region, map_id) in map_ids {
+            streams[region.stream].map_ids.push(map_id);
+        }
+        Ok(session)
+    }
+}
+
+fn unknown_streams(gpt: &Gpt) -> Vec<Stream> {
+    let partitions = (0..).zip(&gpt.partitions);
+    partitions
+        .map(|(index, partition)| unknown_stream(index, partition))
+        .collect()
 }
 
 fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) -> Report {
