@@ -17,7 +17,7 @@ use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::Session;
 
 use super::region::Region;
-use super::store::{ChunkStore, Finished, Stored, Writer};
+use super::store::{Action, ChunkStore, Claim, Finished, Stored, Writer};
 use crate::Error;
 use crate::source::BlockSource;
 
@@ -140,7 +140,7 @@ fn read_region(reader: &Reader<'_>, region: &Arc<Region>) -> Result<bool, Error>
                 region: Arc::clone(region),
                 slot,
                 chunk: Chunk::Unused,
-                new: None,
+                action: Action::Nothing,
             };
             reader.results.send(unused).is_ok()
         };
@@ -222,22 +222,24 @@ impl Worker<'_, '_> {
     fn finish(&self, job: &mut Job) -> Finished {
         let bytes = &mut job.buffer[..len(&job.range)];
         job.region.units().clear_unused(&job.range, bytes);
-        let (chunk, new) = if bytes.iter().all(|&byte| byte == 0) {
-            (Chunk::Zero, None)
+        let (chunk, action) = if bytes.iter().all(|&byte| byte == 0) {
+            (Chunk::Zero, Action::Nothing)
         } else {
             let blob = Blob::new(BlobType::Data, &*bytes, self.chunk_size)
                 .expect("a chunk is neither empty nor longer than the chunk size");
-            let is_new = self.store.claim(blob.id());
-            (
-                Chunk::Data(blob.id()),
-                is_new.then(|| blob.compress_owned()),
-            )
+            let id = blob.id();
+            let action = match self.store.claim(id) {
+                Claim::Store => Action::Store(blob.compress_owned()),
+                Claim::Reused => Action::CountReused,
+                Claim::Duplicate => Action::Nothing,
+            };
+            (Chunk::Data(id), action)
         };
         Finished {
             region: Arc::clone(&job.region),
             slot: job.slot,
             chunk,
-            new,
+            action,
         }
     }
 }

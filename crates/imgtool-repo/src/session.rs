@@ -106,6 +106,12 @@ impl Session<'_> {
         self.blobs.index.is_stored(id)
     }
 
+    /// Whether the repository had this blob before the session started, so that it counts as
+    /// reused and not as stored by this session.
+    pub fn stored_before(&self, id: &BlobId) -> bool {
+        self.blobs.index.is_stored_in_loaded_pack(id)
+    }
+
     /// Index files that could not be used when the session started. What only they list is
     /// stored again.
     pub fn damaged_indexes(&self) -> &[DamagedIndex] {

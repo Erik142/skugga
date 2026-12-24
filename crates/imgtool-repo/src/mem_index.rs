@@ -37,6 +37,8 @@ struct Pack {
     len: Option<u64>,
     /// Whether new backups may rely on the blobs in this pack.
     reusable: bool,
+    /// Whether it was started here, not loaded from an index file.
+    started: bool,
 }
 
 #[derive(Debug)]
@@ -104,6 +106,7 @@ impl MemIndex {
                 id: pack.id(),
                 len: Some(pack.file_len()),
                 reusable: false,
+                started: false,
             });
             let entries = pack.entries().iter();
             entries.for_each(|entry| self.insert(key, entry));
@@ -133,6 +136,7 @@ impl MemIndex {
             id,
             len: None,
             reusable: true,
+            started: true,
         })
     }
 
@@ -218,6 +222,15 @@ impl MemIndex {
     pub fn is_stored(&self, id: &BlobId) -> bool {
         self.entries_of(id)
             .any(|entry| self.packs[entry.pack.0 as usize].reusable)
+    }
+
+    /// Like [`is_stored`](Self::is_stored), but without the packs from
+    /// [`start_pack`](Self::start_pack).
+    pub fn is_stored_in_loaded_pack(&self, id: &BlobId) -> bool {
+        self.entries_of(id).any(|entry| {
+            let pack = &self.packs[entry.pack.0 as usize];
+            pack.reusable && !pack.started
+        })
     }
 
     /// Every known copy of a blob, including those in packs that are missing or have the wrong

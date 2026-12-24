@@ -771,7 +771,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_refusals --test backup_report --test ntfs_detect`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: existing assertions change type only; none is dropped.
 
-#### T-29 — Second runs store only what changed          [ ] todo
+#### T-29 — Second runs store only what changed          [x] done
 - Type: slice
 - Requirements: FR-05, FR-06, FR-12
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

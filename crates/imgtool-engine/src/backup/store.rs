@@ -32,11 +32,17 @@ impl<'r> ChunkStore<'r> {
         self.0.into_inner().expect(NOT_POISONED).session
     }
 
-    /// Whether the caller has to compress this chunk and hand it to the writer. For each chunk
-    /// that is not stored, only one caller gets `true`.
-    pub(super) fn claim(&self, id: BlobId) -> bool {
+    /// What has to be done for this chunk. For each chunk that is not stored, only one caller
+    /// gets [`Claim::Store`].
+    pub(super) fn claim(&self, id: BlobId) -> Claim {
         let mut state = self.lock();
-        !state.session.contains(&id) && state.in_flight.insert(id)
+        if state.session.stored_before(&id) {
+            Claim::Reused
+        } else if !state.session.contains(&id) && state.in_flight.insert(id) {
+            Claim::Store
+        } else {
+            Claim::Duplicate
+        }
     }
 
     fn put(&self, blob: CompressedBlob, cancel: &CancelToken) -> Result<(), Error> {
@@ -58,14 +64,31 @@ impl<'r> ChunkStore<'r> {
 
 const NOT_POISONED: &str = "no thread panics while it uses the session";
 
+/// The answer to [`ChunkStore::claim`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Claim {
+    /// The caller has to compress the chunk and hand it to the writer.
+    Store,
+    /// It was stored before this run.
+    Reused,
+    /// This run has stored it or is about to.
+    Duplicate,
+}
+
+/// What the writer has to do for a chunk besides entering it in the region map.
+pub(super) enum Action {
+    Store(CompressedBlob),
+    CountReused,
+    Nothing,
+}
+
 /// How one chunk is stored.
 pub(super) struct Finished {
     pub(super) region: Arc<Region>,
     /// Position in the region.
     pub(super) slot: usize,
     pub(super) chunk: Chunk,
-    /// Present if this chunk must be stored.
-    pub(super) new: Option<CompressedBlob>,
+    pub(super) action: Action,
 }
 
 /// The only writer to the repository. Chunks may arrive in any order.
@@ -83,6 +106,8 @@ pub(super) struct Stored {
     pub(super) map_ids: BTreeMap<RegionKey, BlobId>,
     /// Size of their used units.
     pub(super) used_bytes: u64,
+    /// References of the chunks to data blobs that were stored before this run.
+    pub(super) reused_chunks: u64,
 }
 
 /// The chunks of a region of which not all have arrived.
@@ -107,10 +132,12 @@ impl<'a, 'r> Writer<'a, 'r> {
             region,
             slot,
             chunk,
-            new,
+            action,
         } = finished;
-        if let Some(blob) = new {
-            self.store.put(blob, self.cancel)?;
+        match action {
+            Action::Store(blob) => self.store.put(blob, self.cancel)?,
+            Action::CountReused => self.stored.reused_chunks += 1,
+            Action::Nothing => {}
         }
         let incomplete = self.incomplete.entry(region.key).or_insert_with(|| {
             let missing = region.chunks().len();
@@ -158,13 +185,13 @@ mod tests {
         let blob = |raw| Blob::new(BlobType::Data, raw, ChunkSize::DEFAULT).unwrap();
         let (first, second) = (blob(b"first"), blob(b"second"));
 
-        assert!(store.claim(first.id()));
-        assert!(!store.claim(first.id()), "in flight");
-        assert!(store.claim(second.id()));
+        assert_eq!(store.claim(first.id()), Claim::Store);
+        assert_eq!(store.claim(first.id()), Claim::Duplicate, "in flight");
+        assert_eq!(store.claim(second.id()), Claim::Store);
 
         let record = first.compress_owned();
         store.put(record, &CancelToken::default()).unwrap();
-        assert!(!store.claim(first.id()), "stored");
+        assert_eq!(store.claim(first.id()), Claim::Duplicate, "stored");
         assert!(store.lock().in_flight.iter().eq([&second.id()]));
     }
 }

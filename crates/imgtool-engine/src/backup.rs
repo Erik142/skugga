@@ -27,6 +27,7 @@ use crate::source::BlockSource;
 use partitions::{Planned, plan};
 use pipeline::Pipeline;
 use region::regions;
+use store::Stored;
 
 const MAX_LABEL_LEN: usize = 1024;
 
@@ -86,7 +87,7 @@ impl Backup<'_> {
         let layout = DiskLayout::read(self.source, self.options.sector_size)?;
 
         let (mut planned, mut warnings) = plan(self.source, &layout.gpt)?;
-        let (session, used) = self.store(&mut planned, &layout.gpt, workers)?;
+        let (session, results) = self.store(&mut planned, &layout.gpt, workers)?;
         warnings.extend(damaged_indexes(&session));
         let stored = session.report();
         let total = stored_len(&planned);
@@ -101,7 +102,7 @@ impl Backup<'_> {
             .map_err(|source| Error::Source { offset: 0, source })?;
 
         let statistics = Statistics {
-            used,
+            used: results.used_bytes,
             new_raw: stored.raw_bytes,
             new_stored: stored.stored_bytes,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -119,18 +120,19 @@ impl Backup<'_> {
         Ok(Report {
             bytes_outside_partitions: outside,
             warnings,
+            reused_chunks: results.reused_chunks,
             ..report(backup_id, &stored, &statistics)
         })
     }
 
     /// Stores the content of all streams and adds the ids of their region maps to them. Returns
-    /// the session for the commit, and the size of all used units.
+    /// the session for the commit, and what the writer counted.
     fn store(
         &self,
         planned: &mut [Planned],
         gpt: &Gpt,
         workers: NonZeroUsize,
-    ) -> Result<(Session<'_>, u64), Error> {
+    ) -> Result<(Session<'_>, Stored), Error> {
         let chunk_size = ChunkSize::new(self.repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size");
         let pipeline = Pipeline {
@@ -142,10 +144,10 @@ impl Backup<'_> {
         let session = self.repository.start_session(&SessionOptions::default())?;
         let regions = regions(self.source, planned, gpt.sector_size.bytes(), chunk_size);
         let (session, stored) = pipeline.run(session, regions)?;
-        for (region, map_id) in stored.map_ids {
-            planned[region.stream].stream.map_ids.push(map_id);
+        for (region, map_id) in &stored.map_ids {
+            planned[region.stream].stream.map_ids.push(*map_id);
         }
-        Ok((session, stored.used_bytes))
+        Ok((session, stored))
     }
 }
 
