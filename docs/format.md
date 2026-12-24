@@ -24,10 +24,34 @@ File names are lowercase hex of the random 128-bit object id. Readers accept onl
 | Choice | Reason |
 |---|---|
 | **Fixed-size chunks**, aligned to the start of the partition; default 256 KiB, 64 KiB to 4 MiB per repository | Content-defined chunking helps when bytes are *inserted* and later data shifts. On a volume, clusters are overwritten in place and never shift. Fixed chunks also give direct positional lookup, parallel hashing and a simpler parser. Cost: a file moved by defragmentation is stored again unless its new position has the same alignment |
-| 256 KiB default | Smaller finds finer changes, larger shrinks the index. Per TiB of unique data: 64 KiB = 16.8 M chunks, 256 KiB = 4.2 M, 1 MiB = 1.0 M. To be measured in M2 |
+| 256 KiB default | Smaller finds finer changes, larger shrinks the index. Per TiB of unique data: 64 KiB = 16.8 M chunks, 256 KiB = 4.2 M, 1 MiB = 1.0 M. Measured in M2, see below |
 | **BLAKE3-256** | Fast on all cores, 128-bit collision resistance (256-bit output), and has a keyed mode for encryption later |
 | **zstd level 3**, or stored raw if that is not smaller | Good ratio at high speed. The level is a writer choice, not part of the format |
 | Manifest points to **map blobs** | A flat list of ids would cost 128 MiB per backup per TiB. Splitting it into content-addressed regions keeps each manifest complete while unchanged regions are stored once. No backup depends on another backup |
+
+### Chunk size measurement (M2)
+
+**Synthetic figures.** They only compare the chunk sizes with each other and predict nothing about a real volume. The measurement is to be repeated on a real volume in M3, before the format freezes.
+
+The image is a GPT disk with 512-byte sectors and one 4 GiB partition of an unknown type, so all of it is stored. The partition is filled with pieces of 4 KiB to just under 4 MiB (multiples of 4 KiB; each of the ten ranges from one power of two to the next is equally likely). By number of pieces, 30 % are zeros, 30 % words from a list of 16, 30 % random bytes and 10 % copies of earlier content from a random 4 KiB position. Then 1 % of the 4 KiB blocks, chosen at random over the whole partition, are overwritten with random bytes (10,485 blocks, 41 MiB), and the image is backed up again. Random numbers come from fixed seeds. The program is `crates/imgtool-engine/examples/chunk_sizes.rs`:
+
+```
+cargo run --release --locked -p imgtool-engine --example chunk_sizes
+```
+
+| Chunk size | Run | New data chunks | Index bytes added | Stored bytes added (packs) | Run time |
+|---|---|---|---|---|---|
+| 64 KiB | first | 45,512 | 2,188,592 | 1,710,926,936 (1,632 MiB) | 2.4 to 3.1 s |
+| 256 KiB | first | 12,154 | 585,104 | 1,709,518,056 (1,630 MiB) | 2.4 to 2.7 s |
+| 1 MiB | first | 3,483 | 168,320 | 1,707,006,152 (1,628 MiB) | 1.5 to 2.6 s |
+| 64 KiB | after 1 % changes | 9,721 | 469,952 | 284,712,568 (272 MiB) | 0.9 to 1.2 s |
+| 256 KiB | after 1 % changes | 7,751 | 373,344 | 845,909,880 (807 MiB) | 1.1 to 1.5 s |
+| 1 MiB | after 1 % changes | 3,790 | 182,992 | 1,614,514,600 (1,540 MiB) | 1.4 to 1.9 s |
+
+Run times are the range of three runs of the program on an Apple M1 Max (10 workers, 32 GiB, macOS 27.2.1, internal SSD), from opening the image to the end of the commit. The image had just been written, so it was most likely read from the page cache: the times leave out the cost of reading a disk.
+
+- In the first run the chunk size changes the stored bytes by less than 0.3 %, and the index by a factor of 13.
+- After the changes, 64 KiB adds about a third of what 256 KiB adds, and 1 MiB nearly twice as much. Changes scattered evenly are hard on large chunks; changes that lie close together would narrow the difference.
 
 ## 3. Common file header (64 bytes)
 

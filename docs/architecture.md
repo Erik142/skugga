@@ -49,7 +49,7 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 |---|---|---|
 | `BlockSource` | `size()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
 | `BlockTarget` | `BlockSource` + `write_at`, `flush` | memory, raw image file (M2, regular files only); guarded disk (M3, section 9) |
-| `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M2), VSS (M3) |
+| `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
 | `Storage` | `create_tmp`, `publish(tmp, final)`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
@@ -104,7 +104,9 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{state}`. No strings to parse, no panics on bad input.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`. No strings to parse, no panics on bad input.
+- `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it.
+- CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty); 3 damaged or missing repository data; 4 repository locked.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
 
 ## 7. Repository commit protocol
@@ -206,6 +208,7 @@ Requester: backup context (non-persistent, so Windows removes the snapshot when 
 | On and locked | Refused with `EncryptedVolume`. The user may exclude the volume explicitly |
 | Conversion in progress | Refused |
 
+- A BitLocker partition in an image file is refused with `EncryptedVolume` before anything is stored, and so is the backup of the whole image. Excluding partitions comes in M3.
 - Home editions are affected too: device encryption is available on all Windows editions **[V]** ([docs](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/)).
 - The user must re-enable BitLocker after a restore; old recovery keys do not apply to the restored volume. Windows may re-encrypt automatically on eligible devices **[U]**.
 - Raw ciphertext imaging is not offered: ciphertext neither compresses nor exposes free space. The format reserves a code for it.

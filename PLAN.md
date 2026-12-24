@@ -865,7 +865,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-cli`
 - Gate: host    Risk/notes: none.
 
-#### T-35 — Chunk size measurement, documents and close          [ ] todo
+#### T-35 — Chunk size measurement, documents and close          [x] done
 - Type: docs
 - Requirements: FR-20, NFR-02, NFR-03, NFR-04
 - Agent: implementer    Priority: P1    Size: M    Parallel group: -
