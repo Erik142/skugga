@@ -492,7 +492,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-format --test manifest_gpt`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`
 - Gate: host    Risk/notes: the golden repository must pass without being regenerated again.
 
-#### T-19 — Recognise the file system of a partition          [ ] todo
+#### T-19 — Recognise the file system of a partition          [x] done
 - Type: slice
 - Requirements: FR-07, FR-13
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
