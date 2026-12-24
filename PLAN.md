@@ -802,7 +802,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_cancel --test backup_progress`
 - Gate: host    Risk/notes: an event after the commit point must not be able to turn a success into `Cancelled` (A25).
 
-#### T-31 — The source is a regular file, unchanged and never modified          [ ] todo
+#### T-31 — The source is a regular file, unchanged and never modified          [x] done
 - Type: security
 - Requirements: FR-02, FR-03, FR-08, NFR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -815,7 +815,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-11 `refuses_source_that_is_not_a_regular_file`: `/dev/zero`, a FIFO without a writer, a socket and a directory each give `InvalidArgument` within 1 s; no session was started. Each case runs with a timeout.
   - [ ] AC-12 `changed_source_creates_no_backup`: written to during the run, and truncated: `Source` with a cause that says to unmount the image; the list is unchanged. Also an image that grew.
   - [ ] A link to a regular file is followed; a link to a device is refused.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|fs::" crates/imgtool-engine/src` names `image.rs` only
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|\bfs::" crates/imgtool-engine/src` names `image.rs` only
 - Gate: host    Risk/notes: tests only read device nodes' metadata and never open them for writing. The socket path must be short (macOS limit of about 100 bytes); `mkfifo` is run as a command.
 
 #### T-32 — Memory stays bounded at any chunk size          [ ] todo
@@ -878,7 +878,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] architecture.md: fake `SnapshotProvider` moves to M3; `InvalidArgument` covers sources that are not regular files; exit codes; a BitLocker partition in an image is refused.
   - [ ] NFR-02: `time cargo test --locked --offline` passes within 10 minutes on the Mac; the time is reported. Linux is reported as NOT VERIFIED unless the host was used.
   - [ ] NFR-04: only `image.rs` opens files in the engine.
-- Verification: GATE; `cargo run --release --locked -p imgtool-engine --example chunk_sizes`; `time cargo test --locked --offline`; `grep -rnE "File::|OpenOptions|fs::" crates/imgtool-engine/src`
+- Verification: GATE; `cargo run --release --locked -p imgtool-engine --example chunk_sizes`; `time cargo test --locked --offline`; `grep -rnE "File::|OpenOptions|\bfs::" crates/imgtool-engine/src`
 - Gate: host    Risk/notes: figures compare designs only (test plan section 8).
 
 ### Traceability

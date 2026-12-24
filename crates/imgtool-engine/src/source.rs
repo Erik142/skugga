@@ -10,7 +10,7 @@ pub trait BlockSource {
     /// In bytes.
     fn size(&self) -> u64;
 
-    /// Fills `buf` from `offset`, or fails with `UnexpectedEof` if the source ends before.
+    /// Fills `buf` from `offset`. It fails if the source ends before.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
     /// Fails if the content may have changed since the source was opened. The default is for

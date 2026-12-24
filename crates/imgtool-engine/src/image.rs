@@ -38,6 +38,12 @@ impl ImageFile {
             opened_as: FileState::new(&metadata).map_err(failed)?,
         })
     }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let mut file = self.file.borrow_mut();
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
 }
 
 impl BlockSource for ImageFile {
@@ -46,9 +52,9 @@ impl BlockSource for ImageFile {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut file = self.file.borrow_mut();
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buf)
+        // An image that was cut off has changed. That says more than where it now ends.
+        self.read_exact_at(offset, buf)
+            .map_err(|error| self.check_unchanged().err().unwrap_or(error))
     }
 
     fn check_unchanged(&self) -> io::Result<()> {
