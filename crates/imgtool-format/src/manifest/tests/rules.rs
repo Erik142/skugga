@@ -146,7 +146,8 @@ fn region_count_follows_length_and_content() {
             c.streams[0].map_ids.push(BlobId::from_bytes([0; 32]));
         }),
         ("map id but not stored", |c| {
-            c.streams[0].content = StreamContent::NotStored
+            c.streams[0].content = StreamContent::NotStored;
+            c.streams[0].consistency = Consistency::NotApplicable;
         }),
     ]);
     assert_all_accepted(&[("not stored", |c| {
@@ -154,6 +155,28 @@ fn region_count_follows_length_and_content() {
         c.streams[0].consistency = Consistency::NotApplicable;
         c.streams[0].map_ids.clear();
     })]);
+}
+
+#[test]
+fn stream_that_is_not_stored_has_no_consistency() {
+    fn omit_first(c: &mut ManifestContent, consistency: Consistency) {
+        c.streams[0].content = StreamContent::NotStored;
+        c.streams[0].consistency = consistency;
+        c.streams[0].map_ids.clear();
+    }
+    assert_all_refused(&[
+        ("snapshot", |c| omit_first(c, Consistency::Vss)),
+        ("locked", |c| omit_first(c, Consistency::Locked)),
+        ("read twice", |c| omit_first(c, Consistency::StableRead)),
+        ("volume", |c| {
+            make_volume(c);
+            omit_first(c, Consistency::Locked);
+        }),
+        ("image", |c| {
+            make_image(c);
+            omit_first(c, Consistency::UnchangedFile);
+        }),
+    ]);
 }
 
 #[test]

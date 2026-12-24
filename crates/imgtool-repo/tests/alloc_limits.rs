@@ -4,6 +4,10 @@
 
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;
+#[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
+mod gpt_builder;
+
+gpt_builder::define_with_tables!();
 
 use counting_alloc::{live_bytes, peak_bytes, reset_peak};
 use imgtool_format::FormatError;
@@ -12,8 +16,9 @@ use imgtool_format::config::{ChunkSize, Config};
 use imgtool_format::header::{FileHeader, FileKind, HEADER_LEN, ObjectId, TRAILER_LEN, seal};
 use imgtool_format::index::{Index, IndexedPack};
 use imgtool_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent, OmitReason,
-    OmittedRange, OmittedRanges, PartitionStyle, SourceKind, Stream, StreamContent,
+    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, Manifest, ManifestContent,
+    OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RawExtent, SourceKind, Stream,
+    StreamContent,
 };
 use imgtool_format::pack::{FOOTER_LEN, PackEntry, PackOutline, encode_tail};
 use imgtool_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
@@ -152,13 +157,13 @@ fn stream(len: u64) -> Stream {
     }
 }
 
-fn manifest(stream_len: u64, omitted: usize) -> Vec<u8> {
+fn volume(stream_len: u64, omitted: usize) -> ManifestContent {
     let range = OmittedRange {
         offset: 0,
         len: 1,
         reason: OmitReason::PageFile,
     };
-    let content = ManifestContent {
+    ManifestContent {
         info: BackupInfo {
             created: 0,
             source: SourceKind::Volume,
@@ -181,10 +186,81 @@ fn manifest(stream_len: u64, omitted: usize) -> Vec<u8> {
             ranges: vec![range; omitted],
         }],
         statistics: None,
+    }
+}
+
+fn encoded(content: ManifestContent) -> Vec<u8> {
+    let manifest = Manifest::new(REPOSITORY, OBJECT, content, CHUNK);
+    manifest.unwrap().encode()
+}
+
+fn manifest(stream_len: u64, omitted: usize) -> Vec<u8> {
+    encoded(volume(stream_len, omitted))
+}
+
+/// As many entries as a table of 1 MiB can hold.
+const TABLE_ENTRIES: u32 = 8184;
+
+/// A disk with 128 partitions of 4 KiB and tables of [`TABLE_ENTRIES`].
+fn disk() -> ManifestContent {
+    let mut content = volume(4096, 0);
+    content.info.source = SourceKind::Disk;
+    content.disk.partition_style = PartitionStyle::Gpt;
+    content.disk.total_sectors = 1 << 20;
+    content.omitted.clear();
+    let partition = |index| Stream {
+        index,
+        partition_number: index + 1,
+        type_guid: [5; 16],
+        first_lba: 4096 + u64::from(index) * 8,
+        ..stream(4096)
     };
-    Manifest::new(REPOSITORY, OBJECT, content, CHUNK)
-        .unwrap()
-        .encode()
+    content.streams = (0..128).map(partition).collect();
+    with_tables(&mut content, TABLE_ENTRIES);
+    assert_eq!(content.raw_extents[0].bytes.len(), MIB);
+    content
+}
+
+/// Replaces the tables by valid ones with the largest number of used entries.
+fn with_full_tables(mut file: Vec<u8>, content: &ManifestContent) -> Vec<u8> {
+    let entry = |index: u32| {
+        let lba = 4096 + u64::from(index);
+        Some(gpt_builder::Entry {
+            type_guid: [5; 16],
+            guid: [0; 16],
+            first_lba: lba,
+            last_lba: lba,
+            attributes: 0,
+            name: [0; 72],
+        })
+    };
+    let entries = (0..TABLE_ENTRIES).map(entry).collect();
+    let mut image = gpt_builder::GptImage::new(512, content.disk.total_sectors, entries);
+    image.disk_guid = content.disk.guid;
+    image.entry_count = TABLE_ENTRIES;
+    for (extent, (_, full)) in content.raw_extents.iter().zip(image.extents()) {
+        let old = &extent.bytes;
+        let mut windows = file.windows(old.len());
+        let start = windows.position(|window| window == old).unwrap();
+        file[start..start + full.len()].copy_from_slice(&full);
+    }
+    file.truncate(file.len() - TRAILER_LEN);
+    seal(&mut file);
+    file
+}
+
+fn partition_table_cases() {
+    let content = disk();
+    let file = encoded(content.clone());
+    valid("partition tables of 1 MiB", &file, parse_manifest);
+
+    let file = with_full_tables(file, &content);
+    let case = "8184 partitions";
+    let used = peak_of(case, bound(&file), || {
+        let detail = "more than 128 partitions";
+        assert_eq!(parse_manifest(&file), Err(FormatError::Corrupt { detail }));
+    });
+    println!("{case}: file {} bytes, peak {used}", file.len());
 }
 
 /// The start of a manifest up to a section that lies about its content.
@@ -319,6 +395,7 @@ fn decompression_cases() {
 fn parsing_allocation_is_bounded() {
     index_cases();
     manifest_cases();
+    partition_table_cases();
     config_case();
     pack_cases();
     region_map_cases();

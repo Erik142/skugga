@@ -1,13 +1,13 @@
 //! Rules a manifest must keep beyond the types of its fields, for writing and reading alike.
 
 use super::{
-    BackupInfo, Consistency, Disk, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
+    BackupInfo, Consistency, Disk, ExtentRole, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
     PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
 };
 use crate::config::ChunkSize;
+use crate::gpt::{DiskSize, Gpt, Partition, SectorSize};
 use crate::region_map::region_len;
 
-const MAX_RAW_EXTENTS: usize = 2;
 const MAX_RAW_EXTENT_LEN: usize = 1 << 20;
 const MAX_STREAMS: usize = 128;
 const MAX_STREAM_LEN: u64 = 64 << 40;
@@ -17,10 +17,8 @@ type Check = Result<(), &'static str>;
 
 pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check {
     let disk = &content.disk;
-    require(
-        matches!(disk.logical_sector_size, 512 | 4096),
-        "logical sector size is neither 512 nor 4096",
-    )?;
+    let sector_size = SectorSize::new(disk.logical_sector_size)
+        .ok_or("logical sector size is neither 512 nor 4096")?;
     let disk_len = disk
         .total_sectors
         .checked_mul(disk.logical_sector_size.into())
@@ -34,7 +32,17 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
         stream_size(stream, disk, chunk_size)?;
     }
     stream_list(&content.streams, disk, disk_len)?;
-    omitted(&content.omitted, &content.streams)
+    omitted(&content.omitted, &content.streams)?;
+    match disk.partition_style {
+        PartitionStyle::None => require(
+            content.raw_extents.is_empty(),
+            "a volume has no raw extents",
+        ),
+        PartitionStyle::Gpt => {
+            let len = disk_len;
+            partition_table(content, DiskSize { sector_size, len })
+        }
+    }
 }
 
 fn strings(info: &BackupInfo) -> Check {
@@ -59,24 +67,26 @@ fn source_kind(content: &ManifestContent) -> Check {
     )
 }
 
-/// Every stored stream of an image file has the consistency that only image files have.
+/// Every stored stream of an image file has the consistency that only image files have. A stream
+/// that is not stored has none.
 fn consistency(content: &ManifestContent) -> Check {
     let is_image = content.info.source == SourceKind::ImageFile;
-    let mut streams = content.streams.iter();
-    require(
-        streams.all(|stream| match stream.consistency {
-            Consistency::UnchangedFile => is_image,
-            Consistency::NotApplicable
-            | Consistency::Vss
-            | Consistency::Locked
-            | Consistency::StableRead => !is_image || stream.content == StreamContent::NotStored,
-        }),
-        "consistency does not match the source kind",
-    )
+    for stream in &content.streams {
+        match stream.content {
+            StreamContent::NotStored => require(
+                stream.consistency == Consistency::NotApplicable,
+                "stream that is not stored has a consistency",
+            )?,
+            StreamContent::AllSectors | StreamContent::UsedUnits => require(
+                (stream.consistency == Consistency::UnchangedFile) == is_image,
+                "consistency does not match the source kind",
+            )?,
+        }
+    }
+    Ok(())
 }
 
 fn raw_extents(extents: &[RawExtent], disk_len: u64) -> Check {
-    require(extents.len() <= MAX_RAW_EXTENTS, "too many raw extents")?;
     for extent in extents {
         require(
             extent.bytes.len() <= MAX_RAW_EXTENT_LEN,
@@ -95,6 +105,10 @@ fn stream_size(stream: &Stream, disk: &Disk, chunk_size: ChunkSize) -> Check {
     require(
         stream.len.is_multiple_of(disk.logical_sector_size.into()),
         "stream length is not a multiple of the sector size",
+    )?;
+    require(
+        stream.allocation_unit.bytes() >= disk.logical_sector_size,
+        "allocation unit is smaller than the logical sector size",
     )?;
     let regions = match stream.content {
         StreamContent::AllSectors | StreamContent::UsedUnits => {
@@ -159,6 +173,67 @@ fn omitted(omitted: &[OmittedRanges], streams: &[Stream]) -> Check {
         )?;
     }
     Ok(())
+}
+
+/// The tables in the raw extents are valid and say the same as the disk and the streams. As
+/// they overlap no partition, the raw extents overlap no stream.
+fn partition_table(content: &ManifestContent, size: DiskSize) -> Check {
+    let extents = &content.raw_extents;
+    let of_role = |role| extents.iter().find(|extent| extent.role == role);
+    let (Some(primary), Some(backup), 2) = (
+        of_role(ExtentRole::Primary),
+        of_role(ExtentRole::Backup),
+        extents.len(),
+    ) else {
+        return Err("a GPT disk needs one raw extent of each role");
+    };
+    let gpt = Gpt::parse(size, primary, backup).map_err(|error| error.detail())?;
+    require(
+        content.disk.guid == gpt.disk_guid,
+        "disk GUID differs from the partition table",
+    )?;
+    require(
+        content.disk.partition_count as usize == gpt.partitions.len(),
+        "partition count differs from the partition table",
+    )?;
+
+    // Both by ascending number, which also finds a number that two streams share.
+    let mut streams: Vec<_> = content.streams.iter().collect();
+    streams.sort_unstable_by_key(|stream| stream.partition_number);
+    let numbers = streams.iter().map(|stream| stream.partition_number);
+    require(
+        numbers.eq(gpt.partitions.iter().map(|entry| entry.number)),
+        "partition numbers differ from the partition table",
+    )?;
+    let mut pairs = streams.into_iter().zip(&gpt.partitions);
+    pairs.try_for_each(|(stream, entry)| table_entry(stream, entry))
+}
+
+fn table_entry(stream: &Stream, entry: &Partition) -> Check {
+    require(
+        stream.type_guid == entry.type_guid,
+        "partition type differs from the partition table",
+    )?;
+    require(
+        stream.partition_guid == entry.guid,
+        "partition GUID differs from the partition table",
+    )?;
+    require(
+        stream.attributes == entry.attributes,
+        "partition attributes differ from the partition table",
+    )?;
+    require(
+        stream.name == entry.name,
+        "partition name differs from the partition table",
+    )?;
+    require(
+        stream.first_lba == entry.first_lba,
+        "first LBA differs from the partition table",
+    )?;
+    require(
+        stream.len == entry.len,
+        "stream length differs from the partition table",
+    )
 }
 
 fn is_inside(offset: u64, len: u64, total: u64) -> bool {

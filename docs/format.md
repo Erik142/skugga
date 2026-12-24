@@ -150,7 +150,7 @@ Header (64; object id = backup id) · sections · trailer (40).
 |---|---|---|---|
 | 1 | Backup info | yes | 1 |
 | 2 | Disk | yes | 1 |
-| 3 | Raw extent | yes | 0 to 2 |
+| 3 | Raw extent | yes | One of each role for GPT, else none |
 | 4 | Stream | yes | 1 to 128 |
 | 5 | Omitted ranges | no | 0 to 1 per stream |
 | 6 | Statistics | no | 0 to 1 |
@@ -162,30 +162,39 @@ Header (64; object id = backup id) · sections · trailer (40).
 | Off | Size | Field |
 |---|---|---|
 | 0 | 4 | Logical sector size: 512 or 4096 |
-| 4 | 4 | Physical sector size |
+| 4 | 4 | Physical sector size; equals the logical one if unknown, as for image files |
 | 8 | 8 | Total sectors |
 | 16 | 1 | Partition style: 0 none (volume backup), 1 GPT; 2 reserved for MBR |
 | 17 | 7 | Reserved |
 | 24 | 16 | Disk GUID |
-| 40 | 4 | Partition count |
+| 40 | 4 | Partition count. For GPT: number of used entries = number of streams |
 | 44 | 4 | Reserved |
 
-**Raw extent**: disk offset u64 · length u32 · role u32 (1 = protective MBR, primary GPT header and entries; 2 = backup GPT) · bytes. Kept verbatim so that restore reproduces the original table. If it disagrees with the stream sections, the manifest is rejected.
+**Raw extent**: disk offset u64 · length u32 · role u32 (1 = protective MBR, primary GPT header and entries; 2 = backup GPT) · bytes. Kept verbatim so that restore reproduces the original table.
+
+An extent consists of whole sectors. The primary starts at offset 0 and ends with the sector that holds the end of the entries; the backup runs from the start of its entries to the end of the sector with its header. The backup need not be at the end of the disk.
+
+A manifest with partition style GPT is rejected, when writing and when reading, unless all of this holds:
+
+- There is exactly one raw extent of each role. Together they are a valid GPT for the recorded disk size and sector size: protective MBR, both headers with correct checksums and positions, headers that agree with each other, and partitions inside the usable range that overlap neither each other nor the tables.
+- The disk GUID equals the one in the tables.
+- The partition count, the number of used entries and the number of streams are equal. Each stream has the number of a different entry and the same type, GUID, attributes, name, first LBA and length.
+- Raw extents and streams do not overlap each other.
 
 **Stream** (one per partition or volume)
 
 | Off | Size | Field |
 |---|---|---|
 | 0 | 4 | Stream index |
-| 4 | 4 | Partition number; 0 for a volume backup |
+| 4 | 4 | Partition number: position in the entry array, from 1, unique; 0 for a volume backup |
 | 8 | 16 | Partition type GUID |
 | 24 | 16 | Unique partition GUID |
 | 40 | 8 | GPT attributes |
 | 48 | 8 | First LBA |
 | 56 | 8 | Length in bytes |
-| 64 | 4 | Allocation unit (cluster size): power of two, 512 to 2 MiB |
+| 64 | 4 | Allocation unit (cluster size): power of two, 512 to 2 MiB, at least the logical sector size |
 | 68 | 1 | Content: 1 all sectors, 2 used units only, 3 not stored; 4 reserved for BitLocker ciphertext |
-| 69 | 1 | Consistency: 0 n/a, 1 VSS, 2 locked, 3 stable double read, 4 image file whose size and modification time did not change during the backup. 4 is allowed only with source kind 3, and required there for stored streams |
+| 69 | 1 | Consistency: 0 n/a, 1 VSS, 2 locked, 3 stable double read, 4 image file whose size and modification time did not change during the backup. 4 is allowed only with source kind 3, and required there for stored streams. Content 3 has consistency 0 for every source kind |
 | 70 | 1 | Source encryption: 0 none, 1 was BitLocker and is stored decrypted, 255 unknown |
 | 71 | 1 | File system: 0 unknown, 1 NTFS, 2 FAT |
 | 72 | 72 | GPT partition name, UTF-16LE |

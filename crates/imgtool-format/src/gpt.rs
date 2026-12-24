@@ -36,6 +36,16 @@ pub enum GptError {
     },
 }
 
+impl GptError {
+    /// The reason without the table, for errors that hold only a fixed text.
+    pub(crate) const fn detail(self) -> &'static str {
+        match self {
+            Self::Unsupported { what } => what,
+            Self::Invalid { detail, .. } => detail,
+        }
+    }
+}
+
 /// Which of the two partition tables is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TableCopy {

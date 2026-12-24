@@ -476,7 +476,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test golden -- --ignored` (once, after removing the directory); `cargo test --locked -p imgtool-repo --test golden`; `cargo test --locked -p imgtool-format`
 - Gate: host    Risk/notes: regeneration replaces tracked files.
 
-#### T-18 — Reject a manifest that contradicts its partition table          [ ] todo
+#### T-18 — Reject a manifest that contradicts its partition table          [x] done
 - Type: slice
 - Requirements: FR-15, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

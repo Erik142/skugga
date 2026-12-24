@@ -1,6 +1,7 @@
 //! Backup manifests (format.md section 8).
 //!
-//! The raw extents are not compared with the streams yet: that needs a GPT parser.
+//! The partition tables in the raw extents of a disk are parsed and compared with the streams,
+//! for writing and reading alike. A restore can rely on it.
 
 mod check;
 mod codes;
@@ -49,7 +50,8 @@ pub type Guid = [u8; 16];
 pub struct ManifestContent {
     pub info: BackupInfo,
     pub disk: Disk,
-    /// At most two, inside the disk.
+    /// One of each role for a disk, none for a volume. The tables in them are valid and agree
+    /// with `disk` and `streams`.
     pub raw_extents: Vec<RawExtent>,
     /// One per partition or volume: 1 to 128, by ascending index, inside the disk and without
     /// overlap.
@@ -79,6 +81,7 @@ pub struct Disk {
     /// `None` for a volume backup and only then.
     pub partition_style: PartitionStyle,
     pub guid: Guid,
+    /// For a disk, the number of streams.
     pub partition_count: u32,
 }
 
@@ -95,7 +98,7 @@ pub struct RawExtent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
     pub index: u32,
-    /// 0 for a volume backup and only then.
+    /// Position in the entry array, from 1. 0 for a volume backup and only then.
     pub partition_number: u32,
     pub type_guid: Guid,
     pub partition_guid: Guid,
@@ -103,6 +106,7 @@ pub struct Stream {
     pub first_lba: u64,
     /// In bytes: a multiple of the logical sector size, up to 64 TiB.
     pub len: u64,
+    /// Not smaller than the logical sector size.
     pub allocation_unit: AllocationUnit,
     pub content: StreamContent,
     pub consistency: Consistency,
