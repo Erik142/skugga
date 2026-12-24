@@ -832,7 +832,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_memory -- --nocapture`; `/usr/bin/time -l` on the built test binary, maximum resident size reported
 - Gate: host    Risk/notes: generate chunks by copying a block and stamping a counter, or the unoptimised test is too slow. About 4 GiB of temporary disk, removed afterwards.
 
-#### T-33 — CLI: init, backup and list          [ ] todo
+#### T-33 — CLI: init, backup and list          [x] done
 - Type: slice
 - Requirements: FR-14, FR-15, FR-17, FR-19, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

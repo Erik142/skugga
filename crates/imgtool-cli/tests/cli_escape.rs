@@ -1,0 +1,72 @@
+//! Control characters are only printed in escaped form (image-backup FR-19).
+
+#[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
+mod gpt_builder;
+#[path = "../../imgtool-engine/tests/support/images.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod images;
+#[allow(dead_code, reason = "shared with other tests")]
+mod support;
+
+use support::{Run, Workspace};
+
+/// Escape sequences, line breaks, DEL and a C1 control sequence introducer.
+const HOSTILE: &str = "a\x1b[2J\x1b]0;title\x07\r\nfake line\t\x7f\u{9b}31m\u{85}z";
+const ESCAPED: &str = "a\\u{1b}[2J\\u{1b}]0;title\\u{7}\\r\\nfake line\\t\\u{7f}\\u{9b}31m\\u{85}z";
+
+/// Line ends are the only control characters.
+fn assert_clean(run: &Run) {
+    for text in [&run.stdout, &run.stderr] {
+        let dirty = text.chars().find(|&c| c.is_control() && c != '\n');
+        assert_eq!(dirty, None, "{run:?}");
+    }
+}
+
+#[test]
+fn cli_escapes_control_characters() {
+    let workspace = Workspace::new();
+    let image = workspace.image("disk.img");
+    workspace.run([&"init"]).succeeded();
+
+    let backup = workspace.run([&"backup", &image, &"--label", &HOSTILE]);
+    assert_clean(&backup.succeeded());
+    let list = workspace.run([&"list"]).succeeded();
+    assert_clean(&list);
+    assert_eq!(list.stdout.lines().count(), 1, "{list:?}");
+    assert!(list.stdout.contains(ESCAPED), "{list:?}");
+
+    // The default label comes from the file name, which can hold the same.
+    let named = workspace.image(&HOSTILE.replace("title", "name"));
+    assert_clean(&workspace.run([&"backup", &named]).succeeded());
+    let list = workspace.run([&"list"]).succeeded();
+    assert_clean(&list);
+    assert_eq!(list.stdout.lines().count(), 2, "{list:?}");
+
+    // Errors that repeat what was given.
+    let usage = [
+        workspace.run([&"backup", &image, &HOSTILE]),
+        workspace.run([&HOSTILE]),
+        workspace.run([&"backup", &image, &"--sector-size", &HOSTILE]),
+    ];
+    for run in usage {
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert_clean(&run);
+        assert!(run.stderr.contains("\\u{1b}"), "{run:?}");
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    }
+}
+
+#[test]
+fn usage_errors_and_help_keep_their_lines() {
+    let workspace = Workspace::new();
+
+    let unknown = workspace.run([&"list", &"--nonsense"]);
+    assert_eq!(unknown.code, Some(2), "{unknown:?}");
+    assert!(unknown.stderr.lines().count() > 1, "{unknown:?}");
+    assert_clean(&unknown);
+
+    let help = workspace.run([&"--help"]).succeeded();
+    assert!(help.stdout.lines().count() > 3, "{help:?}");
+    assert_eq!(help.stderr, "");
+    assert_clean(&help);
+}
