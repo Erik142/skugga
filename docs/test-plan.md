@@ -95,7 +95,7 @@ Samba on the Linux host stands in for TrueNAS. A final manual run against the re
 | 5 Clone | Round trip; second clone writes only differing chunks (counted); target altered between runs is repaired; interruption; boot | T1, T4, T5 | Clone boots; write count as expected |
 | 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network | T5 | End-to-end recovery without Windows |
 
-Open item for M2: NTFS test images need tooling to create and populate them. `mkntfs` is not on the Mac, and nothing is installed without the user's approval. How the fixtures are made (on the Linux host, in the Windows VM, or committed images) is undecided.
+NTFS test images for M2 are committed under `crates/imgtool-engine/tests/data/ntfs`, each with its `$Bitmap` and a record of cluster size, cluster count and serial number. `tools/make-ntfs-fixtures.sh` made them with ntfs-3g in a throwaway Debian container; the tests need neither. Volumes formatted by Windows follow in M3.
 
 ## 8. What this plan cannot prove
 

@@ -1,0 +1,3 @@
+cluster_size=65536
+cluster_count=2047
+serial_number=F3E1D2C3B4A59683

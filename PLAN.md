@@ -250,7 +250,7 @@ Without commits, run T-01 to T-12 in id order.
 - Verification: GATE; `cargo test --locked -p imgtool-format --test conformance`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`; `git status --porcelain crates/imgtool-repo/tests/data` is unchanged by a test run
 - Gate: host    Risk/notes: the golden repository holds small synthetic data only; git does not keep its empty directories.
 
-#### T-12 — Fuzz all M1 parsers and close the milestone          [x] done (30 min fuzz rerun outstanding)
+#### T-12 — Fuzz all M1 parsers and close the milestone          [x] done
 - Type: security
 - Requirements: FR-18, NFR-03, NFR-04, NFR-05, NFR-06
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -319,6 +319,7 @@ Without commits, run T-01 to T-12 in id order.
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-23: plan created, 12 tasks, all todo.
 - 2026-12-23: T-07, T-09, T-12 markers corrected after final M1 QA; the 30 min fuzz rerun after the parse_sealed change is outstanding.
+- 2026-12-24: the seven M1 fuzz targets ran 1800 s each at 208c8bc with no finding.
 
 ### Format gaps to settle before the M3 freeze (from T-03)
 - Say whether region map "bitmap length" counts padding (implemented: no).
@@ -408,7 +409,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_layout`
 - Gate: host    Risk/notes: the builder computes its CRC32 itself (A19).
 
-#### T-14 — NTFS fixtures F1 to F6 from ntfs-3g          [ ] todo
+#### T-14 — NTFS fixtures F1 to F6 from ntfs-3g          [x] done
 - Type: enabling (enables AC-08; the only reference that does not come from our own code)
 - Requirements: NFR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
