@@ -1,9 +1,13 @@
 //! The boot sector.
 
+use std::ops::Range;
+
 use imgtool_format::gpt::SectorSize;
 
 const BYTES_PER_SECTOR: usize = 11;
 const SECTORS_PER_CLUSTER: usize = 13;
+const TOTAL_SECTORS: usize = 40;
+const MFT_CLUSTER: usize = 48;
 const CLUSTERS_PER_RECORD: usize = 64;
 const SERIAL_NUMBER: usize = 72;
 
@@ -48,7 +52,59 @@ impl NtfsBoot {
     }
 }
 
-fn field<const N: usize>(sector: &[u8], offset: usize) -> Option<[u8; N]> {
+/// Where a volume and its `$MFT` are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    /// In bytes from the start of the source.
+    pub start: u64,
+    pub cluster_size: u64,
+    pub record_size: u64,
+    /// Whole clusters. They end inside the partition, so no position in them overflows.
+    pub cluster_count: u64,
+    /// The first cluster of `$MFT`. The first record lies inside the volume.
+    mft_cluster: u64,
+}
+
+impl Geometry {
+    /// `boot` is the parsed `sector`.
+    pub fn parse(
+        sector: &[u8],
+        boot: NtfsBoot,
+        partition: &Range<u64>,
+    ) -> Result<Self, &'static str> {
+        const CUT_OFF: &str = "the boot sector is cut off";
+        let bytes_per_sector = u16::from_le_bytes(field(sector, BYTES_PER_SECTOR).ok_or(CUT_OFF)?);
+        let total_sectors = u64::from_le_bytes(field(sector, TOTAL_SECTORS).ok_or(CUT_OFF)?);
+        let mft_cluster = u64::from_le_bytes(field(sector, MFT_CLUSTER).ok_or(CUT_OFF)?);
+
+        let cluster_size = u64::from(boot.cluster_size);
+        let record_size = u64::from(boot.record_size);
+        let len = total_sectors
+            .checked_mul(bytes_per_sector.into())
+            .filter(|&len| len <= partition.end.saturating_sub(partition.start))
+            .ok_or("the volume is larger than its partition")?;
+        let cluster_count = len / cluster_size;
+        mft_cluster
+            .checked_add(record_size.div_ceil(cluster_size))
+            .filter(|&end| end <= cluster_count)
+            .ok_or("$MFT starts outside the volume")?;
+        Ok(Self {
+            start: partition.start,
+            cluster_size,
+            record_size,
+            cluster_count,
+            mft_cluster,
+        })
+    }
+
+    /// Where the first record of `$MFT` is in the source, in bytes.
+    pub const fn first_record(&self) -> Range<u64> {
+        let start = self.start + self.mft_cluster * self.cluster_size;
+        start..start + self.record_size
+    }
+}
+
+pub(super) fn field<const N: usize>(sector: &[u8], offset: usize) -> Option<[u8; N]> {
     sector.get(offset..)?.first_chunk().copied()
 }
 

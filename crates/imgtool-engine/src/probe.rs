@@ -1,10 +1,12 @@
-//! Which file system a partition holds.
+//! Which file system a partition holds, and which parts of it are used.
 
 use std::ops::Range;
 
 use crate::Error;
+use crate::ntfs::bitmap::Failure;
 use crate::source::{BlockSource, read_range};
 
+pub use crate::ntfs::bitmap::UsedClusters;
 pub use crate::ntfs::boot::NtfsBoot;
 
 const BOOT_SECTOR_LEN: u64 = 512;
@@ -23,14 +25,58 @@ pub enum FileSystem {
 impl FileSystem {
     /// `partition` is its position in the source, in bytes.
     pub fn probe(source: &dyn BlockSource, partition: Range<u64>) -> Result<Self, Error> {
-        if partition.end.saturating_sub(partition.start) < BOOT_SECTOR_LEN {
-            return Ok(Self::Unknown);
-        }
-        let sector = read_range(source, partition.start..partition.start + BOOT_SECTOR_LEN)?;
-        Ok(match &sector[OEM_ID] {
-            b"NTFS    " => NtfsBoot::parse(&sector).map_or(Self::Unknown, Self::Ntfs),
+        let sector = read_boot_sector(source, &partition)?;
+        Ok(sector.map_or(Self::Unknown, |sector| Self::identify(&sector)))
+    }
+
+    /// `sector` has `BOOT_SECTOR_LEN` bytes.
+    fn identify(sector: &[u8]) -> Self {
+        match &sector[OEM_ID] {
+            b"NTFS    " => NtfsBoot::parse(sector).map_or(Self::Unknown, Self::Ntfs),
             b"-FVE-FS-" => Self::BitLocker,
             _ => Self::Unknown,
-        })
+        }
     }
+}
+
+/// Which parts of a partition have to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allocation {
+    /// Only these clusters.
+    Used(UsedClusters),
+    /// Everything, because there is no allocation data that can be trusted.
+    AllUsed { reason: &'static str },
+}
+
+impl Allocation {
+    /// `partition` is its position in the source, in bytes.
+    ///
+    /// A failed read is an error and never leads to [`Allocation::AllUsed`].
+    pub fn read(source: &dyn BlockSource, partition: Range<u64>) -> Result<Self, Error> {
+        let not_ntfs = Self::AllUsed {
+            reason: "the partition has no valid NTFS boot sector",
+        };
+        let Some(sector) = read_boot_sector(source, &partition)? else {
+            return Ok(not_ntfs);
+        };
+        let FileSystem::Ntfs(boot) = FileSystem::identify(&sector) else {
+            return Ok(not_ntfs);
+        };
+        match UsedClusters::read(source, &partition, &sector, boot) {
+            Ok(used) => Ok(Self::Used(used)),
+            Err(Failure::Doubt(reason)) => Ok(Self::AllUsed { reason }),
+            Err(Failure::Read(error)) => Err(error),
+        }
+    }
+}
+
+/// Returns `None` if the partition is too short to have one.
+fn read_boot_sector(
+    source: &dyn BlockSource,
+    partition: &Range<u64>,
+) -> Result<Option<Vec<u8>>, Error> {
+    if partition.end.saturating_sub(partition.start) < BOOT_SECTOR_LEN {
+        return Ok(None);
+    }
+    read_range(source, partition.start..partition.start + BOOT_SECTOR_LEN).map(Some)
 }

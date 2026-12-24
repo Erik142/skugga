@@ -508,7 +508,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_detect`
 - Gate: host    Risk/notes: cluster size comes from AC-08's reference in T-20.
 
-#### T-20 — Used clusters from `$Bitmap`, read piecewise          [ ] todo
+#### T-20 — Used clusters from `$Bitmap`, read piecewise          [x] done
 - Type: slice
 - Requirements: FR-07, FR-08, FR-09, FR-12, NFR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
