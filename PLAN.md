@@ -572,7 +572,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test disk_never_panic`; `cargo +nightly fuzz build`; `cargo +nightly fuzz run <target> -- -max_total_time=60`
 - Gate: host    Risk/notes: every crash gets a regression test.
 
-#### T-24 — 30-minute fuzz runs and close          [ ] todo
+#### T-24 — 30-minute fuzz runs and close          [x] done
 - Type: security
 - Requirements: NFR-02, NFR-03, NFR-04
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -638,3 +638,4 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-23: plan created, T-13 to T-24, all todo.
 - 2026-12-24: note for image-backup from T-21: only Allocation::read reports why an NTFS volume with impossible sizes is stored in full; call it for every partition.
+- 2026-12-24: T-24: all ten fuzz targets ran 1800 s with no finding; cargo test --offline passed in 77 s; fixtures 968 KiB; Linux not verified.
