@@ -5,9 +5,6 @@
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod backup_content;
-#[path = "support/backup_run.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod backup_run;
 #[path = "../../imgtool-repo/tests/common/mod.rs"]
 mod common;
 #[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
@@ -23,15 +20,19 @@ mod restore_run;
 mod restored_image;
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
-use backup_run::run;
 use common::fixture::{CHUNK_SIZE, create, packs};
 use common::indexes::assert_tidy;
 use common::pruned::{age_tombstones, prune};
 use common::verified::verify;
 use images::{Image, SECTOR, noise};
+use imgtool_engine::backup::{Backup, BackupOptions, Control};
+use imgtool_engine::report::Report;
 use imgtool_engine::source::MemorySource;
+use imgtool_repo::Repository;
+use imgtool_repo::cancel::CancelToken;
 use restore_run::restore_to;
 use restored_image::{Held, assert_same_image, expected};
 use tempfile::TempDir;
@@ -49,6 +50,21 @@ fn stored_bytes(root: &Path) -> u64 {
     packs(root).iter().map(|(len, _)| len).sum()
 }
 
+/// Backs up with one worker, so chunks are stored in the order of the image.
+fn back_up_in_order(image: &[u8], repository: &Repository) -> Report {
+    let source = MemorySource::new(image.to_vec());
+    let backup = Backup {
+        source: &source,
+        repository,
+        options: &BackupOptions::default(),
+        control: &Control {
+            progress: &|_| {},
+            cancel: &CancelToken::default(),
+        },
+    };
+    backup.run(NonZeroUsize::MIN).unwrap()
+}
+
 #[test]
 fn later_backups_survive_forgetting_the_first() {
     let first = noise(1, 9 * CHUNK);
@@ -61,7 +77,7 @@ fn later_backups_survive_forgetting_the_first() {
     let repository = create(root.path(), 3 * CHUNK_SIZE);
     let states = [first, second, third].map(state);
     let backups = states.each_ref().map(|(image, _)| {
-        let report = run(&MemorySource::new(image.clone()), &repository).unwrap();
+        let report = back_up_in_order(image, &repository);
         report.backup_id
     });
     let before = stored_bytes(root.path());

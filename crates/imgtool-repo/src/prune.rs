@@ -43,6 +43,9 @@ pub struct PruneReport {
     pub deleted: Vec<ObjectId>,
     /// The size of the deleted packs.
     pub bytes_freed: u64,
+    /// The size of the packs that a usable tombstone lists and a later call can delete. One without
+    /// which a backup is incomplete does not count.
+    pub bytes_waiting: u64,
     /// Packs that have a bad blob or cannot be read, in ascending order. One without which a backup
     /// is incomplete was not deleted.
     pub damaged: Vec<DamagedPack>,
@@ -73,15 +76,28 @@ impl Repository {
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
     pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
+        self.prune_as(Mode::Real, cancel)
+    }
+
+    /// Reports what [`prune`](Self::prune) would do now, without changing any file but those of the
+    /// locks. Takes the same locks, reads the same blobs and fails for the same reasons, except
+    /// those that only writing has, such as a full storage.
+    pub fn prune_dry_run(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
+        self.prune_as(Mode::Dry, cancel)
+    }
+
+    fn prune_as(&self, mode: Mode, cancel: &CancelToken) -> Result<PruneReport, Error> {
         let mut writer = WriterLock::take(self)?;
         let backups = self.manifest_ids()?;
         if backups.is_empty() {
             return Ok(PruneReport::default());
         }
-        self.storage()
-            .clear_tmp()
-            .map_err(|source| Error::storage(StorageOp::Remove, source))?;
-        let mut pruner = Pruner::mark(self, backups, cancel)?;
+        if mode == Mode::Real {
+            self.storage()
+                .clear_tmp()
+                .map_err(|source| Error::storage(StorageOp::Remove, source))?;
+        }
+        let mut pruner = Pruner::mark(self, backups, (mode, cancel))?;
         pruner.make_durable()?;
         pruner.sweep(&mut writer)?;
         let to_empty = pruner.check_packs_to_empty()?;
@@ -91,9 +107,17 @@ impl Repository {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Real,
+    /// Makes all decisions, but leaves out what changes files.
+    Dry,
+}
+
 /// What is known about the repository. It stays true because of the writer lock.
 struct Pruner<'r> {
     repository: &'r Repository,
+    mode: Mode,
     cancel: &'r CancelToken,
     /// In ascending order.
     backups: Vec<ObjectId>,
@@ -110,7 +134,7 @@ impl<'r> Pruner<'r> {
     fn mark(
         repository: &'r Repository,
         mut backups: Vec<ObjectId>,
-        cancel: &'r CancelToken,
+        (mode, cancel): (Mode, &'r CancelToken),
     ) -> Result<Self, Error> {
         backups.sort_unstable();
         let (mut index, index_files) = load_index(repository)?;
@@ -131,6 +155,7 @@ impl<'r> Pruner<'r> {
         backups.iter().try_for_each(|&id| marker.mark(id))?;
         Ok(Self {
             repository,
+            mode,
             cancel,
             backups,
             index_files,
@@ -147,6 +172,9 @@ impl<'r> Pruner<'r> {
     /// Makes durable what others have done: a crash must neither bring back a backup after what
     /// it needs is gone, nor undo a file because of which others are deleted.
     fn make_durable(&self) -> Result<(), Error> {
+        if self.mode == Mode::Dry {
+            return Ok(());
+        }
         let storage = self.repository.storage();
         let manifests = self.backups.iter().copied().map(ObjectName::Manifest);
         let indexes = self.index_files.ids.iter().copied().map(ObjectName::Index);
@@ -171,14 +199,27 @@ impl<'r> Pruner<'r> {
     /// Lists those of the packs in a tombstone that no usable one lists.
     fn retire(&mut self, writer: &mut WriterLock, mut packs: Vec<ObjectId>) -> Result<(), Error> {
         packs.retain(|pack| !self.tombstones.retired.contains(pack));
-        publish_tombstones(self.repository, writer, &packs)?;
+        if self.mode == Mode::Real {
+            publish_tombstones(self.repository, writer, &packs)?;
+        }
         self.tombstones.retired.extend(&packs);
         self.copies.index.retire_packs(&self.tombstones.retired);
         self.report.retired.extend(packs);
         Ok(())
     }
 
+    /// The size of the packs with a tombstone, without those that stay because of a lost blob.
+    fn bytes_waiting(&self) -> u64 {
+        let usage = self.copies.usage(&self.packs);
+        let stays = |pack| usage.get(pack).is_some_and(|usage| usage.has_lost);
+        let retired = self.packs.iter();
+        let retired = retired.filter(|(pack, _)| self.tombstones.retired.contains(pack));
+        let waiting = retired.filter(|(pack, _)| !stays(pack));
+        waiting.map(|(_, len)| len).sum()
+    }
+
     fn into_report(mut self) -> Result<PruneReport, Error> {
+        self.report.bytes_waiting = self.bytes_waiting();
         let mut affected = self.affected_backups()?;
         let damage = std::mem::take(&mut self.copies.damage).into_iter();
         let damaged = damage.map(|(pack, error)| DamagedPack {

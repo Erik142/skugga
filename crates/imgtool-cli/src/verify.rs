@@ -1,11 +1,13 @@
 //! The command `verify`.
 
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::Path;
 
-use imgtool_repo::Repository;
+use imgtool_format::header::ObjectId;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::verify::{VerifyOptions, VerifyReport};
+use imgtool_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
 use crate::failure::Failure;
@@ -62,21 +64,35 @@ pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
 fn print_report(out: &mut dyn Write, report: VerifyReport) -> Result<(), Failure> {
     let mut causes = Vec::new();
     for finding in report.findings {
-        let object = finding.object;
-        let cause = escape(&with_causes(&finding.error));
         if !finding.is_damage {
-            let line = format!("{object}: {cause}; no checked backup is incomplete because of it");
-            let _ = writeln!(io::stderr(), "warning: {line}");
+            warn_of_damage(&finding.object, &finding.error);
             continue;
         }
-        writeln!(out, "damaged  {object}  {cause}")?;
-        for backup in finding.backups {
-            writeln!(out, "affected backup: {backup}")?;
-        }
+        print_damage(out, &finding.object, &finding.error, &finding.backups)?;
         causes.push(finding.error.into());
     }
     writeln!(out, "backups checked: {}", report.backups)?;
     writeln!(out, "blobs read: {}", report.blobs_read)?;
     writeln!(out, "bytes read: {}", report.bytes_read)?;
     Failure::unless_intact(&causes)
+}
+
+/// Damage because of which no checked backup is incomplete.
+pub(crate) fn warn_of_damage(object: &dyn Display, error: &Error) {
+    let cause = escape(&with_causes(error));
+    let line = format!("{object}: {cause}; no checked backup is incomplete because of it");
+    let _ = writeln!(io::stderr(), "warning: {line}");
+}
+
+pub(crate) fn print_damage(
+    out: &mut dyn Write,
+    object: &dyn Display,
+    error: &Error,
+    backups: &[ObjectId],
+) -> io::Result<()> {
+    writeln!(out, "damaged  {object}  {}", escape(&with_causes(error)))?;
+    for backup in backups {
+        writeln!(out, "affected backup: {backup}")?;
+    }
+    Ok(())
 }

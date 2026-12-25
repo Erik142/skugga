@@ -1546,7 +1546,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_concurrent --test random_histories -- --nocapture`; `cargo test --locked -p imgtool-engine --test forget_and_prune`
 - Gate: host    Risk/notes: file locks belong to an open file, so a second `Repository` in the same process counts as another holder; at least one case uses a real child process.
 
-#### T-59 — CLI: prune, dry run and rebuild-index          [ ] todo
+#### T-59 — CLI: prune, dry run and rebuild-index          [x] done
 - Type: slice
 - Requirements: FR-22, FR-23, FR-24, FR-25, FR-26, BR-05, BR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1564,7 +1564,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_dry_run --test prune_crash`; `cargo test --locked -p imgtool-cli`
 - Gate: host    Risk/notes: the report must not contain random ids of new files or a duration, or the two reports cannot be equal.
 
-#### T-60 — Memory of verify and prune is bounded          [ ] todo
+#### T-60 — Memory of verify and prune is bounded          [x] done
 - Type: slice
 - Requirements: NFR-01
 - Agent: implementer    Priority: P1    Size: S    Parallel group: -
@@ -1579,7 +1579,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test maintenance_memory --test index_memory -- --nocapture`
 - Gate: host    Risk/notes: the hash table doubles at 7/8 of a power of two, so compare counts at the same fill level. Report the run time if it is above two minutes.
 
-#### T-61 — Documents, inspection and the last fuzz run          [ ] todo
+#### T-61 — Documents, inspection and the last fuzz run          [x] done
 - Type: docs
 - Requirements: NFR-02, NFR-03 (fuzzing), spec "Required document changes" (architecture.md)
 - Agent: implementer    Priority: P1    Size: S    Parallel group: -

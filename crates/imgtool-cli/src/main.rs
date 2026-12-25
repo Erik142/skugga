@@ -9,6 +9,7 @@
 mod commands;
 mod failure;
 mod forget;
+mod prune;
 mod text;
 mod verify;
 
@@ -71,7 +72,7 @@ enum Command {
         #[arg(long)]
         repo: PathBuf,
     },
-    /// Delete backups. Their data stays in the repository.
+    /// Delete backups. Their data stays in the repository until it is pruned.
     Forget {
         /// The ids of the backups, or the first digits of them as for `restore`; a damaged backup
         /// needs its whole id.
@@ -98,6 +99,20 @@ enum Command {
         /// backup stores it again. No backup may run in the meantime.
         #[arg(long, conflicts_with_all = ["quick", "backups"])]
         retire_damaged: bool,
+    },
+    /// Free the space of what no backup needs. It is only marked at first, and deleted by another
+    /// run at least 72 hours later.
+    Prune {
+        #[arg(long)]
+        repo: PathBuf,
+        /// Report what would be done, but change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write a new index from the packs, for example after an index file was lost or damaged.
+    RebuildIndex {
+        #[arg(long)]
+        repo: PathBuf,
     },
 }
 

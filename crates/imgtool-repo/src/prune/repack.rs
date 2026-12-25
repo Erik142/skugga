@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use imgtool_format::blob::BlobRecord;
 use imgtool_format::header::ObjectId;
 
-use super::Pruner;
 use super::copies::Usage;
+use super::{Mode, Pruner};
 use crate::error::Error;
 use crate::mem_index::EntryKey;
 use crate::pack_writer::PackWriter;
@@ -21,7 +21,9 @@ impl Pruner<'_> {
         writer: &mut WriterLock,
         packs: BTreeSet<ObjectId>,
     ) -> Result<(), Error> {
-        self.copy_kept(&packs)?;
+        if self.mode == Mode::Real {
+            self.copy_kept(&packs)?;
+        }
         self.retire(writer, packs.iter().copied().collect())?;
         self.report.repacked.extend(packs);
         Ok(())

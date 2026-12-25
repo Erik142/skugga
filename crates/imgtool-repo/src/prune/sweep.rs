@@ -7,8 +7,8 @@ use imgtool_format::header::ObjectId;
 use imgtool_format::pack::PackEntry;
 use imgtool_format::tombstone::Tombstone;
 
-use super::Pruner;
 use super::permit::{Facts, Permit};
+use super::{Mode, Pruner};
 use crate::error::{Error, StorageOp};
 use crate::reader::blame_file;
 use crate::rebuild::read_pack;
@@ -45,6 +45,10 @@ impl Pruner<'_> {
         self.repository.expect_present()?;
         let permits = self.permits(writer)?;
         self.cancel.check()?;
+        if self.mode == Mode::Dry {
+            self.forget_packs(&permits);
+            return Ok(());
+        }
         remove_packs(self.repository, (writer, &readers), &permits)?;
         self.forget_packs(&permits);
         self.clean_up((writer, &readers))

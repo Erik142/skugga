@@ -1,6 +1,6 @@
 # imgtool engine architecture (part 1)
 
-Status: approved. No code exists. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
+Status: approved. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
 
 Claims are tagged **[V]** (checked against the linked source on 2026-12-23) or **[U]** (believed, not verified; the test plan says where it gets proven). Untagged text is a design decision.
 
@@ -51,9 +51,11 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | `BlockTarget` | `discard`, `set_len`, `write_at`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
-| `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+| `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `open_read`, `list`, `len`, `modified`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
 `BlockTarget` is written from scratch and never read. `discard` empties or creates the target, and an error from it means that the target is as it was, unless it is `IncompleteTarget`. After `set_len`, everything not yet written reads as zeros, so unused and zero chunks are skipped and take no space where the file system supports sparse files.
+
+`sync_names` makes the names of published and removed files durable by flushing each directory above them. It does nothing on Windows yet (M3). `modified` tells when a file was last written, by the clock of the storage. The handle of a lock has the same operation, because the lock files have no name in this trait: right after a write to the writer lock file, its time is the time now.
 
 `Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
 
@@ -116,24 +118,29 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
+- `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.
 - `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
-- CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked.
+- CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked. Errors that wrap another one have the code of the cause.
+- `verify`, `prune` and `rebuild-index` finish their work and then exit with 3 if they reported damage, or with 1 if they only reported files that could not be read or need a newer version. Damage because of which no backup is incomplete is a warning and exits with 0: a bad copy of a blob that has an intact one, or a missing pack that no backup needs. A skipped sweep, a prune without backups and a damaged index file that a rebuild replaced exit with 0 too.
+- Verify, prune and the rebuild of the index take a `CancelToken`, but report no progress. A full verify is silent until its report.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
 
 ## 7. Repository commit protocol
 
-Files are immutable once published. Only the prune sweep deletes them.
+Files are immutable once published. Only forget and prune delete them, and `verify --retire-damaged` deletes damaged tombstones (section 8). All of that is in one module, `removal.rs` in `imgtool-repo`.
 
-1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`.
+1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`. Load the index files and tombstones.
 2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
 3. Every 8 GiB of new data or 131,072 new blobs, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
 4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
 5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
-6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success. A failure after the rename in step 5 is reported as `Unverified`, because the backup exists.
+6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success. Chunks that were reused are *not* read, so success does not mean that they are intact. `verify` reads them, and the CLI says so after each backup that reused chunks. A failure after the rename in step 5 is reported as `Unverified`, because the backup exists.
 
 A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
+
+**Tombstones.** A blob whose only copies are in packs with a tombstone is not reused, but stored again. For each pack, the index keeps "exists" and "may be reused" apart, so readers can use such copies without asking the storage. While a tombstone is damaged or cannot be read, it is unknown which packs it lists. Until then, each stored blob is read before it is reused, and stored again if it is bad; the backup warns and names the tombstone. A tombstone of a newer format version is refused with `Unsupported`.
 
 **Vanished share.** An unmounted share can leave an empty directory at its path, or another repository can appear there. The check in steps 1 and 4 keeps a backup from going there; listing and opening a reader do the same check, so they fail with `Storage` instead of finding no backups. If the share vanishes during a session, packs may be left in the directory, but no manifest.
 
@@ -159,20 +166,65 @@ Consequence: with default settings, a power cut on the NAS can at worst lose the
 ### Locking
 
 - OS file locks (`File::try_lock`, `LockFileEx` on Windows **[V]**, supported over SMB 3.0 **[V]**), not lock files with timestamps: a dead process releases its lock, so there is no stale-lock cleanup. After a client crash the server may hold the lock until its session times out **[U]**.
-- `locks/writer`: exclusive for backup and prune. One writer per repository at a time, a deliberate simplification.
-- `locks/readers`: shared for restore, verify and list; exclusive for the prune sweep.
+- One writer per repository at a time, a deliberate simplification. `locks/readers` keeps files from being deleted while somebody uses them:
+
+  | Operation | `locks/writer` | `locks/readers` |
+  |---|---|---|
+  | Backup, rebuild index | exclusive | none |
+  | Restore, list, verify | none | shared |
+  | Verify with `--retire-damaged` | exclusive, taken before reading starts and confirmed before a tombstone is published | shared |
+  | Forget | exclusive | exclusive |
+  | Prune, also as a dry run | exclusive throughout | exclusive, for the sweep only |
+
 - Contention returns `Error::Locked` immediately; no waiting by default.
 - Step 4 writes to a file that someone else may have put there. Lock files are therefore opened without following links, a linked `locks/` is refused, and so is a writer lock file that is not a regular file of at most 1 byte.
 
-## 8. Prune safety (M2; the format reserves what it needs now)
+## 8. Verify, forget and prune
 
-1. *Forget*: delete selected manifests.
-2. *Mark*: load **all** remaining manifests and maps. If any is unreadable, stop and delete nothing.
-3. *Repack*: packs with more than 50 % dead bytes have live chunks copied to new packs; a new index names the ones it supersedes.
-4. *Tombstone*: dead packs are listed in a tombstone file, not deleted. Writers do not deduplicate against tombstoned packs.
-5. *Sweep* (a later prune): delete a pack only if its tombstone is at least 72 h old, **and** a fresh mark still finds it dead, **and** both locks are held. Age is measured with the storage server's own file times, not the client clock. Behaviour over SMB is checked in M3.
+Terms: a blob is *live* if a manifest refers to it, directly or through a map. Its *kept copy* is the one copy that prune relies on. A pack without a kept copy is *dead*. A *lost* blob is a live one without any intact copy.
 
-The grace period protects against the one case locks cannot: a writer whose SMB session dropped and which commits just after losing its lock.
+### Verify
+
+Verify lists the manifests, then loads the index files, then lists the packs. A backup publishes in the opposite order, so one that runs at the same time causes no false damage. It checks all manifests, index files, tombstones and pack lengths, and reads each copy of each referenced blob once. The maps are walked a second time only if damage was found, to name the affected backups. `--quick` leaves out the data blobs.
+
+Plain verify writes nothing but lock files. With `--retire-damaged` it reads every indexed copy, referenced or not, and writes a tombstone for the packs with a copy that is bad or cannot be read, so that the next backup stores those blobs again. Packs that a readable tombstone lists already, and packs that are gone, get none. Then it deletes the damaged tombstones, but only if every index file in force could be used, because otherwise some blobs were not read. A tombstone that cannot be read may be intact, and stays.
+
+### Forget
+
+Forget deletes manifests and nothing else. All of them are checked first. If one of the ids is unknown, or one manifest cannot be read or has a newer format version, none is deleted. A damaged manifest can be deleted.
+
+### Prune
+
+Without any backup, prune does nothing, because everything would count as dead. Otherwise the steps are, each durable before the next one starts:
+
+1. **Mark.** Load all index files, manifests and maps, and choose the kept copies. Stop with `PruneStopped`, with nothing changed but `tmp/` emptied, if a manifest, a live map or an index file in force is unusable, or if a live blob has no copy of the right length in an indexed pack that exists with the right length. The content of data blobs is not read for this. Then flush the names of all manifests, index files and packs, which other runs may have left in memory.
+2. **Sweep.** Take the readers lock. If somebody holds it, skip this step, report that, and go on. Delete the packs that may be deleted (below). Publish an index without them. Delete the index files that it or another one supersedes, then the tombstones whose packs are all gone.
+3. **Tombstones.** List these packs, unless a readable tombstone does: dead ones, including those that no index lists, and those in which this run read a bad copy of a blob that is intact elsewhere.
+4. **Repack.** Copy the kept copies out of the packs that are to be emptied: publish the new packs, then an index that lists them, then tombstones for the emptied packs. Each record is checked against its id and copied as it is stored.
+
+Packs are deleted before the new index is written, so that a full repository can be freed. That is safe: the kept copies are in an index that is durable already, and readers skip copies in packs that are gone.
+
+**Kept copies.** Only copies in indexed packs that exist with the right length can be chosen. One in a pack without a tombstone comes first, then the one in the pack with the smaller id. The choice depends on nothing else, for example not on the order in which the storage lists files; otherwise duplicates could be split over two packs forever. All other copies count as dead. If a kept copy turns out to be bad, an intact one replaces it.
+
+**When a pack is deleted.** All of this must hold:
+- A readable tombstone lists it and is at least 72 h old. There is no option to shorten that. The age is the time of the writer lock file, right after writing to it, minus that of the tombstone. Both are by the clock of the storage, and it takes no free space. A tombstone from the future counts as new.
+- The mark of this run finds it dead.
+- The kept copy of each live blob in it was read in this run and is intact. For a pack that no index lists, its own directory tells what is in it. If that directory is damaged, the pack counts as empty, because nothing could ever use it. If it cannot be read, the pack stays and is reported.
+- Both locks are held, and the repository was found to be the same one after taking them.
+
+**When a pack is emptied.** It has a kept copy, and one of these holds: more than 50 % of its stored blob bytes are not kept copies; it has a tombstone; this run read a bad copy in it of a blob that is intact elsewhere. The last case also applies if the rest of the pack is needed. Without it, each later prune or backup could rely on the bad copy again.
+
+A pack with a copy of a lost blob is not emptied, however. Its good blobs would be copied again by each prune. It is reported with the backups that need it, and the other packs are processed.
+
+**Unusable tombstones** permit no deletion. They are reported and stay, because one may be all that marks a bad pack. One of a newer format version stops prune with `Unsupported`.
+
+**Report.** *Bytes waiting* is the size of the packs that a readable tombstone lists and that are still there, without those that stay because of a lost blob. Another prune can delete them once the 72 h are over.
+
+**Memory.** Verify and prune need at most 512 MiB plus 72 bytes for each indexed blob. The copies that a repack makes count as well.
+
+**Dry run.** `--dry-run` takes the same locks, reads the same blobs to decide and gives the same report. It leaves out everything that changes files, also emptying `tmp/`, except writing to the lock files. It cannot foresee errors of writing, such as a full storage.
+
+The grace period protects against the one case locks cannot: a writer whose SMB session dropped and which commits just after losing its lock. Behaviour over SMB is checked in M3.
 
 ## 9. Physical-disk write guard
 

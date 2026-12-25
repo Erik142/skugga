@@ -38,10 +38,15 @@ pub(crate) enum Failure {
     NotConfirmed,
     #[error("the backups were deleted, but reporting it failed")]
     ForgetUnreported { source: std::io::Error },
+    #[error("{done}, but reporting it failed")]
+    DoneUnreported {
+        done: &'static str,
+        source: std::io::Error,
+    },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
-    /// `verify` has printed it.
+    /// The command has printed it.
     #[error("the repository has damaged objects: {count}")]
     Damage { count: usize, code: u8 },
 }
@@ -70,7 +75,7 @@ impl Failure {
         }
     }
 
-    /// Fails if `verify` found damage.
+    /// Fails if there is damage.
     pub(crate) fn unless_intact(causes: &[Error]) -> Result<(), Self> {
         match worst_code(causes) {
             None => Ok(()),
@@ -89,6 +94,7 @@ impl Failure {
             Self::Unreported { .. }
             | Self::RestoreUnreported { .. }
             | Self::ForgetUnreported { .. }
+            | Self::DoneUnreported { .. }
             | Self::Damage { .. }
             | Self::Engine(Error::Unverified { .. }) => causes,
             Self::Engine(Error::IncompleteTarget { source }) => {
@@ -117,6 +123,7 @@ impl Failure {
             | Self::Unreported { .. }
             | Self::RestoreUnreported { .. }
             | Self::ForgetUnreported { .. }
+            | Self::DoneUnreported { .. }
             | Self::NotConfirmed => OTHER,
             Self::UnknownBackup
             | Self::AmbiguousBackup { .. }
@@ -286,6 +293,19 @@ mod tests {
              repo.cfg is damaged: "
         );
         assert_eq!(message(corrupt()), "cannot back up: repo.cfg is damaged: ");
+    }
+
+    #[test]
+    fn message_does_not_deny_a_prune_that_was_not_reported() {
+        let failure = Failure::DoneUnreported {
+            done: "the repository was pruned",
+            source: io::Error::other("closed"),
+        };
+        assert_eq!(
+            failure.message("cannot prune"),
+            "the repository was pruned, but reporting it failed: closed"
+        );
+        assert_eq!(failure.exit_code(), 1);
     }
 
     #[test]

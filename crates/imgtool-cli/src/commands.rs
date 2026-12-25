@@ -19,6 +19,7 @@ use imgtool_repo::{CreateOptions, Error, Repository};
 use crate::Command;
 use crate::failure::Failure;
 use crate::forget::forget;
+use crate::prune::{prune, rebuild_index};
 use crate::text::{escape, utc, with_causes};
 use crate::verify::{retire, verify};
 
@@ -41,14 +42,7 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
             target,
             repo,
             overwrite,
-        } => {
-            let existing = if overwrite {
-                Existing::Overwrite
-            } else {
-                Existing::Refuse
-            };
-            restore_file(out, &repo, &backup, (&target, existing))
-        }
+        } => restore_file(out, &repo, &backup, (&target, overwrite)),
         Command::List { repo } => list(out, &repo),
         Command::Forget { backups, repo, yes } => forget(out, &repo, &backups, yes),
         Command::Verify {
@@ -62,6 +56,8 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
             quick,
             ..
         } => verify(out, &repo, &backups, quick),
+        Command::Prune { repo, dry_run } => prune(out, &repo, dry_run),
+        Command::RebuildIndex { repo } => rebuild_index(out, &repo),
     }
 }
 
@@ -110,8 +106,13 @@ fn restore_file(
     out: &mut dyn Write,
     repo: &Path,
     prefix: &str,
-    (target, existing): (&Path, Existing),
+    (target, overwrite): (&Path, bool),
 ) -> Result<(), Failure> {
+    let existing = if overwrite {
+        Existing::Overwrite
+    } else {
+        Existing::Refuse
+    };
     let repository = Repository::open(repo)?;
     let backup = find_backup(&repository, prefix)?;
     let mut target = TargetFile::open(target, repo, existing)?;
@@ -175,6 +176,10 @@ pub(crate) fn context(command: &Command) -> String {
         Command::List { repo } => format!("cannot list {}", repo.display()),
         Command::Forget { repo, .. } => format!("cannot forget backups in {}", repo.display()),
         Command::Verify { repo, .. } => format!("cannot verify {}", repo.display()),
+        Command::Prune { repo, .. } => format!("cannot prune {}", repo.display()),
+        Command::RebuildIndex { repo } => {
+            format!("cannot rebuild the index of {}", repo.display())
+        }
     }
 }
 
