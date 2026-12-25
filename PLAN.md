@@ -1718,3 +1718,5 @@ Still open:
 RESTORE-2 (inherited macOS ACL) and STORE-4 (`F_FULLFSYNC` fallback) were fixed afterwards in `imgtool-os`, which uses `libc` (approved).
 
 Not verified: Windows, Linux (after these fixes), SMB (also the `fsync` fallback), real power loss.
+
+Fuzzing: all ten targets ran 1801 s each with exit 0 and no artifacts on the tree committed as 9c6b8d5 (macOS, corpora reseeded).
