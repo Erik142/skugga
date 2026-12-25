@@ -50,8 +50,9 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | `BlockSource` | `size`, `read_at(offset, buf)`, `check_unchanged`, `provenance`, `expect_outside` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
 | `BlockTarget` | `expect_outside`, `prepare(geometry)`, `write_at`, `write_zeros`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
-| `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
 | `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `open_read`, `list`, `list_irregular`, `len`, `modified`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+
+Which bytes of a partition are used is not a trait in M2 but the type `Allocation`: everything, or what the NTFS `$Bitmap` says. M3 adds the Windows volume bitmap.
 
 `BlockSource` says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
 
@@ -96,7 +97,7 @@ Details that are easy to miss:
 
 Up to the end of step 2, any failure or cancel leaves the target as it was, so a damaged backup never costs an existing file. After that, a failure is reported as `IncompleteTarget` (section 6), and the file stays: the tool never deletes a target. Until step 5 it has no valid table. An interruption between the two table writes can leave a valid backup table, but no primary one. Once step 5 has begun, a cancel has no effect. Repeating the restore with overwriting completes it.
 
-**Restore to a disk (M3 onwards).** The checks of step 2 come first here too. Then: check the target (guard, logical sector size equal, size at least the end of the last partition) -> take it offline -> erase the GPT -> write used extents while verifying every chunk hash -> flush -> write the GPT **last** -> flush -> optional read-back verify. An interrupted restore therefore leaves a disk with no partition table, never one that looks complete. On a larger target the backup GPT is moved to the new end; partitions are not resized. A smaller target or a different logical sector size (512 vs 4096) is refused.
+**Restore to a disk (M3 onwards).** The checks of step 2 come first here too. Then: check the target (guard, logical sector size equal, size at least the end of the last partition) -> take it offline -> erase the GPT -> write used extents while verifying every chunk hash -> flush -> write the GPT **last**, backup table first and flushed before the primary one -> flush -> optional read-back verify. An interrupted restore therefore leaves a disk with no partition table, never one that looks complete. On a larger target the backup GPT is moved to the new end; partitions are not resized. A smaller target or a different logical sector size (512 vs 4096) is refused.
 
 **Clone.** The same source side, writing straight to the target with no repository.
 
@@ -118,7 +119,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 ## 6. Public API: progress, cancel, errors
 
-- Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
+- Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
@@ -126,7 +127,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 - `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
 - CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked. Errors that wrap another one have the code of the cause.
 - `verify`, `prune` and `rebuild-index` finish their work and then exit with 3 if they reported damage, or with 1 if they only reported files that could not be read, could not be deleted, or need a newer version. Damage because of which no backup is incomplete is a warning and exits with 0: a bad copy of a blob that has an intact one, or a missing pack that no backup needs. A skipped sweep, a prune without backups and a damaged index file that a rebuild replaced exit with 0 too.
-- Verify, prune and the rebuild of the index take a `CancelToken`, but report no progress. A full verify is silent until its report.
+- Verify, prune and the rebuild of the index report no progress. A full verify is silent until its report.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
 
 ## 7. Repository commit protocol
@@ -254,7 +255,7 @@ The guard below arrives in M3 with the Windows backend.
 
 The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
 
-- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (CI greps for it).
+- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (to be checked by a search in CI, which does not exist yet).
 
 | Build | May write to |
 |---|---|

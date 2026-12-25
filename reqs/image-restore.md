@@ -80,6 +80,10 @@ Terms: *target* = the image file being written. *Tables* = the raw extents with 
 | Target is a device, FIFO, socket, directory or link | `InvalidArgument` within 1 s; nothing written |
 | Target inside the repository, or with several hard links | `InvalidArgument`; nothing changed |
 | Target exists, no `--overwrite` | `InvalidArgument`; file unchanged |
+| Target in use by another restore (locked) | `InvalidArgument`, exit 2; nothing changed |
+| Target moved, replaced or given another name between opening it and the first change | `InvalidArgument`; nothing changed |
+| Target or its directory cannot be flushed | `Target`; nothing changed |
+| Another program changes the length of the target (it grows or shrinks), or moves or removes it, while it is written | `Target`, found at the next flush; reported as incomplete |
 | Prefix unknown or ambiguous | `InvalidArgument`; an ambiguous one lists the matches |
 | Target full, or file size not possible | `Target{offset}`; target incomplete |
 | Prune is deleting packs | `Locked`; target not touched |

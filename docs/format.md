@@ -12,7 +12,7 @@ packs/<hh>/<32 hex>.pack          hh = first two hex digits of the object id
 index/<32 hex>.idx
 manifests/<32 hex>.man            one per backup; its presence is the commit
 tombstones/<32 hex>.tomb          used by prune (M2)
-locks/writer  locks/readers       used only for OS locks; content is ignored
+locks/writer  locks/readers       used only for OS locks (section 13)
 keys/                             reserved for encryption
 tmp/                              unpublished files; ignored by readers
 ```
@@ -75,6 +75,8 @@ Starts every file except lock files.
 
 If a file ends with `IMGTEND1` and the hash does not match, it is damaged, whatever its header says: a flipped bit in the version, suite or flags must not pass for a newer format. A later format that hashes differently therefore needs another end marker.
 
+The same holds for packs, which have no trailer: if a pack ends with `IMGTPKE1` and its footer does not fit the file, or the footer hash does not match, it is damaged, whatever its header says. A later format with another footer therefore needs another end marker.
+
 ## 4. Sections (config and manifest payload)
 
 | Off | Size | Field |
@@ -99,7 +101,7 @@ Known sections are written in the order of the table that defines them (section 
 | 3 | 1 | Reserved |
 | 4 | 4 | Chunks per region = 1024 |
 | 8 | 8 | Creation time, Unix seconds |
-| 16 | 4 | Target pack size; default 64 MiB |
+| 16 | 4 | Target pack size in bytes, at most 1 GiB; default 64 MiB. A writer closes a pack once its length reaches it, so 0 gives one blob per pack |
 | 20 | 4 | Reserved |
 
 ## 5. Blob identity
@@ -141,6 +143,8 @@ Header (64) · blob records · directory · footer (64). Written front to back i
 | 45 | 1 | Encoding |
 | 46 | 2 | Reserved |
 
+Records are contiguous: the first starts at offset 64, each next one directly after the padding of the one before it, and the directory directly after the last. A gap or an overlap is rejected. An id may appear in more than one entry, also within one pack; each entry is a copy (section 7).
+
 **Footer (64 bytes)**
 
 | Off | Size | Field |
@@ -152,7 +156,7 @@ Header (64) · blob records · directory · footer (64). Written front to back i
 | 24 | 32 | BLAKE3 of file header, directory and footer bytes 0 to 23 |
 | 56 | 8 | `IMGTPKE1` |
 
-The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers.
+The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers; no `imgtool` command does this yet.
 
 ## 7. Index file
 
@@ -161,10 +165,16 @@ Header (64) · payload · trailer (40).
 | Part | Layout |
 |---|---|
 | Prefix (8) | u32 pack count, u32 superseded-index count |
-| Superseded | 16-byte index object ids; those indexes are ignored |
+| Superseded | 16-byte index object ids of superseded indexes |
 | Per pack (32) | pack id 16, file length 8, blob count 4, reserved 4; followed by that pack's directory entries (48 each) |
 
-Only published packs may be listed. An index that supersedes itself, or that lists a pack or a superseded index twice, is rejected. The same blob may exist in several packs; if one copy fails verification, readers try the others.
+An index that supersedes itself, or that lists a pack or a superseded index twice, is rejected.
+
+**Supersession.** An index file is ignored if any readable index file of the repository names it as superseded: its packs are not used. Its own list of superseded indexes still counts, so an ignored index does not bring back the ones it replaced.
+
+**Packs.** A writer lists only published packs. A listed pack may since have been deleted, because prune deletes packs before it publishes the index without them. Readers therefore tolerate a listed pack that is missing, or whose length differs from the listed one, and do not count its blobs as stored.
+
+**Copies.** The same blob may be listed more than once, in several packs, in one pack or in several index files. All entries are copies; if one fails verification, readers try the others.
 
 ## 8. Manifest
 
@@ -247,15 +257,21 @@ Describes up to 1024 consecutive chunks (256 MiB at the default size).
 | Kind | Meaning | Id | Restore |
 |---|---|---|---|
 | 0 unused | No used units | zero | Not written |
-| 1 data | Stored blob | blob id | Used units written |
-| 2 zero | Used, all bytes zero | zero | Zeros written |
+| 1 data | Stored blob | blob id | The whole chunk written |
+| 2 zero | Used, all bytes zero | zero | The whole chunk reads as zeros |
 
-Rules, all checked on read:
-- Bytes in unused units are **replaced with zeros before hashing**. Deleted-file remnants therefore neither enter the repository nor cause false changes.
-- Kind 0 if and only if no bitmap bit covers the chunk. Unused trailing bitmap bits are zero. Any other combination is rejected, so each region has exactly one valid encoding and deduplicates.
+Rules checked on read; a map or blob that breaks one is rejected:
+- Kind 0 if and only if no bitmap bit covers the chunk. Unused trailing bitmap bits and all padding are zero.
+- Kinds 0 and 2 have an id of zeros.
 - In a stream with content "all sectors", every unit is used.
-- The chunk count follows from the stream length. The last chunk and last allocation unit may be short; the blob's raw length equals the actual chunk length.
+- The chunk count and bitmap length follow from the stream length, and the allocation unit is that of the stream. The last chunk and last allocation unit may be short; the raw length of a data blob equals the length of its chunk.
+
+Rules for writers, which readers do **not** check:
+- Bytes in unused units are **replaced with zeros before hashing**. Deleted-file remnants therefore neither enter the repository nor cause false changes. A restore writes a data chunk as stored.
+- A used chunk of only zeros is stored as kind 2, not as a data blob.
 - The space after an NTFS volume's last whole cluster (backup boot sector) is marked used.
+
+Writers that follow all rules give each region exactly one encoding, so that equal regions deduplicate.
 
 **Tombstone file**: header · u32 count · u32 reserved · 16-byte pack ids · trailer.
 
@@ -269,6 +285,8 @@ Rules, all checked on read:
 
 - Unknown **major** version or incompatible flag: refuse to open. Never guess.
 - Higher **minor** version: readable. Writing is refused, so an old program cannot drop information. For deleting, this applies to the version of every manifest, index and tombstone, not only of `repo.cfg`.
+- A newer minor version may add enum values and give meaning to reserved fields of a payload. If the trailer hash of a config, index, manifest or tombstone file is right, its minor version is higher than the reader's and its payload cannot be read, the reader reports it as unsupported, not as damaged.
+- A version that adds a compatible flag, an optional section, an enum value or a use of a reserved field raises the minor version.
 - New optional data uses a non-critical section or a compatible flag. Anything that changes how data must be restored uses a critical section, an incompatible flag or a new major version.
 - Enum values not listed here are rejected.
 - After the freeze, golden repositories for each released version stay in the test suite and must remain readable.
@@ -280,7 +298,7 @@ Not implemented in version 1.0. Reserved so that it needs no redesign:
 - Chosen at creation, for the whole repository; no in-place conversion.
 - `crypto suite` in each file header names the AEAD. A random data key is stored wrapped under a passphrase-derived key in `keys/`, so changing the passphrase does not rewrite data.
 - Id kind 2 uses keyed BLAKE3, because plain hashes would let an observer test whether known content is present.
-- Nonce and tag are stored inside a blob's stored bytes; index and manifest payloads are encrypted as a whole. Headers and sizes remain visible, so size patterns leak.
+- Nonce and tag are stored inside a blob's stored bytes, and the limit of section 12 on the stored length applies to the bytes without this overhead; index and manifest payloads are encrypted as a whole. Headers and sizes remain visible, so size patterns leak.
 
 **Until then:** checksums detect accidental damage, not tampering. Someone with write access to the repository can forge a consistent backup, including the programs in it. **Write access to the repository therefore equals administrator rights on every machine that is restored from it.** Grant it accordingly.
 
@@ -306,6 +324,34 @@ Checked before allocating. All arithmetic on file values is checked; overflow me
 | Raw extent | 1 MiB |
 | Each string | 1 KiB |
 | Stream length | 64 TiB, multiple of the logical sector size |
-| Offsets | Every range inside its file; records and streams must not overlap |
+| Offsets | Every range inside its file; blob records are contiguous (section 6); streams and raw extents must not overlap |
 
 Counts are compared with the bytes actually remaining before any buffer is reserved, so a small file cannot request a large allocation.
+
+## 13. Locks, publishing and deleting
+
+Programs that write to the same repository must agree on these rules.
+
+**Lock primitive.** OS locks on whole files, taken without waiting: `flock` on Linux and macOS, `LockFileEx` over the whole byte range on Windows. POSIX `fcntl` record locks are not a substitute, because on Linux they do not exclude `flock` locks. Lock files are regular files and are opened without following links. `locks/writer` is empty or holds one zero byte, and a longer file is refused; nothing is written to `locks/readers`. A writer creates `locks/readers` if it is absent. If it is absent on a read-only file system, a reader goes on without a lock. Behaviour over SMB is not verified yet.
+
+| Operation | `locks/writer` | `locks/readers` |
+|---|---|---|
+| Create, backup, rebuild index | exclusive | none |
+| Restore, list, verify | none | shared |
+| Verify that retires damaged packs | exclusive | shared |
+| Forget | exclusive | exclusive |
+| Prune | exclusive throughout | exclusive, while it deletes |
+
+Whoever takes both takes `locks/writer` first.
+
+**Publishing.** A file is written under `tmp/`, flushed and renamed to its final name, which must not exist. A published file is never changed. Only the holder of the writer lock publishes, and it may delete what it finds in `tmp/`.
+
+**Commit order.** Packs, then the index files that list them, then the manifest. The manifest is published only once every pack and index file it needs is durable, names included, also those from earlier runs. Right before that, the writer writes the zero byte to `locks/writer` through the held handle and flushes it. If this fails, the lock may be lost, and nothing is published.
+
+**Reuse.** A writer does not rely on a copy in a pack that a readable tombstone lists. While a tombstone is damaged or cannot be read, it reads each stored blob before relying on it.
+
+**Deleting.** Each step is durable before the next one starts.
+- A manifest is deleted only on request, after the names of all other manifests, all index files and all packs were made durable.
+- A pack is deleted only if a readable tombstone that lists it is at least 72 h old, no copy in it is relied upon, and every live blob in it was read intact from another pack. The age is the modification time of `locks/writer`, right after writing to it, minus that of the tombstone, both by the clock of the storage. A tombstone from the future is new.
+- An index file is deleted only after an index that supersedes it is durable.
+- A tombstone is deleted once all its packs are gone. [architecture.md](architecture.md) section 8 has the rules for damaged ones and the full order of prune.
