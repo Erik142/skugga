@@ -11,6 +11,7 @@ use imgtool_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
 use crate::failure::Failure;
+use crate::output::{Results, settle};
 use crate::prune::print_undeleted;
 use crate::text::{escape, with_causes};
 
@@ -29,14 +30,16 @@ pub(crate) fn verify(
     };
     // Ctrl-C ends the process. Nothing was written.
     let report = repository.verify(&options, &CancelToken::default())?;
-    let causes = print_report(out, report)?;
+    let mut out = Results::new(out);
+    let causes = print_report(&mut out, report)?;
     if quick {
         writeln!(
             out,
             "content was not checked: --quick does not read the chunks"
         )?;
     }
-    Failure::unless_intact(&causes)
+    let written = out.finish().map_err(Failure::from);
+    settle(Failure::unless_intact(&causes), written)
 }
 
 /// `verify --retire-damaged`. Fails if there is damage, although it is dealt with now, because
@@ -47,14 +50,16 @@ pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let report = repository.retire_damaged(&CancelToken::default())?;
     let undeleted = report.undeleted.len();
     let has_written = !report.retired.is_empty() || !report.deleted.is_empty();
-    let causes = print_retire_report(out, report).map_err(|source| match has_written {
+    let mut out = Results::new(out);
+    let causes = print_retire_report(&mut out, report)?;
+    let written = out.finish().map_err(|source| match has_written {
         true => Failure::DoneUnreported {
             done: "damaged packs were retired or damaged tombstones deleted",
             source,
         },
         false => source.into(),
-    })?;
-    Failure::unless_done(&causes, undeleted)
+    });
+    settle(Failure::unless_done(&causes, undeleted), written)
 }
 
 /// Returns what makes the command fail.

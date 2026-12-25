@@ -10,6 +10,7 @@ use imgtool_repo::storage::ObjectName;
 use imgtool_repo::{Error, Repository};
 
 use crate::failure::Failure;
+use crate::output::{Results, settle};
 use crate::text::{escape, with_causes};
 use crate::verify::{print_damage, warn_of_damage};
 
@@ -19,20 +20,24 @@ pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(
     let cancel = CancelToken::default();
     if dry_run {
         let report = repository.prune_dry_run(&cancel)?;
+        let mut out = Results::new(out);
         writeln!(
             out,
             "dry run: nothing was changed; this is what `imgtool prune` would do"
         )?;
-        let causes = print_prune_report(out, report)?;
-        return Failure::unless_intact(&causes);
+        let causes = print_prune_report(&mut out, report)?;
+        let written = out.finish().map_err(Failure::from);
+        return settle(Failure::unless_intact(&causes), written);
     }
     let report = repository.prune(&cancel)?;
     let undeleted = report.undeleted.len();
-    let causes = print_prune_report(out, report).map_err(|source| Failure::DoneUnreported {
+    let mut out = Results::new(out);
+    let causes = print_prune_report(&mut out, report)?;
+    let written = out.finish().map_err(|source| Failure::DoneUnreported {
         done: "the repository was pruned",
         source,
-    })?;
-    Failure::unless_done(&causes, undeleted)
+    });
+    settle(Failure::unless_done(&causes, undeleted), written)
 }
 
 /// Returns what makes the command fail.
@@ -109,11 +114,13 @@ pub(crate) fn rebuild_index(out: &mut dyn Write, repo: &Path) -> Result<(), Fail
     let repository = Repository::open(repo)?;
     // Ctrl-C ends the process, which is as safe as a crash.
     let report = repository.rebuild_index(&CancelToken::default())?;
-    let causes = print_rebuild_report(out, report).map_err(|source| Failure::DoneUnreported {
+    let mut out = Results::new(out);
+    let causes = print_rebuild_report(&mut out, report)?;
+    let written = out.finish().map_err(|source| Failure::DoneUnreported {
         done: "the index was rebuilt",
         source,
-    })?;
-    Failure::unless_intact(&causes)
+    });
+    settle(Failure::unless_intact(&causes), written)
 }
 
 /// Returns what makes the command fail. A damaged index file does not, because it was replaced.

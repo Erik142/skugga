@@ -20,6 +20,7 @@ use imgtool_repo::{CreateOptions, Error, Repository};
 use crate::Command;
 use crate::failure::Failure;
 use crate::forget::forget;
+use crate::output::{Results, settle};
 use crate::prune::{prune, rebuild_index};
 use crate::text::{escape, utc, with_causes};
 use crate::verify::{retire, verify};
@@ -68,8 +69,11 @@ fn init(out: &mut dyn Write, repo: &Path, chunk_size: Option<ChunkSize>) -> Resu
         ..CreateOptions::default()
     };
     let repository = Repository::create(repo, &options)?;
-    writeln!(out, "created repository {}", repository.id())?;
-    Ok(())
+    let written = writeln!(out, "created repository {}", repository.id());
+    written.map_err(|source| Failure::DoneUnreported {
+        done: "the repository was created",
+        source,
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -139,7 +143,7 @@ fn find_backup(repository: &Repository, prefix: &str) -> Result<ObjectId, Failur
 }
 
 /// Like [`find_backup`] for commands that accept a damaged backup, which must be given by its whole
-/// id.
+/// id. One of a newer version is not damaged, so that its error says what to do.
 pub(crate) fn find_even_damaged(
     repository: &Repository,
     prefix: &str,
@@ -150,9 +154,7 @@ pub(crate) fn find_even_damaged(
     }
     match repository.manifest(&backup) {
         Ok(_) => Ok(backup),
-        Err(Error::Corrupt { .. } | Error::Unsupported { .. }) => {
-            Err(Failure::DamagedBackup { backup })
-        }
+        Err(Error::Corrupt { .. }) => Err(Failure::DamagedBackup { backup }),
         Err(error) => Err(error.into()),
     }
 }
@@ -279,6 +281,7 @@ pub(crate) fn summary(backup: &Backup) -> String {
 fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     let backups = repository.backups()?;
+    let mut out = Results::new(out);
     for backup in backups.valid {
         writeln!(out, "{}", summary(&backup))?;
     }
@@ -288,5 +291,6 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
         writeln!(out, "damaged  {}  {cause}", damaged.file)?;
         causes.push(damaged.error.into());
     }
-    Failure::unless_all_usable(&causes)
+    let written = out.finish().map_err(Failure::from);
+    settle(Failure::unless_all_usable(&causes), written)
 }

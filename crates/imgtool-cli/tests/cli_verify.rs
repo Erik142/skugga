@@ -269,7 +269,9 @@ fn retired_packs_that_cannot_be_reported_are_not_denied() {
 
         let output = output.unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        // Damage outranks the report that could not be written (BR-05).
+        let code = if is_damaged { 3 } else { 1 };
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
         assert_eq!(workspace.repo().join("tombstones").exists(), is_damaged);
         let says_so = stderr.contains("damaged packs were retired");
         assert_eq!(says_so, is_damaged, "{stderr}");

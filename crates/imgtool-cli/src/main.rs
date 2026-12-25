@@ -9,6 +9,7 @@
 mod commands;
 mod failure;
 mod forget;
+mod output;
 mod prune;
 mod text;
 mod verify;

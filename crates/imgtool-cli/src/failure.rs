@@ -10,7 +10,7 @@ pub(crate) const OTHER: u8 = 1;
 /// Wrong usage or argument.
 pub(crate) const USAGE: u8 = 2;
 /// Damaged or missing repository data.
-const DAMAGED: u8 = 3;
+pub(crate) const DAMAGED: u8 = 3;
 const LOCKED: u8 = 4;
 
 #[derive(Debug, thiserror::Error)]
