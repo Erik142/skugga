@@ -1,8 +1,9 @@
 //! Engine of imgtool: reads what a disk image contains, backs it up into a repository and
 //! restores it (`docs/architecture.md`).
 //!
-//! All image and repository content is untrusted. This crate contains no operating-system code;
-//! bytes come from a [`source::BlockSource`] and go to a [`target::BlockTarget`].
+//! All image and repository content is untrusted. Bytes come from a [`source::BlockSource`]
+//! and go to a [`target::BlockTarget`]. Besides the image files in [`image`] and [`target_file`],
+//! this crate contains no operating-system code.
 
 #![forbid(unsafe_code)]
 

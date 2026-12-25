@@ -1021,7 +1021,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_skeleton`
 - Gate: host    Risk/notes: zero and unused chunks are skipped, not written.
 
-#### T-37 — The target is a private regular file, checked on its handle          [ ] todo
+#### T-37 — The target is a private regular file, checked on its handle          [x] done
 - Type: security
 - Requirements: FR-08, FR-09, FR-10, FR-13, FR-17, FR-21, BR-01, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1040,7 +1040,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_target`
 - Gate: host    Risk/notes: opening for writing must not change the file. The socket path must be short; `mkfifo` is run as a command.
 
-#### T-38 — Never write into the repository          [ ] todo
+#### T-38 — Never write into the repository          [x] done
 - Type: security
 - Requirements: FR-11, BR-05
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -

@@ -26,7 +26,7 @@ use imgtool_engine::report::UnstoredPartition;
 use imgtool_engine::restore::restore;
 use imgtool_engine::source::MemorySource;
 use imgtool_engine::target::BlockTarget;
-use imgtool_engine::target_file::TargetFile;
+use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::blob::BlobType;
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
@@ -101,9 +101,10 @@ fn restored_image_equals_source() {
         let expected = expected(&image, SECTOR, &[Held::All, Held::Nothing, units]);
         let (directory, repository) = new_repository(CHUNK);
         let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
-        let path = directory.path().join("restored.img");
+        let targets = TempDir::new().unwrap();
+        let path = targets.path().join("restored.img");
 
-        let report = restore_to(&path, &repository, &backup.backup_id).unwrap();
+        let report = restore_to(&path, directory.path(), &repository, &backup.backup_id).unwrap();
 
         assert_same_image(&fs::read(&path).unwrap(), &expected, name);
         let reserved = UnstoredPartition {
@@ -125,9 +126,10 @@ fn partition_of_several_regions_is_restored() {
     let expected = expected(&image, SECTOR, &[Held::All]);
     let (directory, repository) = new_repository(CHUNK);
     let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
-    let path = directory.path().join("restored.img");
+    let targets = TempDir::new().unwrap();
+    let path = targets.path().join("restored.img");
 
-    let report = restore_to(&path, &repository, &backup.backup_id).unwrap();
+    let report = restore_to(&path, directory.path(), &repository, &backup.backup_id).unwrap();
 
     assert_same_image(&fs::read(&path).unwrap(), &expected, "restored");
     assert_eq!(report.written_bytes, 3 * CHUNK as u64 + TABLES);
@@ -137,10 +139,11 @@ fn partition_of_several_regions_is_restored() {
 #[test]
 fn unknown_backup_creates_no_target() {
     let (directory, repository) = new_repository(CHUNK);
-    let path = directory.path().join("restored.img");
+    let targets = TempDir::new().unwrap();
+    let path = targets.path().join("restored.img");
     let id = ObjectId::from_bytes([7; 16]);
 
-    let result = restore_to(&path, &repository, &id);
+    let result = restore_to(&path, directory.path(), &repository, &id);
 
     let manifest = MissingObject::File(ObjectName::Manifest(id));
     assert!(
@@ -155,13 +158,14 @@ fn existing_file_is_refused_and_unchanged() {
     let (directory, repository) = new_repository(CHUNK);
     let image = Image::new(&[noise(1, CHUNK)]);
     let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
-    let path = directory.path().join("restored.img");
-    let mut opened_before = TargetFile::open(&path).unwrap();
+    let targets = TempDir::new().unwrap();
+    let path = targets.path().join("restored.img");
+    let mut opened_before = TargetFile::open(&path, directory.path(), Existing::Overwrite).unwrap();
     assert!(!path.exists());
     fs::write(&path, "precious").unwrap();
 
     let results = [
-        restore_to(&path, &repository, &backup.backup_id),
+        restore_to(&path, directory.path(), &repository, &backup.backup_id),
         // The file appeared after the first look at the path.
         restore(&repository, &backup.backup_id, &mut opened_before),
     ];
@@ -220,9 +224,10 @@ fn chunk_of_another_length_is_never_written() {
         let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
         let forged = (slot, &noise(3, len)[..]);
         forge_chunk(&directory, &repository, &backup.backup_id, forged);
-        let path = directory.path().join("restored.img");
+        let targets = TempDir::new().unwrap();
+        let path = targets.path().join("restored.img");
 
-        let result = restore_to(&path, &repository, &FORGED);
+        let result = restore_to(&path, directory.path(), &repository, &FORGED);
 
         let Err(Error::IncompleteTarget { source }) = &result else {
             panic!("{case}: {result:?}");
