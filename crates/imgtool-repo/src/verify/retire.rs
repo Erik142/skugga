@@ -1,6 +1,6 @@
 //! Marking packs with damaged blobs, so that later backups store those blobs again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use imgtool_format::header::ObjectId;
 
@@ -8,9 +8,9 @@ use super::{DamagedObject, EntryKey, Extent, Verifier, VerifyReport};
 use crate::cancel::CancelToken;
 use crate::error::Error;
 use crate::removal::{Undeleted, WriterLock, remove_tombstones};
-use crate::repository::Repository;
-use crate::storage::ObjectName;
-use crate::tombstones::{Tombstones, publish_tombstones};
+use crate::repository::{Repository, files};
+use crate::storage::{ObjectKind, ObjectName};
+use crate::tombstones::{Tombstones, UnusableTombstone, publish_tombstones};
 
 /// What [`Repository::retire_damaged`] found and did.
 #[derive(Debug)]
@@ -31,8 +31,9 @@ impl Repository {
     /// read. Later backups store again what is only in such packs.
     ///
     /// Then deletes the damaged tombstones, which are no longer needed, unless an index file could
-    /// not be used, because then not every blob was read. A tombstone that could not be read may
-    /// be intact, and stays.
+    /// not be used, because then not every blob was read. A damaged one may also mark a pack that
+    /// no index lists, so before that all such packs get a tombstone. A tombstone that could not
+    /// be read may be intact, and stays.
     ///
     /// Fails like [`start_session`](Self::start_session), and with [`Error::Unsupported`] if any
     /// manifest, index file or tombstone has a higher minor version than this program writes.
@@ -46,15 +47,20 @@ impl Repository {
         let verifier = self.check(&[], Extent::EveryCopy, cancel)?;
         cancel.check()?;
 
+        let damaged = match verifier.has_read_everything() {
+            true => damaged_files(tombstones.unusable),
+            false => Vec::new(),
+        };
         let mut retired = verifier.bad_packs();
+        // A damaged tombstone may be all that marks a bad pack that no index lists.
+        if !damaged.is_empty() {
+            retired.extend(verifier.unlisted_packs()?);
+            retired.sort_unstable();
+            retired.dedup();
+        }
         retired.retain(|pack| !tombstones.retired.contains(pack));
         publish_tombstones(self, &mut writer, &retired)?;
-        let mut deleted = Vec::new();
-        if verifier.has_read_everything() {
-            let unusable = tombstones.unusable.into_iter();
-            let damaged = unusable.filter(|it| matches!(it.error, Error::Corrupt { .. }));
-            deleted.extend(damaged.map(|it| it.file));
-        }
+        let mut deleted = damaged;
         let undeleted = remove_tombstones(self, &mut writer, &deleted)?;
         deleted.retain(|file| undeleted.iter().all(|it| it.file != *file));
         Ok(RetireReport {
@@ -64,6 +70,13 @@ impl Repository {
             undeleted,
         })
     }
+}
+
+/// The tombstones that are damaged. One that could not be read may be intact, and stays.
+fn damaged_files(unusable: Vec<UnusableTombstone>) -> Vec<ObjectName> {
+    let unusable = unusable.into_iter();
+    let damaged = unusable.filter(|it| matches!(it.error, Error::Corrupt { .. }));
+    damaged.map(|it| it.file).collect()
 }
 
 impl Verifier<'_> {
@@ -78,6 +91,21 @@ impl Verifier<'_> {
             finding.is_none_or(|it| !matches!(self.findings.list[it].error, Error::Missing { .. }))
         };
         packs.into_iter().filter(is_there).collect()
+    }
+
+    /// The packs that no index lists.
+    fn unlisted_packs(&self) -> Result<Vec<ObjectId>, Error> {
+        let indexed: HashSet<_> = self.index.packs().map(|(pack, _)| pack).collect();
+        let storage = self.repository.storage();
+        let listed = files::list_files(storage, ObjectKind::Pack)?;
+        let listed = listed.into_iter().map(|(id, _)| id);
+        let linked = files::list_irregular(storage, ObjectKind::Pack)?;
+        let linked = linked.into_iter().filter_map(|name| match name {
+            ObjectName::Pack(id) => Some(id),
+            _ => None,
+        });
+        let packs = listed.chain(linked);
+        Ok(packs.filter(|pack| !indexed.contains(pack)).collect())
     }
 
     /// Whether every index file could be used, so that no blob is unknown.

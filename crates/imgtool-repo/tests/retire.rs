@@ -245,3 +245,23 @@ fn retiring_damage_needs_the_writer_lock() {
     assert_eq!(backup_ids(&repository).len(), 2);
     assert_eq!(retire(&repository).unwrap().retired.len(), 1);
 }
+
+/// The damaged tombstone may be all that marks a bad pack that no index lists, so such a pack gets
+/// a new one before the damaged one goes.
+#[test]
+fn unindexed_pack_keeps_a_tombstone_when_a_damaged_one_is_deleted() {
+    let damaged = Damaged::new();
+    let root = damaged.root();
+    for name in names(root, ObjectKind::Index) {
+        fs::remove_file(path(root, name)).unwrap();
+    }
+
+    let report = retire(&damaged.open()).unwrap();
+
+    assert_eq!(report.deleted, [TOMBSTONE]);
+    assert!(
+        report.retired.contains(&damaged.pack),
+        "{:?}",
+        report.retired
+    );
+}

@@ -31,7 +31,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 - FR-06 [Should]: Where a quick check is requested, the system shall do all of FR-02 without reading data blobs, and say that content was not checked.
 - FR-07 [Must]: Without `--retire-damaged`, verify shall not write, replace or delete any repository file other than lock files.
 - FR-08 [Should]: Where `--retire-damaged` is given, the system shall read every copy of every indexed blob, referenced or not, and write a tombstone for each pack with a copy, or with a header, directory or footer, that is damaged or cannot be read.
-- FR-30 [Should]: When `--retire-damaged` has read everything and written its tombstones, the system shall delete damaged tombstones.
+- FR-30 [Should]: When `--retire-damaged` has read everything and written its tombstones, the system shall write a tombstone for every pack that no index lists and then delete damaged tombstones.
 
 **Backups after a tombstone**
 - FR-09 [Must]: A backup shall not reuse a blob whose only copies are in packs with a tombstone, but store it again.
