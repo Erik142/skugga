@@ -124,7 +124,7 @@ pub(crate) fn read_index(
 
 impl<'r> BlobReader<'r> {
     /// Takes no lock.
-    fn load(repository: &'r Repository) -> Result<Self, Error> {
+    pub(crate) fn load(repository: &'r Repository) -> Result<Self, Error> {
         let ids = files::list_files(repository.storage(), ObjectKind::Index)?;
         let ids: Vec<_> = ids.into_iter().map(|(id, _)| id).collect();
         let mut damaged = Vec::new();
@@ -198,6 +198,11 @@ impl<'r> BlobReader<'r> {
         if self.index.is_stored(&info.id) {
             return Ok(());
         }
+        self.expect_pack(location)
+    }
+
+    /// Asks the storage whether the pack of a copy exists with the right length.
+    pub(crate) fn expect_pack(&self, location: &BlobLocation) -> Result<(), Error> {
         let name = ObjectName::Pack(location.pack);
         match self.repository.storage().len(&name) {
             Ok(len) if Some(len) == location.pack_len => Ok(()),
@@ -213,7 +218,7 @@ impl<'r> BlobReader<'r> {
     }
 
     /// The first success of `try_copy` for a copy of the blob, or else its first error.
-    fn first_usable<T>(
+    pub(crate) fn first_usable<T>(
         &self,
         id: &BlobId,
         try_copy: impl Fn(&BlobLocation) -> Result<T, Error>,
@@ -239,7 +244,7 @@ impl<'r> BlobReader<'r> {
     }
 }
 
-fn missing_blob(id: &BlobId) -> Error {
+pub(crate) fn missing_blob(id: &BlobId) -> Error {
     Error::Missing {
         object: MissingObject::Blob(*id),
     }

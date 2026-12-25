@@ -11,28 +11,44 @@ use imgtool_format::manifest::{
 };
 use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 use imgtool_repo::Repository;
+use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::reader::BlobReader;
 use imgtool_repo::storage::ObjectName;
 
 use crate::Error;
+use crate::backup::Control;
+use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnstoredPartition};
 use crate::target::BlockTarget;
 
 /// Writes a backup to a target, which gets the size of the original disk.
 ///
+/// Before the target is modified, the whole backup is checked, except for the content of its data
+/// blobs. Each of those is checked before it is written.
+///
 /// The partition tables are written last, after everything else was flushed. Success means that
 /// they were flushed too. After [`Error::IncompleteTarget`] the target is not usable; after any
-/// other error it is as it was.
+/// other error it is as it was. Once the first table is being written, a cancel has no effect.
 pub fn restore(
     repository: &Repository,
     backup: &ObjectId,
     target: &mut dyn BlockTarget,
+    control: &Control<'_>,
 ) -> Result<RestoreReport, Error> {
     let started = Instant::now();
     // Its lock keeps everything that the manifest refers to from being removed.
     let blobs = repository.reader()?;
     let manifest = repository.manifest(backup)?;
-    let tables = tables_in_write_order(manifest.content())?;
+    let content = manifest.content();
+    let tables = tables_in_write_order(content)?;
+
+    let progress = Reporter::new(control.progress, Phase::Check, stored_len(content));
+    blobs.check_backup(&manifest, control.cancel, |len| {
+        progress.counts().update(len, 0);
+        progress.report_if_due();
+    })?;
+    progress.report();
+    expect_not_cancelled(control.cancel)?;
 
     target.discard()?;
     let mut restore = Restore {
@@ -41,6 +57,8 @@ pub fn restore(
         chunk_size: ChunkSize::new(repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size"),
         target,
+        cancel: control.cancel,
+        progress: progress.next_phase(Phase::Write),
         written_bytes: 0,
     };
     restore
@@ -50,9 +68,25 @@ pub fn restore(
         })?;
     Ok(RestoreReport {
         written_bytes: restore.written_bytes,
-        unstored: unstored(manifest.content()),
+        unstored: unstored(content),
         duration: started.elapsed(),
     })
+}
+
+/// Size of all partitions whose content is stored.
+fn stored_len(content: &ManifestContent) -> u64 {
+    let streams = content.streams.iter();
+    streams
+        .filter(|stream| stream.content != StreamContent::NotStored)
+        .map(|stream| stream.len)
+        .sum()
+}
+
+fn expect_not_cancelled(cancel: &CancelToken) -> Result<(), Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 /// The backup table comes first, so that a disk with a primary table has both.
@@ -72,6 +106,8 @@ struct Restore<'a> {
     manifest: &'a Manifest,
     chunk_size: ChunkSize,
     target: &'a mut dyn BlockTarget,
+    cancel: &'a CancelToken,
+    progress: Reporter<'a>,
     written_bytes: u64,
 }
 
@@ -84,7 +120,11 @@ impl Restore<'_> {
         for stream in &self.manifest.content().streams {
             self.write_stream(stream)?;
         }
+        // Flushing can take long.
+        expect_not_cancelled(self.cancel)?;
         self.target.flush().map_err(target_failed)?;
+        self.progress.report();
+        expect_not_cancelled(self.cancel)?;
         for table in tables {
             self.write(table.offset, &table.bytes)?;
         }
@@ -111,14 +151,11 @@ impl Restore<'_> {
         let map = RegionMap::parse(&map, &shape).map_err(|error| self.unfit_map(error))?;
 
         let first_chunk = region as u64 * u64::from(CHUNKS_PER_REGION);
-        let chunks = (first_chunk..).zip(map.chunks());
-        let stored = chunks.filter_map(|(position, chunk)| match chunk {
-            Chunk::Data(id) => Some((position, id)),
-            // Read as zeros without having been written.
-            Chunk::Unused | Chunk::Zero => None,
-        });
-        for (position, id) in stored {
-            self.write_chunk(stream, position, id)?;
+        for (position, chunk) in (first_chunk..).zip(map.chunks()) {
+            expect_not_cancelled(self.cancel)?;
+            self.progress.report_if_due();
+            let len = self.write_chunk(stream, position, chunk)?;
+            self.progress.counts().update(len, 0);
         }
         Ok(())
     }
@@ -127,17 +164,24 @@ impl Restore<'_> {
         self.manifest.content().disk.logical_sector_size.into()
     }
 
-    /// `position` counts the chunks of the stream.
-    fn write_chunk(&mut self, stream: &Stream, position: u64, id: &BlobId) -> Result<(), Error> {
-        let content = self.blobs.read_blob(id)?;
+    /// `position` counts the chunks of the stream. Returns the length of the chunk.
+    fn write_chunk(&mut self, stream: &Stream, position: u64, chunk: &Chunk) -> Result<u64, Error> {
         let chunk_size = u64::from(self.chunk_size.bytes());
         // The map fits the stream, so the chunk starts before the end of the stream.
         let offset = position * chunk_size;
+        let len = chunk_size.min(stream.len - offset);
+        let id = match chunk {
+            Chunk::Data(id) => id,
+            // Read as zeros without having been written.
+            Chunk::Unused | Chunk::Zero => return Ok(len),
+        };
+        let content = self.blobs.read_blob(id)?;
         // A longer blob would overwrite what follows the chunk.
-        if content.len() as u64 != chunk_size.min(stream.len - offset) {
+        if content.len() as u64 != len {
             return Err(self.damaged("the length of a data blob differs from that of its chunk"));
         }
-        self.write(stream.first_lba * self.sector_size() + offset, &content)
+        self.write(stream.first_lba * self.sector_size() + offset, &content)?;
+        Ok(len)
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Error> {

@@ -1,11 +1,15 @@
 //! A repository that holds the backup of one small image, to be restored to different paths.
 
+#[path = "restore_run.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+pub mod restore_run;
+
 use std::path::Path;
 
 use imgtool_engine::Error;
 use imgtool_engine::report::RestoreReport;
-use imgtool_engine::restore::restore;
 use imgtool_engine::source::MemorySource;
+use imgtool_engine::target::BlockTarget;
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::header::ObjectId;
 use imgtool_repo::Repository;
@@ -14,8 +18,9 @@ use tempfile::TempDir;
 use crate::backup_run::{new_repository, run};
 use crate::images::{Image, SECTOR, noise};
 use crate::restored_image::{Held, expected};
+use restore_run::restore_quietly;
 
-const CHUNK: usize = 64 << 10;
+pub const CHUNK: usize = 64 << 10;
 
 pub struct StoredBackup {
     /// The repository directory.
@@ -28,8 +33,13 @@ pub struct StoredBackup {
 
 impl StoredBackup {
     pub fn new() -> Self {
-        let image = Image::new(&[noise(1, 2 * CHUNK)]);
-        let expected = expected(&image, SECTOR, &[Held::All]);
+        Self::of(Image::new(&[noise(1, 2 * CHUNK)]))
+    }
+
+    /// The partitions of the image are of an unknown type, so everything in them is stored.
+    pub fn of(image: Image) -> Self {
+        let held: Vec<_> = image.partitions.iter().map(|_| Held::All).collect();
+        let expected = expected(&image, SECTOR, &held);
         let (root, repository) = new_repository(CHUNK);
         let report = run(&MemorySource::new(image.bytes), &repository).unwrap();
         Self {
@@ -48,7 +58,7 @@ impl StoredBackup {
         self.restore_to(&mut self.open(path, existing)?)
     }
 
-    pub fn restore_to(&self, target: &mut TargetFile) -> Result<RestoreReport, Error> {
-        restore(&self.repository, &self.id, target)
+    pub fn restore_to(&self, target: &mut dyn BlockTarget) -> Result<RestoreReport, Error> {
+        restore_quietly(&self.repository, &self.id, target)
     }
 }

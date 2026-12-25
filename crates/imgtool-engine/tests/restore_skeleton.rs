@@ -6,6 +6,8 @@ mod backup_content;
 #[path = "support/backup_run.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod backup_run;
+#[path = "support/forged.rs"]
+mod forged;
 #[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 #[path = "support/images.rs"]
@@ -20,24 +22,18 @@ use std::io;
 use std::path::Path;
 
 use backup_run::{new_repository, run};
+use forged::{FORGED, forge_chunk, forge_copy, store};
 use images::{Image, SECTOR, noise};
 use imgtool_engine::Error;
 use imgtool_engine::report::UnstoredPartition;
-use imgtool_engine::restore::restore;
 use imgtool_engine::source::MemorySource;
 use imgtool_engine::target::BlockTarget;
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::blob::BlobType;
-use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
-use imgtool_format::manifest::Manifest;
-use imgtool_format::region_map::{Chunk, RegionMap};
-use imgtool_repo::Repository;
-use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::error::MissingObject;
-use imgtool_repo::session::SessionOptions;
 use imgtool_repo::storage::ObjectName;
-use restore_run::restore_to;
+use restore_run::{restore_quietly, restore_to};
 use restored_image::{Held, assert_same_image, expected};
 use tempfile::TempDir;
 
@@ -167,7 +163,7 @@ fn existing_file_is_refused_and_unchanged() {
     let results = [
         restore_to(&path, directory.path(), &repository, &backup.backup_id),
         // The file appeared after the first look at the path.
-        restore(&repository, &backup.backup_id, &mut opened_before),
+        restore_quietly(&repository, &backup.backup_id, &mut opened_before),
     ];
 
     for result in results {
@@ -177,36 +173,6 @@ fn existing_file_is_refused_and_unchanged() {
         );
     }
     assert_eq!(fs::read(&path).unwrap(), b"precious");
-}
-
-const FORGED: ObjectId = ObjectId::from_bytes([0xF0; 16]);
-
-/// Adds the backup [`FORGED`]: a copy of another one, in which a chunk of the first partition
-/// refers to a blob with this content. A session refuses to commit it, so the manifest is
-/// written directly.
-fn forge_chunk(at: &TempDir, repository: &Repository, original: &ObjectId, forged: (usize, &[u8])) {
-    let (slot, content) = forged;
-    let chunk_size = ChunkSize::new(repository.chunk_size()).unwrap();
-    let mut manifest = repository.manifest(original).unwrap().content().clone();
-    let shape = manifest.streams[0].region_shape(0, chunk_size).unwrap();
-    let map = repository.reader().unwrap();
-    let map = map.read_blob(&manifest.streams[0].map_ids[0]).unwrap();
-    let map = RegionMap::parse(&map, &shape).unwrap();
-
-    let cancel = CancelToken::default();
-    let options = SessionOptions::default();
-    let mut session = repository.start_session(&options).unwrap();
-    let mut chunks = map.chunks().to_vec();
-    chunks[slot] = Chunk::Data(session.put(BlobType::Data, content, &cancel).unwrap());
-    let map = RegionMap::new(&shape, chunks, map.used().to_vec()).unwrap();
-    let map_id = session.put(BlobType::Map, &map.encode(), &cancel).unwrap();
-    // Publishes the blobs.
-    session.commit(manifest.clone(), &cancel).unwrap();
-
-    manifest.streams[0].map_ids[0] = map_id;
-    let manifest = Manifest::new(repository.id(), FORGED, manifest, chunk_size).unwrap();
-    let path = at.path().join(ObjectName::Manifest(FORGED).to_string());
-    fs::write(path, manifest.encode()).unwrap();
 }
 
 #[test]
@@ -222,8 +188,12 @@ fn chunk_of_another_length_is_never_written() {
         expected[start..][..slot * CHUNK].copy_from_slice(&content[..slot * CHUNK]);
         let (directory, repository) = new_repository(CHUNK);
         let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
-        let forged = (slot, &noise(3, len)[..]);
-        forge_chunk(&directory, &repository, &backup.backup_id, forged);
+        let (root, original) = (directory.path(), &backup.backup_id);
+        let blob = store(&repository, original, BlobType::Data, &noise(3, len));
+        forge_chunk(root, &repository, original, (slot, blob));
+        // The checks in advance believe an index that says that the length is right.
+        let chunk_len = CHUNK.min(content.len() - slot * CHUNK);
+        forge_copy(root, &repository, blob, chunk_len as u32);
         let targets = TempDir::new().unwrap();
         let path = targets.path().join("restored.img");
 
@@ -284,7 +254,7 @@ fn tables_are_written_last() {
     let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
     let mut target = Recording::default();
 
-    restore(&repository, &backup.backup_id, &mut target).unwrap();
+    restore_quietly(&repository, &backup.backup_id, &mut target).unwrap();
 
     let operations = [
         Operation::Discard,

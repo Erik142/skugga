@@ -21,7 +21,7 @@ use imgtool_repo::session::{Session, SessionOptions, SessionReport};
 
 use crate::Error;
 use crate::layout::DiskLayout;
-use crate::progress::{ProgressSink, Reporter};
+use crate::progress::{Phase, ProgressSink, Reporter};
 use crate::report::{Report, Warning};
 use crate::source::BlockSource;
 use partitions::{Planned, plan};
@@ -131,7 +131,7 @@ impl Backup<'_> {
     ) -> Result<(Session<'_>, Stored), Error> {
         let chunk_size = ChunkSize::new(self.repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size");
-        let progress = Reporter::new(self.control.progress, stored_len(planned));
+        let progress = Reporter::new(self.control.progress, Phase::Store, stored_len(planned));
         let pipeline = Pipeline {
             source: self.source,
             cancel: self.control.cancel,

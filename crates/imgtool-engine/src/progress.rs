@@ -28,7 +28,7 @@ pub struct Progress {
     pub done: u64,
     /// Size of all partitions whose content is stored.
     pub total: u64,
-    /// Bytes that were not stored before, including region maps, uncompressed.
+    /// Bytes that were not stored before, including region maps, uncompressed. 0 in a restore.
     pub new_bytes: u64,
 }
 
@@ -36,6 +36,10 @@ pub struct Progress {
 pub enum Phase {
     /// Reading the source and storing what is new.
     Store,
+    /// Checking that a backup is complete, before the target of a restore is modified.
+    Check,
+    /// Writing the content of all partitions to the target.
+    Write,
 }
 
 /// What has been done so far. One thread updates it while another one reads it.
@@ -54,9 +58,10 @@ impl Counts {
     }
 }
 
-/// Reports the progress of [`Phase::Store`].
+/// Reports the progress of one phase.
 pub(crate) struct Reporter<'a> {
     sink: &'a dyn ProgressSink,
+    phase: Phase,
     total: u64,
     counts: Counts,
     /// When the sink returned from the last event.
@@ -64,12 +69,22 @@ pub(crate) struct Reporter<'a> {
 }
 
 impl<'a> Reporter<'a> {
-    pub(crate) fn new(sink: &'a dyn ProgressSink, total: u64) -> Self {
+    pub(crate) fn new(sink: &'a dyn ProgressSink, phase: Phase, total: u64) -> Self {
         Self {
             sink,
+            phase,
             total,
             counts: Counts::default(),
             last: Cell::new(None),
+        }
+    }
+
+    /// Starts another phase with the same total. The limit of events applies to both together.
+    pub(crate) fn next_phase(self, phase: Phase) -> Self {
+        Self {
+            phase,
+            counts: Counts::default(),
+            ..self
         }
     }
 
@@ -89,7 +104,7 @@ impl<'a> Reporter<'a> {
     /// Reports even if the last event was just before. This is for the end of the phase.
     pub(crate) fn report(&self) {
         self.sink.report(Progress {
-            phase: Phase::Store,
+            phase: self.phase,
             done: self.counts.done.load(Ordering::Relaxed),
             total: self.total,
             new_bytes: self.counts.new_bytes.load(Ordering::Relaxed),

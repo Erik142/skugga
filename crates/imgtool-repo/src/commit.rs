@@ -1,13 +1,11 @@
 //! Publishing a manifest, the step that makes a backup exist.
 
-use imgtool_format::FormatError;
-use imgtool_format::blob::{BlobId, BlobType};
-use imgtool_format::config::ChunkSize;
+use imgtool_format::blob::BlobId;
 use imgtool_format::header::ObjectId;
-use imgtool_format::manifest::{Manifest, ManifestContent, Stream};
-use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
+use imgtool_format::manifest::{Manifest, ManifestContent};
 
 use crate::cancel::CancelToken;
+use crate::check::{Expected, References};
 use crate::error::{Error, StorageOp};
 use crate::reader::BlobReader;
 use crate::repository::{Repository, files, random_id};
@@ -40,7 +38,14 @@ impl Session<'_> {
             .map_err(|error| Error::format(name, error))?;
 
         packs.finish(&mut blobs.index)?;
-        check_references(&manifest, &blobs, cancel)?;
+        let references = References {
+            manifest: &manifest,
+            blobs: &blobs,
+            cancel,
+        };
+        references
+            .check(|id, expected| expect_stored(&blobs, id, expected), |_| {})
+            .map_err(|error| blame_caller(name, error))?;
         cancel.check()?;
         // The lock handle may outlive the path at which the manifest is about to appear.
         repository.expect_present()?;
@@ -62,54 +67,18 @@ impl Session<'_> {
 fn confirm(repository: &Repository, id: &ObjectId) -> Result<(), Error> {
     files::sync_published(repository.storage(), &ObjectName::Manifest(*id))?;
     let manifest = repository.manifest(id)?;
-    let blobs = BlobReader::load_for_writing(repository)?;
+    let blobs = BlobReader::load(repository)?;
     // The backup exists, so it is too late to cancel.
-    check_references(&manifest, &blobs, &CancelToken::default())
+    blobs.check_backup(&manifest, &CancelToken::default(), |_| {})
 }
 
-/// Checks that all maps of a backup and all data blobs in them are stored.
-fn check_references(
-    manifest: &Manifest,
-    blobs: &BlobReader<'_>,
-    cancel: &CancelToken,
-) -> Result<(), Error> {
-    for stream in &manifest.content().streams {
-        for (region, map_id) in stream.map_ids.iter().enumerate() {
-            cancel.check()?;
-            check_region(stream, region, map_id, blobs)?;
-        }
+/// Checks that a blob is stored, which may be in a pack that this session has just written.
+fn expect_stored(blobs: &BlobReader<'_>, id: &BlobId, expected: Expected) -> Result<(), Error> {
+    blobs.expect_stored(id, expected.blob_type())?;
+    match expected {
+        Expected::Map => Ok(()),
+        Expected::Chunk(len) => expect_raw_len(id, len, blobs),
     }
-    Ok(())
-}
-
-fn check_region(
-    stream: &Stream,
-    region: usize,
-    map_id: &BlobId,
-    blobs: &BlobReader<'_>,
-) -> Result<(), Error> {
-    blobs.expect_stored(map_id, BlobType::Map)?;
-    let raw = blobs.read_blob(map_id)?;
-    let chunk_size = blobs.repository.config().chunk_size();
-    let shape = stream
-        .region_shape(region, chunk_size)
-        .expect("a valid manifest has one map for each region of a stream");
-    let map = RegionMap::parse(&raw, &shape).map_err(unfit_map)?;
-    let first_chunk = region as u64 * u64::from(CHUNKS_PER_REGION);
-    for (position, chunk) in (first_chunk..).zip(map.chunks()) {
-        if let Chunk::Data(id) = chunk {
-            blobs.expect_stored(id, BlobType::Data)?;
-            expect_raw_len(id, chunk_len(stream, position, chunk_size), blobs)?;
-        }
-    }
-    Ok(())
-}
-
-/// The length of a chunk of a stream. Only the last one can be shorter than the others.
-fn chunk_len(stream: &Stream, position: u64, chunk_size: ChunkSize) -> u64 {
-    let chunk_size = u64::from(chunk_size.bytes());
-    // The map fits the stream, so the chunk starts before the end of the stream.
-    chunk_size.min(stream.len - position * chunk_size)
 }
 
 /// A blob of another length would leave a gap in the restored chunk or not fit into it.
@@ -123,12 +92,12 @@ fn expect_raw_len(id: &BlobId, len: u64, blobs: &BlobReader<'_>) -> Result<(), E
     })
 }
 
-/// The bytes of the map match its id, so it is not damaged: the caller stored a wrong one.
-fn unfit_map(error: FormatError) -> Error {
+/// The manifest is not stored yet, so if it is to blame, the caller passed a wrong one.
+fn blame_caller(manifest: ObjectName, error: Error) -> Error {
     match error {
-        FormatError::InvalidArgument { detail } | FormatError::Corrupt { detail } => {
+        Error::Corrupt { object, detail } if object == manifest => {
             Error::InvalidArgument { detail }
         }
-        FormatError::Unsupported { what } => Error::Unsupported { what },
+        error => error,
     }
 }

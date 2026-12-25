@@ -1059,7 +1059,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_inside_repository`
 - Gate: host    Risk/notes: comparing with every pack costs one `stat` each, only when an existing file is overwritten.
 
-#### T-39 — Check the whole backup before the target is modified          [ ] todo
+#### T-39 — Check the whole backup before the target is modified          [x] done
 - Type: slice
 - Requirements: FR-06, FR-07, FR-12, FR-22
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1078,7 +1078,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test check_backup --test commit --test damage`; `cargo test --locked -p imgtool-engine --test restore_checks`
 - Gate: host    Risk/notes: `BlobReader::expect_stored` asks the storage once per blob unless the packs were confirmed. See Risks for the forged rows.
 
-#### T-40 — Tables last; an interrupted restore never looks complete          [ ] todo
+#### T-40 — Tables last; an interrupted restore never looks complete          [x] done
 - Type: slice
 - Requirements: FR-04, FR-13, FR-14, FR-15, FR-16, FR-22, BR-02, BR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1097,7 +1097,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_order --test restore_interrupted`
 - Gate: host    Risk/notes: the tests look for a GPT with the parser of `imgtool-format`, not with restore code.
 
-#### T-41 — Cancel, progress and a killed process          [ ] todo
+#### T-41 — Cancel, progress and a killed process          [x] done
 - Type: slice
 - Requirements: FR-15, FR-16, FR-20, FR-22
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
