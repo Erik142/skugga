@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use imgtool_engine::Error;
-use imgtool_engine::target::BlockTarget;
+use imgtool_engine::target::{BlockTarget, DiskGeometry};
 use imgtool_format::header::ObjectId;
 use imgtool_repo::Repository;
 use imgtool_repo::storage::{
@@ -101,16 +101,20 @@ impl<T: BlockTarget, F: FnMut(usize)> HookedTarget<T, F> {
 }
 
 impl<T: BlockTarget, F: FnMut(usize)> BlockTarget for HookedTarget<T, F> {
-    fn discard(&mut self) -> Result<(), Error> {
-        self.call().discard()
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
     }
 
-    fn set_len(&mut self, len: u64) -> io::Result<()> {
-        self.call().set_len(len)
+    fn prepare(&mut self, disk: DiskGeometry) -> Result<(), Error> {
+        self.call().prepare(disk)
     }
 
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
         self.call().write_at(offset, bytes)
+    }
+
+    fn write_zeros(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        self.call().write_zeros(offset, len)
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -1,7 +1,10 @@
 //! Images with one NTFS volume, for tests that read its allocation.
 
+use imgtool_engine::Error;
+use imgtool_engine::source::Provenance;
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
 use imgtool_engine::source::{BlockSource, MemorySource};
 
@@ -81,5 +84,17 @@ impl BlockSource for Damaged {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.content.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
+        Ok(())
     }
 }

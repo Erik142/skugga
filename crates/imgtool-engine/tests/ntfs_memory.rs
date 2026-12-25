@@ -7,7 +7,10 @@ mod ntfs_builder;
 #[path = "support/ntfs_volume.rs"]
 mod ntfs_volume;
 
+use imgtool_engine::Error;
+use imgtool_engine::source::Provenance;
 use std::io;
+use std::path::Path;
 use std::time::Instant;
 
 use counting_alloc::{live_bytes, peak_bytes, reset_peak};
@@ -80,6 +83,18 @@ impl BlockSource for Synthetic {
             })
             .unwrap_or_else(|| panic!("unexpected read of {} bytes at {offset}", buf.len()));
         buf.copy_from_slice(found);
+        Ok(())
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }

@@ -12,6 +12,7 @@ mod gpt_builder;
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
 
+use imgtool_engine::source::Provenance;
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -55,6 +56,14 @@ impl BlockSource for ChangedAfter<'_> {
 
     fn check_unchanged(&self) -> io::Result<()> {
         self.image.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.image.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.image.expect_outside(repository)
     }
 }
 

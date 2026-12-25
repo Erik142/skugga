@@ -12,6 +12,7 @@ mod gpt_builder;
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
 
+use imgtool_engine::source::Provenance;
 use std::cell::Cell;
 use std::env;
 use std::hash::{BuildHasher, RandomState};
@@ -101,6 +102,18 @@ impl BlockSource for CancellingSource {
         }
         self.count_down(buf.len());
         self.inner.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.inner.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.inner.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
     }
 }
 

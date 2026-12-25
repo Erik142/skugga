@@ -3,7 +3,9 @@
 #[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 
+use imgtool_engine::source::Provenance;
 use std::io;
+use std::path::Path;
 
 use gpt_builder::{
     ALTERNATE_LBA, DISK_GUID, ENTRIES_CRC, ENTRIES_LBA, ENTRY_COUNT, ENTRY_SIZE, Entry,
@@ -612,6 +614,18 @@ impl BlockSource for Sparse {
         for (position, byte) in (offset..).zip(buf) {
             *byte = self.byte(position);
         }
+        Ok(())
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }

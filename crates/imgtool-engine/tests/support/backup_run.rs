@@ -1,9 +1,11 @@
 //! Backs up an image into a new repository, and sources that misbehave or keep a record.
 
+use imgtool_engine::source::Provenance;
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::path::Path;
 
 use imgtool_engine::Error;
 use imgtool_engine::backup::{Backup, BackupOptions, Control};
@@ -84,6 +86,18 @@ impl BlockSource for Recording {
         self.reads.borrow_mut().push(start..start + buf.len());
         self.inner.read_at(offset, buf)
     }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.inner.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.inner.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
+    }
 }
 
 /// Fails the reads that start at a position.
@@ -99,6 +113,18 @@ impl BlockSource for FailingAt {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.1.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -132,6 +158,14 @@ impl BlockSource for Replaced {
         if self.reads_left.get() == 0 {
             return Err(io::Error::other("changed"));
         }
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }

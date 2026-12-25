@@ -7,6 +7,7 @@ mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
 
+use imgtool_engine::source::Provenance;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -82,10 +83,11 @@ fn zero_chunks_store_no_data() {
 
 #[test]
 fn backup_records_image_source() {
-    let (directory, repository) = new_repository();
+    let (_directory, repository) = new_repository();
+    let sources = TempDir::new().unwrap();
     let lengths = [3 * CHUNK, CHUNK + 3 * SECTOR];
     let image = Image::new(&[noise(1, lengths[0]), noise(2, lengths[1])]);
-    let path = directory.path().join("disk.img");
+    let path = sources.path().join("disk.img");
     fs::write(&path, &image.bytes).unwrap();
 
     let source = ImageFile::open(&path).unwrap();
@@ -250,6 +252,14 @@ impl BlockSource for Changing {
 
     fn check_unchanged(&self) -> io::Result<()> {
         Err(io::Error::other("changed"))
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.0.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.0.expect_outside(repository)
     }
 }
 

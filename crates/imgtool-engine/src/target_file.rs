@@ -4,6 +4,7 @@
 //! What decides is therefore checked on the open file that is then written. Nothing is ever
 //! written in the directory of the repository.
 
+mod flush;
 mod outside;
 mod platform;
 
@@ -14,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::error::TargetOp;
-use crate::target::BlockTarget;
+use crate::target::{BlockTarget, DiskGeometry};
+use flush::{Flushed, flush};
 use platform::FileId;
 
 /// What to do with a file that is already at the path of a target.
@@ -32,11 +34,11 @@ pub struct TargetFile {
     directory: PathBuf,
     name: OsString,
     repository: PathBuf,
-    /// The file found at the path, until it is discarded.
+    /// The file found at the path, until it is emptied.
     existing: Option<LockedFile>,
-    /// `None` until [`BlockTarget::discard`] has emptied or created the file.
-    discarded: Option<LockedFile>,
-    /// What [`BlockTarget::set_len`] set.
+    /// `None` until [`BlockTarget::prepare`] has emptied or created the file.
+    prepared: Option<LockedFile>,
+    /// What [`BlockTarget::prepare`] set.
     len: u64,
 }
 
@@ -61,13 +63,13 @@ impl TargetFile {
             name: name.to_owned(),
             repository: repository.to_owned(),
             existing,
-            discarded: None,
+            prepared: None,
             len: 0,
         })
     }
 
     /// Removes the content of the file that was found at the path.
-    fn empty(&self, file: &LockedFile) -> Result<(), Error> {
+    fn empty(&self, file: &LockedFile, directory: &File) -> Result<(), Error> {
         // It can have been moved or got another name since it was opened.
         let opened = file.metadata()?;
         expect_single_name(&opened)?;
@@ -75,13 +77,18 @@ impl TargetFile {
         if !is_in_place.map_err(Error::target(TargetOp::Examine))? {
             return Err(refused("the target was moved or replaced"));
         }
+        // A file system that cannot flush is found out while the old content is still there.
+        // The directory is flushed for a file that a killed restore created, too.
+        let flushed =
+            flush(&file.0, Flushed::Target).and_then(|()| flush(directory, Flushed::Directory));
+        flushed.map_err(Error::target(TargetOp::Flush))?;
         file.0.set_len(0).map_err(Error::target(TargetOp::Discard))
     }
 
     /// Never opens what appeared at the path since it was checked.
-    fn create(&self) -> Result<LockedFile, Error> {
-        // Opened first, so that nothing is created if this is not allowed.
-        let directory = File::open(&self.directory).map_err(Error::target(TargetOp::Create))?;
+    fn create(&self, directory: &File) -> Result<LockedFile, Error> {
+        // Nothing is created if the file system cannot flush the name.
+        flush(directory, Flushed::Directory).map_err(Error::target(TargetOp::Flush))?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         platform::restrict_to_owner(&mut options);
@@ -95,14 +102,10 @@ impl TargetFile {
         // user's.
         let locked = LockedFile::new(file).and_then(|file| {
             // Otherwise a power failure could take away the name of the file.
-            directory
-                .sync_all()
-                .map_err(Error::target(TargetOp::Flush))?;
+            flush(directory, Flushed::Directory).map_err(Error::target(TargetOp::Flush))?;
             Ok(file)
         });
-        locked.map_err(|error| Error::IncompleteTarget {
-            source: Box::new(error),
-        })
+        locked.map_err(incomplete)
     }
 
     fn path(&self) -> PathBuf {
@@ -110,8 +113,8 @@ impl TargetFile {
     }
 
     fn file(&mut self) -> io::Result<&mut File> {
-        let missing = || io::Error::other("the target was not discarded yet");
-        let file = self.discarded.as_mut().ok_or_else(missing)?;
+        let missing = || io::Error::other("the target was not prepared yet");
+        let file = self.prepared.as_mut().ok_or_else(missing)?;
         Ok(&mut file.0)
     }
 
@@ -158,23 +161,30 @@ impl Drop for LockedFile {
 }
 
 impl BlockTarget for TargetFile {
-    fn discard(&mut self) -> Result<(), Error> {
-        // The directory can have been moved, or replaced by a link, since it was checked.
-        outside::expect_directory_outside(&self.directory, &self.repository)?;
-        let file = match self.existing.take() {
-            Some(file) => {
-                self.empty(&file)?;
-                file
-            }
-            None => self.create()?,
-        };
-        self.discarded = Some(file);
-        Ok(())
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        outside::expect_directory_outside(&self.directory, repository)?;
+        match &self.existing {
+            Some(file) => outside::expect_file_outside(&file.metadata()?, repository),
+            None => Ok(()),
+        }
     }
 
-    fn set_len(&mut self, len: u64) -> io::Result<()> {
-        self.file()?.set_len(len)?;
-        self.len = len;
+    fn prepare(&mut self, disk: DiskGeometry) -> Result<(), Error> {
+        // The directory can have been moved, or replaced by a link, since it was checked.
+        outside::expect_directory_outside(&self.directory, &self.repository)?;
+        // Opened first, so that nothing is changed if this is not allowed.
+        let directory = File::open(&self.directory).map_err(Error::target(TargetOp::Create))?;
+        let file = match self.existing.take() {
+            Some(file) => {
+                self.empty(&file, &directory)?;
+                file
+            }
+            None => self.create(&directory)?,
+        };
+        let resized = file.0.set_len(disk.len);
+        resized.map_err(|source| incomplete(Error::target(TargetOp::SetLen)(source)))?;
+        self.len = disk.len;
+        self.prepared = Some(file);
         Ok(())
     }
 
@@ -184,9 +194,21 @@ impl BlockTarget for TargetFile {
         file.write_all(bytes)
     }
 
+    /// The file was emptied and then made larger, so what was not written reads as zeros and
+    /// takes no space where the file system supports sparse files.
+    fn write_zeros(&mut self, _: u64, _: u64) -> io::Result<()> {
+        self.file().map(drop)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
-        self.file()?.sync_all()?;
+        flush(self.file()?, Flushed::Target)?;
         self.expect_unchanged()
+    }
+}
+
+fn incomplete(source: Error) -> Error {
+    Error::IncompleteTarget {
+        source: Box::new(source),
     }
 }
 

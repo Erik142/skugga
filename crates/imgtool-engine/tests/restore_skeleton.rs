@@ -28,7 +28,7 @@ use images::{Image, SECTOR, noise};
 use imgtool_engine::Error;
 use imgtool_engine::report::UnstoredPartition;
 use imgtool_engine::source::MemorySource;
-use imgtool_engine::target::BlockTarget;
+use imgtool_engine::target::{BlockTarget, DiskGeometry};
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::blob::BlobType;
 use imgtool_format::header::ObjectId;
@@ -214,9 +214,9 @@ fn chunk_of_another_length_is_never_written() {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Operation {
-    Discard,
-    SetLen(u64),
+    Prepare(u64),
     Write(u64),
+    Zeros(u64),
     Flush,
 }
 
@@ -225,18 +225,22 @@ enum Operation {
 struct Recording(Vec<Operation>);
 
 impl BlockTarget for Recording {
-    fn discard(&mut self) -> Result<(), Error> {
-        self.0.push(Operation::Discard);
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 
-    fn set_len(&mut self, len: u64) -> io::Result<()> {
-        self.0.push(Operation::SetLen(len));
+    fn prepare(&mut self, disk: DiskGeometry) -> Result<(), Error> {
+        self.0.push(Operation::Prepare(disk.len));
         Ok(())
     }
 
     fn write_at(&mut self, offset: u64, _: &[u8]) -> io::Result<()> {
         self.0.push(Operation::Write(offset));
+        Ok(())
+    }
+
+    fn write_zeros(&mut self, offset: u64, _: u64) -> io::Result<()> {
+        self.0.push(Operation::Zeros(offset));
         Ok(())
     }
 
@@ -258,13 +262,13 @@ fn tables_are_written_last() {
     restore_quietly(&repository, &backup.backup_id, &mut target).unwrap();
 
     let operations = [
-        Operation::Discard,
-        Operation::SetLen(len),
+        Operation::Prepare(len),
         Operation::Write(start),
         Operation::Write(start + CHUNK as u64),
         Operation::Flush,
         // The backup table, then the primary one.
         Operation::Write(len - 33 * SECTOR as u64),
+        Operation::Flush,
         Operation::Write(0),
         Operation::Flush,
     ];

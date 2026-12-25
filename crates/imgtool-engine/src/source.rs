@@ -2,6 +2,9 @@
 
 use std::io;
 use std::ops::Range;
+use std::path::Path;
+
+use imgtool_format::manifest::{Consistency, SourceKind};
 
 use crate::Error;
 
@@ -13,11 +16,30 @@ pub trait BlockSource {
     /// Fills `buf` from `offset`. It fails if the source ends before.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
-    /// Fails if the content may have changed since the source was opened. The default is for
-    /// sources that cannot change.
-    fn check_unchanged(&self) -> io::Result<()> {
-        Ok(())
-    }
+    /// Fails if the content may have changed since the source was opened.
+    fn check_unchanged(&self) -> io::Result<()>;
+
+    /// What a backup records about where its content came from.
+    fn provenance(&self) -> Provenance;
+
+    /// Fails if the source belongs to the repository in this directory. A backup deletes files
+    /// there.
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error>;
+}
+
+/// What a source is, and what kept its content from changing while it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Provenance {
+    pub kind: SourceKind,
+    pub consistency: Consistency,
+}
+
+impl Provenance {
+    /// A file that was checked not to change.
+    pub const IMAGE_FILE: Self = Self {
+        kind: SourceKind::ImageFile,
+        consistency: Consistency::UnchangedFile,
+    };
 }
 
 /// A disk image held in memory.
@@ -43,6 +65,20 @@ impl BlockSource for MemorySource {
             .and_then(|start| self.bytes.get(start..start.checked_add(buf.len())?))
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         buf.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Nothing else can reach the bytes.
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Recorded as an image file, which is what such bytes were read from.
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }

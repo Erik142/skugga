@@ -16,7 +16,7 @@ use crate::backup::Control;
 use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnstoredPartition};
-use crate::target::BlockTarget;
+use crate::target::{BlockTarget, DiskGeometry};
 
 /// Writes a backup to a target, which gets the size of the original disk.
 ///
@@ -47,7 +47,10 @@ pub fn restore(
     progress.report();
     expect_not_cancelled(control.cancel)?;
 
-    target.discard()?;
+    if let Some(directory) = repository.directory() {
+        target.expect_outside(directory)?;
+    }
+    target.prepare(geometry(content))?;
     let mut restore = Restore {
         blobs: &blobs,
         manifest: &manifest,
@@ -79,6 +82,15 @@ fn stored_len(content: &ManifestContent) -> u64 {
         .sum()
 }
 
+fn geometry(content: &ManifestContent) -> DiskGeometry {
+    let sector_size = content.disk.logical_sector_size;
+    DiskGeometry {
+        // The manifest is valid, so neither this nor the position of a stream overflows.
+        len: content.disk.total_sectors * u64::from(sector_size),
+        sector_size,
+    }
+}
+
 fn expect_not_cancelled(cancel: &CancelToken) -> Result<(), Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -97,7 +109,7 @@ fn tables_in_write_order(content: &ManifestContent) -> Result<[&RawExtent; 2], E
     Ok([backup, primary])
 }
 
-/// A restore whose target was discarded.
+/// A restore whose target was prepared.
 struct Restore<'a> {
     blobs: &'a BlobReader<'a>,
     manifest: &'a Manifest,
@@ -110,12 +122,6 @@ struct Restore<'a> {
 
 impl Restore<'_> {
     fn write_all(&mut self, tables: [&RawExtent; 2]) -> Result<(), Error> {
-        // The manifest is valid, so neither this nor the position of a stream overflows.
-        let len = self.manifest.content().disk.total_sectors * self.sector_size();
-        self.target
-            .set_len(len)
-            .map_err(Error::target(TargetOp::SetLen))?;
-
         for region in Region::all_of(self.manifest, self.chunk_size) {
             self.write_region(&region)?;
         }
@@ -126,9 +132,13 @@ impl Restore<'_> {
             .map_err(Error::target(TargetOp::Flush))?;
         self.progress.report();
         expect_not_cancelled(self.cancel)?;
-        for table in tables {
-            self.write(table.offset, &table.bytes)?;
-        }
+        let [backup, primary] = tables;
+        self.write(backup.offset, &backup.bytes)?;
+        // Otherwise a power failure could keep the primary table and lose this one.
+        self.target
+            .flush()
+            .map_err(Error::target(TargetOp::Flush))?;
+        self.write(primary.offset, &primary.bytes)?;
         self.target.flush().map_err(Error::target(TargetOp::Flush))
     }
 
@@ -152,8 +162,9 @@ impl Restore<'_> {
     fn write_chunk(&mut self, offset: u64, chunk: &Chunk, len: u64) -> Result<(), Error> {
         let id = match chunk {
             Chunk::Data(id) => id,
-            // Read as zeros without having been written.
-            Chunk::Unused | Chunk::Zero => return Ok(()),
+            // Holds nothing that anyone reads.
+            Chunk::Unused => return Ok(()),
+            Chunk::Zero => return self.write_zeros(offset, len),
         };
         let content = self.blobs.read_blob(id)?;
         // A longer blob would overwrite what follows the chunk.
@@ -164,6 +175,12 @@ impl Restore<'_> {
             });
         }
         self.write(offset, &content)
+    }
+
+    fn write_zeros(&mut self, offset: u64, len: u64) -> Result<(), Error> {
+        self.target
+            .write_zeros(offset, len)
+            .map_err(Error::target(TargetOp::Write { offset }))
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Error> {

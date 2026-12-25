@@ -2,6 +2,7 @@
 
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
 use imgtool_format::gpt::{Gpt, Partition, SectorSize};
 use imgtool_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
@@ -10,7 +11,7 @@ use imgtool_format::region_map::AllocationUnit;
 use crate::Error;
 use crate::probe::{self, Allocation, UsedClusters};
 use crate::report::Warning;
-use crate::source::{BlockSource, read_range};
+use crate::source::{BlockSource, Provenance, read_range};
 
 /// The unit of partitions whose allocation is not known.
 const DEFAULT_UNIT: u32 = 4096;
@@ -35,7 +36,7 @@ pub(super) fn plan(
     let mut planned = Vec::new();
     let mut warnings = Vec::new();
     for (index, partition) in (0..).zip(&gpt.partitions) {
-        let stream = unknown(index, partition);
+        let stream = unknown(index, partition, source.provenance().consistency);
         planned.push(if partition.type_guid == RESERVED {
             not_stored(stream)
         } else {
@@ -142,6 +143,18 @@ impl BlockSource for FixedBootSector<'_> {
         }
         Ok(())
     }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.source.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.source.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.source.expect_outside(repository)
+    }
 }
 
 /// The position of a partition in the source, in bytes.
@@ -152,7 +165,7 @@ pub(super) const fn source_range(stream: &Stream, sector_size: u32) -> Range<u64
 }
 
 /// A partition of which every sector is stored.
-fn unknown(index: u32, partition: &Partition) -> Stream {
+fn unknown(index: u32, partition: &Partition, consistency: Consistency) -> Stream {
     Stream {
         index,
         partition_number: partition.number,
@@ -164,7 +177,7 @@ fn unknown(index: u32, partition: &Partition) -> Stream {
         allocation_unit: AllocationUnit::new(DEFAULT_UNIT)
             .expect("4096 is a valid allocation unit"),
         content: StreamContent::AllSectors,
-        consistency: Consistency::UnchangedFile,
+        consistency,
         encryption: Encryption::Unknown,
         file_system: FileSystem::Unknown,
         name: partition.name,

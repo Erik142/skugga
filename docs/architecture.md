@@ -47,13 +47,15 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 
 | Trait | Operations | Implementations |
 |---|---|---|
-| `BlockSource` | `size()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
-| `BlockTarget` | `discard`, `set_len`, `write_at`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
+| `BlockSource` | `size`, `read_at(offset, buf)`, `check_unchanged`, `provenance`, `expect_outside` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
+| `BlockTarget` | `expect_outside`, `prepare(geometry)`, `write_at`, `write_zeros`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
 | `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `open_read`, `list`, `list_irregular`, `len`, `modified`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
-`BlockTarget` is written from scratch and never read. `discard` empties or creates the target, and an error from it means that the target is as it was, unless it is `IncompleteTarget`. After `set_len`, everything not yet written reads as zeros, so unused and zero chunks are skipped and take no space where the file system supports sparse files.
+`BlockSource` says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
+
+`BlockTarget` is written from scratch and never read. `prepare` gets the size and sector size of the disk, refuses a target that does not fit, and only then removes the old content or creates the target. An error from it means that the target is as it was, unless it is `IncompleteTarget`. A target can still hold old content afterwards, so zero chunks are passed to `write_zeros`. A file is made empty and then given its length, so it leaves them as holes, which take no space where the file system supports sparse files. Unused chunks are skipped.
 
 `sync_names` makes the names of published and removed files durable by flushing each directory above them. It does nothing on Windows yet (M3). `modified` tells when a file was last written, by the clock of the storage. The handle of a lock has the same operation, because the lock files have no name in this trait: right after a write to the writer lock file, its time is the time now.
 
@@ -88,9 +90,9 @@ Details that are easy to miss:
 
 1. Open the target without changing it, lock it against other restores (section 9), and take the shared readers lock, which keeps packs from being removed until the end.
 2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`.
-3. Discard the old content or create the file, then set its length. After creating it, its directory is flushed too.
-4. Write the data chunks, each only after its content matched its id. Flush.
-5. Write the backup table, then the primary table. Flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
+3. Flush the directory, and an existing file too, so that a file system that cannot flush is refused before anything changes. Discard the old content or create the file, then set its length. After creating it, its directory is flushed again.
+4. Write the data chunks, each only after its content matched its id, and the zero chunks. Flush.
+5. Write the backup table, flush, write the primary table, flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
 
 Up to the end of step 2, any failure or cancel leaves the target as it was, so a damaged backup never costs an existing file. After that, a failure is reported as `IncompleteTarget` (section 6), and the file stays: the tool never deletes a target. Until step 5 it has no valid table. An interruption between the two table writes can leave a valid backup table, but no primary one. Once step 5 has begun, a cancel has no effect. Repeating the restore with overwriting completes it.
 

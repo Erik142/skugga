@@ -1,7 +1,10 @@
 //! A disk of 4 GiB that takes no memory, for tests of memory limits.
 
+use imgtool_engine::Error;
+use imgtool_engine::source::Provenance;
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
 use imgtool_engine::source::BlockSource;
 
@@ -73,6 +76,18 @@ impl BlockSource for Synthetic {
         for (start, bytes) in &self.tables {
             copy_overlap(*start, bytes, offset, buf);
         }
+        Ok(())
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }

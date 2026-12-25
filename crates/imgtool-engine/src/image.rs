@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use imgtool_repo::error::StorageOp;
 
 use crate::Error;
-use crate::source::BlockSource;
+use crate::source::{BlockSource, Provenance};
 
 /// An image file, opened read-only.
 #[derive(Debug)]
@@ -90,6 +90,14 @@ impl BlockSource for ImageFile {
             ));
         }
         Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        Self::expect_outside(self, repository)
     }
 }
 

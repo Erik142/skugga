@@ -22,12 +22,13 @@ mod restore_run;
 mod synthetic;
 
 use std::io;
+use std::path::Path;
 use std::time::Instant;
 
 use backup_run::{new_repository, run};
 use counting_alloc::{live_bytes, peak_bytes, reset_peak};
 use imgtool_engine::Error;
-use imgtool_engine::target::BlockTarget;
+use imgtool_engine::target::{BlockTarget, DiskGeometry};
 use restore_run::restore_quietly;
 use synthetic::{CONTENT_LEN, Synthetic};
 
@@ -41,16 +42,20 @@ struct Counting {
 }
 
 impl BlockTarget for Counting {
-    fn discard(&mut self) -> Result<(), Error> {
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 
-    fn set_len(&mut self, _: u64) -> io::Result<()> {
+    fn prepare(&mut self, _: DiskGeometry) -> Result<(), Error> {
         Ok(())
     }
 
     fn write_at(&mut self, _: u64, bytes: &[u8]) -> io::Result<()> {
         self.written += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn write_zeros(&mut self, _: u64, _: u64) -> io::Result<()> {
         Ok(())
     }
 

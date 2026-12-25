@@ -22,8 +22,11 @@ mod ntfs_partition;
 #[path = "support/ntfs_volume.rs"]
 mod ntfs_volume;
 
+use imgtool_engine::Error;
+use imgtool_engine::source::Provenance;
 use std::cell::RefCell;
 use std::io;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,6 +67,18 @@ impl BlockSource for Slow {
             thread::sleep(self.delay);
         }
         self.inner.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.inner.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.inner.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
     }
 }
 

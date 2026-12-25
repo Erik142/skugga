@@ -3,7 +3,7 @@
 pub(crate) mod files;
 
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use imgtool_format::config::{ChunkSize, Config, DEFAULT_PACK_SIZE, MAX_CONFIG_LEN};
@@ -41,6 +41,8 @@ impl Default for CreateOptions {
 pub struct Repository {
     storage: Box<dyn Storage>,
     config: Config,
+    /// `None` if the caller supplied the storage.
+    directory: Option<PathBuf>,
 }
 
 impl Repository {
@@ -52,7 +54,8 @@ impl Repository {
         // The options are checked before the directory is touched.
         let config = new_config(options)?;
         let storage = LocalStorage::new_empty(path, options.owner_only)?;
-        Self::publish_config(Box::new(storage), config)
+        let repository = Self::publish_config(Box::new(storage), config)?;
+        Ok(repository.in_directory(path))
     }
 
     /// Creates a repository in storage that the caller knows to be empty.
@@ -73,18 +76,37 @@ impl Repository {
         files::publish_file(storage.as_ref(), &id, &ObjectName::Config, &config.encode())?;
         files::sync_published(storage.as_ref(), &ObjectName::Config)?;
         drop(lock);
-        Ok(Self { storage, config })
+        Ok(Self {
+            storage,
+            config,
+            directory: None,
+        })
     }
 
     /// Opens the repository in a directory.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::open_in(Box::new(LocalStorage::new(path)))
+        let repository = Self::open_in(Box::new(LocalStorage::new(path)))?;
+        Ok(repository.in_directory(path))
     }
 
     /// Opens the repository in the given storage.
     pub fn open_in(storage: Box<dyn Storage>) -> Result<Self, Error> {
         let config = parse_config(&read_config(storage.as_ref())?)?;
-        Ok(Self { storage, config })
+        Ok(Self {
+            storage,
+            config,
+            directory: None,
+        })
+    }
+
+    fn in_directory(mut self, path: &Path) -> Self {
+        self.directory = Some(path.to_owned());
+        self
+    }
+
+    /// The directory that holds the repository, unless the caller supplied its storage.
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
     }
 
     pub const fn id(&self) -> ObjectId {

@@ -48,9 +48,6 @@ pub struct Control<'a> {
 
 /// Creates one backup of all partitions of a disk image with a GPT, with one worker thread per
 /// available processor. See [`Backup::run`].
-///
-/// A source inside the repository directory can be deleted by this. Callers refuse it with
-/// [`ImageFile::expect_outside`](crate::image::ImageFile::expect_outside).
 pub fn backup(
     source: &dyn BlockSource,
     repository: &Repository,
@@ -85,7 +82,12 @@ impl Backup<'_> {
     /// new backup, except after [`Error::Unverified`].
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
-        let info = backup_info(&self.options.label)?;
+        // Before the session, which removes files in the repository.
+        if let Some(directory) = self.repository.directory() {
+            self.source.expect_outside(directory)?;
+        }
+        let provenance = self.source.provenance();
+        let info = backup_info(&self.options.label, provenance.kind)?;
         let layout = DiskLayout::read(self.source, self.options.sector_size)?;
 
         let (mut planned, mut warnings) = plan(self.source, &layout.gpt)?;
@@ -189,7 +191,7 @@ fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) 
     }
 }
 
-fn backup_info(label: &str) -> Result<BackupInfo, Error> {
+fn backup_info(label: &str, source: SourceKind) -> Result<BackupInfo, Error> {
     if label.len() > MAX_LABEL_LEN {
         return Err(Error::InvalidArgument {
             detail: "label is longer than 1 KiB",
@@ -201,7 +203,7 @@ fn backup_info(label: &str) -> Result<BackupInfo, Error> {
         .map_or(0, |elapsed| elapsed.as_secs());
     Ok(BackupInfo {
         created,
-        source: SourceKind::ImageFile,
+        source,
         tool_version: env!("CARGO_PKG_VERSION").into(),
         // The disk need not come from the machine that reads the image.
         host: String::new(),

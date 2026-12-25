@@ -45,10 +45,10 @@ use stored_backup::CHUNK;
 
 const CANCELS: usize = 20;
 const CHUNKS: usize = 40;
-/// Discarding, the length, all chunks and a flush come before the tables.
-const BEFORE_TABLES: usize = CHUNKS + 3;
-/// Both tables and a flush.
-const OPERATIONS: usize = BEFORE_TABLES + 3;
+/// Preparing, all chunks and a flush come before the tables.
+const BEFORE_TABLES: usize = CHUNKS + 2;
+/// Each table and a flush after it.
+const OPERATIONS: usize = BEFORE_TABLES + 4;
 /// Repeats a run of the test.
 const SEED: &str = "IMGTOOL_CANCEL_SEED";
 
@@ -110,7 +110,7 @@ fn cancelled_restore_is_incomplete() {
     let seed = seed();
     let scenario = many_chunks();
     let mut points = random_points(seed, BEFORE_TABLES);
-    // While the target is discarded, and in the flush before the tables.
+    // While the target is prepared, and in the flush before the tables.
     points.extend([0, BEFORE_TABLES - 1]);
     for operation in points {
         let case = format!("seed {seed}, in operation {operation}");
@@ -118,8 +118,7 @@ fn cancelled_restore_is_incomplete() {
         let (result, operations) = cancel_in_operation(&scenario, operation);
 
         assert_incomplete(&scenario, &result, &case);
-        // The length follows discarding without a check in between.
-        assert!(operations <= operation.max(1) + 1, "{case}: goes on");
+        assert!(operations <= operation + 1, "{case}: goes on");
     }
     scenario.repeat("after the last cancel");
 }

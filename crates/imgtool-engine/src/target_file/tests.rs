@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::flush::log;
 use super::*;
 
 #[test]
@@ -76,19 +77,83 @@ fn directory_that_took_the_place_of_another_is_refused() {
     );
 }
 
+const GEOMETRY: DiskGeometry = DiskGeometry {
+    len: 4,
+    sector_size: 512,
+};
+
 #[test]
-fn nothing_is_written_before_the_target_is_discarded() {
+fn nothing_is_written_before_the_target_is_prepared() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("disk.img");
     fs::write(&path, "precious").unwrap();
     let repository = tempfile::tempdir().unwrap();
     let mut target = TargetFile::open(&path, repository.path(), Existing::Overwrite).unwrap();
 
-    target.set_len(0).unwrap_err();
+    target.write_zeros(0, 1).unwrap_err();
     target.write_at(0, b"new").unwrap_err();
     assert_eq!(fs::read(&path).unwrap(), b"precious");
 
-    target.discard().unwrap();
+    target.prepare(GEOMETRY).unwrap();
     target.write_at(1, b"new").unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"\0new");
+}
+
+/// The flushes that preparing and flushing a target make.
+fn flushes_of(existing: bool) -> Vec<Flushed> {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("disk.img");
+    if existing {
+        fs::write(&path, "old").unwrap();
+    }
+    let repository = tempfile::tempdir().unwrap();
+    let mut target = TargetFile::open(&path, repository.path(), Existing::Overwrite).unwrap();
+    log::FLUSHES.take();
+    target.prepare(GEOMETRY).unwrap();
+    target.flush().unwrap();
+    log::FLUSHES.take()
+}
+
+#[test]
+fn directory_and_target_are_flushed_for_new_and_existing_files() {
+    use Flushed::{Directory, Target};
+    assert_eq!(flushes_of(false), [Directory, Directory, Target]);
+    // The name of an existing file can be from a restore that was killed before it flushed it.
+    assert_eq!(flushes_of(true), [Target, Directory, Target]);
+}
+
+#[test]
+fn file_system_that_cannot_flush_is_refused_before_anything_changes() {
+    for unsupported in [Flushed::Target, Flushed::Directory] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.img");
+        fs::write(&path, "precious").unwrap();
+        let repository = tempfile::tempdir().unwrap();
+        let mut target = TargetFile::open(&path, repository.path(), Existing::Overwrite).unwrap();
+
+        log::UNSUPPORTED.set(Some(unsupported));
+        let result = target.prepare(GEOMETRY);
+        log::UNSUPPORTED.set(None);
+
+        assert!(
+            matches!(result, Err(Error::Target { .. })),
+            "{unsupported:?}: {result:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"precious");
+    }
+}
+
+#[test]
+fn nothing_is_created_if_the_directory_cannot_be_flushed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("disk.img");
+    let repository = tempfile::tempdir().unwrap();
+    let mut target = TargetFile::open(&path, repository.path(), Existing::Refuse).unwrap();
+
+    log::UNSUPPORTED.set(Some(Flushed::Directory));
+    let result = target.prepare(GEOMETRY);
+    log::UNSUPPORTED.set(None);
+
+    assert!(matches!(result, Err(Error::Target { .. })), "{result:?}");
+    assert!(!path.exists());
 }

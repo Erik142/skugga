@@ -3,9 +3,11 @@
 #[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 
+use imgtool_engine::source::Provenance;
 use std::cell::RefCell;
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
 use gpt_builder::{
     ALTERNATE_LBA, ENTRIES_LBA, ENTRY_COUNT, ENTRY_SIZE, Entry, GptImage, HEADER_SIZE, name, put,
@@ -152,6 +154,18 @@ impl BlockSource for Observed {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.inner.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.inner.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.inner.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
     }
 }
 

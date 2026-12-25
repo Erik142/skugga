@@ -11,6 +11,7 @@ mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
 
+use imgtool_engine::source::Provenance;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -74,6 +75,18 @@ impl BlockSource for TestSource {
             self.chunks_read.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        self.inner.check_unchanged()
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.inner.provenance()
+    }
+
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
     }
 }
 

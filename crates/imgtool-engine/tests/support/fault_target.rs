@@ -1,16 +1,16 @@
 //! An image file with a record of all operations, which can stop or run out of space.
 
 use std::io::{self, ErrorKind};
+use std::path::Path;
 
 use imgtool_engine::Error;
 use imgtool_engine::error::TargetOp;
-use imgtool_engine::target::BlockTarget;
+use imgtool_engine::target::{BlockTarget, DiskGeometry};
 use imgtool_engine::target_file::TargetFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
-    Discard,
-    SetLen,
+    Prepare,
     Write { offset: u64, len: usize },
     Flush,
 }
@@ -48,19 +48,16 @@ impl FaultTarget {
 }
 
 impl BlockTarget for FaultTarget {
-    fn discard(&mut self) -> Result<(), Error> {
+    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
+        self.inner.expect_outside(repository)
+    }
+
+    fn prepare(&mut self, disk: DiskGeometry) -> Result<(), Error> {
         let op = TargetOp::Discard;
         let failed = |source| Error::Target { op, source };
         self.check().map_err(failed)?;
-        self.inner.discard()?;
-        self.log.push(Operation::Discard);
-        Ok(())
-    }
-
-    fn set_len(&mut self, len: u64) -> io::Result<()> {
-        self.check()?;
-        self.inner.set_len(len)?;
-        self.log.push(Operation::SetLen);
+        self.inner.prepare(disk)?;
+        self.log.push(Operation::Prepare);
         Ok(())
     }
 
@@ -79,6 +76,11 @@ impl BlockTarget for FaultTarget {
         }
         self.log.push(Operation::Write { offset, len });
         Ok(())
+    }
+
+    fn write_zeros(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        self.check()?;
+        self.inner.write_zeros(offset, len)
     }
 
     fn flush(&mut self) -> io::Result<()> {

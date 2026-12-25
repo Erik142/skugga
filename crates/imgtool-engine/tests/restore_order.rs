@@ -86,7 +86,7 @@ fn tables_are_written_after_flushed_content() {
     let is_write = |it: &Operation| matches!(it, Operation::Write { .. });
     let first_write = content.iter().position(is_write).unwrap();
     let last_write = content.iter().rposition(is_write).unwrap();
-    assert!(content[..first_write].contains(&Operation::Discard));
+    assert!(content[..first_write].contains(&Operation::Prepare));
     assert!(content[last_write..].contains(&Operation::Flush), "{log:?}");
     assert!(
         tables
@@ -96,10 +96,14 @@ fn tables_are_written_after_flushed_content() {
     );
     assert_eq!(log.last(), Some(&Operation::Flush));
 
-    // Discarding leaves nothing of the old image.
+    // Preparing leaves nothing of the old image.
     let (result, _) = restore_with(&scenario, |target| target.stop_after = Some(1));
     cause(result);
-    assert_eq!(fs::read(&scenario.path).unwrap(), b"");
+    let prepared = fs::read(&scenario.path).unwrap();
+    assert_eq!(prepared.len(), scenario.backup.image.len());
+    let tables = 34 * images::SECTOR;
+    let ends = [&prepared[..tables], &prepared[prepared.len() - tables..]];
+    assert!(ends.concat().iter().all(|&byte| byte == 0));
 }
 
 #[test]
@@ -107,10 +111,11 @@ fn failure_to_write_or_flush_the_tables_is_reported_as_incomplete() {
     let scenario = Overwritten::new();
     let (_, log) = restore_with(&scenario, |_| {});
     let [backup, primary] = table_offsets(&scenario);
-    // The last operations are: flush, both tables, flush.
+    // The last operations are: flush, each table followed by a flush.
     for (before_end, expected) in [
-        (4, TargetOp::Flush),
-        (3, TargetOp::Write { offset: backup }),
+        (5, TargetOp::Flush),
+        (4, TargetOp::Write { offset: backup }),
+        (3, TargetOp::Flush),
         (2, TargetOp::Write { offset: primary }),
         (1, TargetOp::Flush),
     ] {

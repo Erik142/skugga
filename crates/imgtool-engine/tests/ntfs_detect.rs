@@ -3,8 +3,10 @@
 #[path = "support/ntfs_builder.rs"]
 mod ntfs_builder;
 
+use imgtool_engine::source::Provenance;
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
 use imgtool_engine::Error;
 use imgtool_engine::probe::{Allocation, FileSystem, NtfsBoot};
@@ -169,6 +171,18 @@ impl BlockSource for Failing {
 
     fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> io::Result<()> {
         Err(io::ErrorKind::TimedOut.into())
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
+        Ok(())
     }
 }
 
