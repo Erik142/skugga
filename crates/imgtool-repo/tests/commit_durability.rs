@@ -10,16 +10,16 @@ use common::scenario::Scenario;
 use common::verified::open_logged;
 
 /// A power failure after backups that reported success keeps all of them.
+/// A power failure after backups that reported success keeps all of them.
 #[test]
 fn successful_backups_survive_the_loss_of_names() {
     for loss in [NameLoss::All, NameLoss::Publications] {
-        for strict in [false, true] {
-            survive_the_loss(loss, strict);
-        }
+        back_up_twice_and_lose_names(loss, false);
+        back_up_twice_and_lose_names(loss, true);
     }
 }
 
-fn survive_the_loss(loss: NameLoss, strict: bool) {
+fn back_up_twice_and_lose_names(loss: NameLoss, strict: bool) {
     let dir = tempfile::tempdir().unwrap();
     drop(create(dir.path(), 0));
     let (repository, faults) = open_logged(dir.path());

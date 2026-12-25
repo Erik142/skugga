@@ -73,6 +73,8 @@ pub(crate) fn publish_tombstones(
         let name = ObjectName::Tombstone(id);
         let tombstone = Tombstone::new(repository.id(), id, packs.to_vec())
             .map_err(|error| Error::format(name, error))?;
+        // The lock says nothing about the path, and much time may have passed.
+        repository.expect_present()?;
         writer.confirm()?;
         files::publish_file(storage, &id, &name, &tombstone.encode())?;
         files::sync_published(storage, &name)?;

@@ -1,5 +1,6 @@
 //! A repository in which a single prune does everything that it can do.
 
+use std::fs;
 use std::path::Path;
 
 use imgtool_format::header::ObjectId;
@@ -136,10 +137,13 @@ impl Builder<'_> {
         self.expected.retired.push(bad);
     }
 
-    /// The last one supersedes the one before, which supersedes a damaged one. All others stay in
-    /// force beside them.
+    /// The last one supersedes the one before, which supersedes a damaged one. It replaces those
+    /// of the sessions, so that nothing else lists the packs: losing it must be noticed.
     fn add_superseded_indexes(&mut self) {
         let packs = existing_packs(self.root);
+        for name in names(self.root, ObjectKind::Index) {
+            fs::remove_file(self.root.join(name.to_string())).unwrap();
+        }
         let entries = packs[0].entries().to_vec();
         let gone = IndexedPack::new(id_of(0xdd), entries, chunk_size()).unwrap();
         let write = |file, packs| write_index(self.root, &self.repository, file, packs);

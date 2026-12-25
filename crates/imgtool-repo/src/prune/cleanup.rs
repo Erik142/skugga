@@ -1,16 +1,18 @@
 //! Taking deleted packs out of the index, and deleting files that nothing needs any more.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::ErrorKind;
 
 use imgtool_format::header::ObjectId;
 use imgtool_format::index::Index;
 
 use super::Pruner;
-use crate::error::Error;
-use crate::reader::read_index;
+use crate::error::{Error, StorageOp};
+use crate::reader::{blame_file, read_index};
 use crate::rebuild::IndexWriter;
 use crate::removal::{NoReaders, WriterLock, remove_indexes, remove_tombstones};
 use crate::repository::Repository;
+use crate::storage::ObjectName;
 
 /// What a readable index file says.
 #[derive(Debug)]
@@ -96,21 +98,62 @@ impl Pruner<'_> {
         &mut self,
         (writer, readers): (&mut WriterLock, &NoReaders),
     ) -> Result<(), Error> {
+        let present = self.present_packs()?;
         let Replacement {
             stale,
             mut superseded,
             is_needed,
-        } = self.index_files.replacement(&self.packs);
+        } = self.index_files.replacement(&present);
         superseded.extend(&stale);
         if is_needed {
-            self.replace_indexes(writer, &stale, superseded.clone())?;
+            self.replace_indexes(writer, (&stale, superseded.clone()), &present)?;
         }
         let undeleted = remove_indexes(self.repository, (writer, readers), &superseded)?;
         self.report.undeleted.extend(undeleted);
 
+        self.remove_used_up(writer, &present)
+    }
+
+    /// The packs of the listing, and those that an index file or a tombstone names and that are
+    /// there although the listing left them out, as behind a linked directory.
+    fn present_packs(&self) -> Result<BTreeMap<ObjectId, u64>, Error> {
+        let indexed = self.index_files.readable.values();
+        let indexed = indexed.flat_map(|it| it.packs.iter().map(|(pack, _)| *pack));
+        let retired = self.tombstones.usable.iter();
+        let retired = retired.flat_map(|(_, it)| it.packs().iter().copied());
+        let named: BTreeSet<_> = indexed.chain(retired).collect();
+        let unlisted = named.into_iter();
+        let unlisted = unlisted.filter(|pack| !self.packs.contains_key(pack));
+        let found = unlisted
+            .filter_map(|pack| Some(self.unlisted_len(pack).transpose()?.map(|l| (pack, l))));
+        let found: Vec<_> = found.collect::<Result<_, _>>()?;
+        let mut present = self.packs.clone();
+        present.extend(found);
+        Ok(present)
+    }
+
+    /// The length of a pack that the listing left out, or `None` if it is gone. One of which
+    /// this cannot be told counts as there, with length 0.
+    fn unlisted_len(&self, pack: ObjectId) -> Result<Option<u64>, Error> {
+        match self.repository.storage().len(&ObjectName::Pack(pack)) {
+            Ok(len) => Ok(Some(len)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(source) => {
+                blame_file(self.repository, Error::storage(StorageOp::Len, source))?;
+                Ok(Some(0))
+            }
+        }
+    }
+
+    /// Deletes the tombstones of which all packs are gone.
+    fn remove_used_up(
+        &mut self,
+        writer: &mut WriterLock,
+        present: &BTreeMap<ObjectId, u64>,
+    ) -> Result<(), Error> {
         let unusable = &self.tombstones.unusable;
         let unusable: BTreeSet<_> = unusable.iter().map(|it| it.file).collect();
-        let is_gone = |pack: &ObjectId| !self.packs.contains_key(pack);
+        let is_gone = |pack: &ObjectId| !present.contains_key(pack);
         let usable = self.tombstones.usable.iter();
         let used_up = usable.filter(|(_, it)| it.packs().iter().all(is_gone));
         let mut used_up: Vec<_> = used_up.map(|(file, _)| *file).collect();
@@ -124,10 +167,10 @@ impl Pruner<'_> {
     fn replace_indexes(
         &self,
         writer: &mut WriterLock,
-        stale: &[ObjectId],
-        superseded: Vec<ObjectId>,
+        (stale, superseded): (&[ObjectId], Vec<ObjectId>),
+        present: &BTreeMap<ObjectId, u64>,
     ) -> Result<(), Error> {
-        let chosen = self.index_files.choose(stale, &self.packs);
+        let chosen = self.index_files.choose(stale, present);
         let mut indexes = IndexWriter::new(self.repository, superseded);
         writer.confirm()?;
         for id in stale {
