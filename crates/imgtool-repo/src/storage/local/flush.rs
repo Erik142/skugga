@@ -9,7 +9,7 @@ use std::path::Path;
 pub(super) fn flush(file: &File) -> io::Result<()> {
     #[cfg(all(test, unix))]
     log::record(file);
-    file.sync_all()
+    imgtool_os::flush(file)
 }
 
 /// Adds the path to the message of an error. Its kind stays.

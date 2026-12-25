@@ -93,6 +93,14 @@ impl LocalStorage {
         })
     }
 
+    /// Removes what a new file or directory inherited, if only the owner gets access.
+    fn restrict(&self, file: &File) -> io::Result<()> {
+        if self.is_owner_only() {
+            imgtool_os::remove_acl(file)?;
+        }
+        Ok(())
+    }
+
     /// Options that write to a file and, if they create it, give it the right permissions.
     fn write_options(&self) -> OpenOptions {
         let mut options = OpenOptions::new();
@@ -246,6 +254,7 @@ fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {
     }
     match builder.create(path) {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Ok(()) if owner_only => File::open(path).and_then(|it| imgtool_os::remove_acl(&it)),
         result => result,
     }
 }
@@ -255,6 +264,7 @@ impl Storage for LocalStorage {
         let path = self.path(&ObjectName::Tmp(*id));
         self.create_parents(&path)?;
         let file = self.write_options().create_new(true).open(&path);
+        let file = file.and_then(|file| self.restrict(&file).map(|()| file));
         Ok(Box::new(name_path(file, &path)?))
     }
 

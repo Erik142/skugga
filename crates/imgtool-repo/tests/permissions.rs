@@ -79,3 +79,28 @@ fn the_umask_decides_if_requested() {
     assert_modes(&root, mode(&directory), mode(&file));
     assert_eq!(mode(&root), mode(&directory));
 }
+
+/// Mode 0600 does not keep others out if the parent directory hands down an entry that lets them
+/// in (RESTORE-2).
+#[cfg(target_os = "macos")]
+#[test]
+fn inherited_access_control_entries_are_removed() {
+    let parent = tempfile::tempdir().unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod")
+        .args(["+a", entry])
+        .arg(parent.path())
+        .status();
+    assert!(chmod.unwrap().success());
+    let root = parent.path().join("repository");
+
+    create_and_back_up(&root, CreateOptions::default());
+
+    let listing = std::process::Command::new("/bin/ls")
+        .args(["-leR"])
+        .arg(parent.path())
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    assert!(!listing.contains("everyone"), "{listing}");
+}

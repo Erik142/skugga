@@ -101,6 +101,8 @@ impl TargetFile {
         // Another restore can have opened the new file already. It is not removed: the path is the
         // user's.
         let locked = LockedFile::new(file).and_then(|file| {
+            // Before the content: the mode alone is to say who can read it.
+            imgtool_os::remove_acl(&file.0).map_err(Error::target(TargetOp::Create))?;
             // Otherwise a power failure could take away the name of the file.
             flush(directory, Flushed::Directory).map_err(Error::target(TargetOp::Flush))?;
             Ok(file)

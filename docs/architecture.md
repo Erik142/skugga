@@ -33,6 +33,7 @@ The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing h
 ```
 crates/
   imgtool-format    byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
+  imgtool-os        the calls std does not offer (macOS fsync fallback, ACL removal). The only unsafe
   imgtool-repo      Storage trait, packs, index, commit, locks, (M2) prune
   imgtool-engine    traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
   imgtool-windows   VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
@@ -158,13 +159,14 @@ A crash before step 5 leaves unreferenced files and no visible backup; earlier b
 
 ### Access permissions
 
-A backup holds everything that was on the disk. On Unix, repository directories are therefore created with mode 0700 and files with 0600. `CreateOptions::owner_only = false` leaves it to the umask, for example to share a repository with a group. Later sessions follow the mode of `repo.cfg`: if group or others have any access to it, the umask decides. A directory that existed before creation keeps its mode, and existing files are never changed. On Windows, and on a share whose server ignores Unix modes, the access control lists of the directory or share decide.
+A backup holds everything that was on the disk. On Unix, repository directories are therefore created with mode 0700 and files with 0600. `CreateOptions::owner_only = false` leaves it to the umask, for example to share a repository with a group. Later sessions follow the mode of `repo.cfg`: if group or others have any access to it, the umask decides. A directory that existed before creation keeps its mode, and existing files are never changed. On macOS, the access control entries that a new file or directory inherits from its parent are removed too, unless the umask decides; an existing file that a restore overwrites keeps its own. Between creating a file and removing them, before anything is written into it, another user who may open it can do so and keeps that handle. On Windows, and on a share whose server ignores Unix modes, the access control lists of the directory or share decide.
 
 ### What the storage guarantees
 
 | Layer | Fact |
 |---|---|
 | Rust `sync_all` | Calls `FlushFileBuffers` on Windows and `F_FULLFSYNC` on macOS **[V]** (std 1.91.1 source) |
+| `F_FULLFSYNC` unsupported (macOS) | Some file systems and SMB servers refuse it. `fsync` is used then, which does not wait for a drive to write out its cache, so a power cut there can lose more **[U]** |
 | `FlushFileBuffers` | Supported over SMB 3.0 **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)) |
 | Samba | `strict sync = yes` is the default and makes smbd honour client flushes; with `no` they are ignored **[V]** ([smb.conf](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)) |
 | ZFS | `sync=standard` writes sync requests to stable storage; `sync=disabled` ignores them **[V]** ([zfsprops](https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html)) |

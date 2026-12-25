@@ -270,6 +270,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "imgtool-format",
+ "imgtool-os",
  "imgtool-repo",
  "proptest",
  "tempfile",
@@ -288,11 +289,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "imgtool-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "imgtool-repo"
 version = "0.1.0"
 dependencies = [
  "getrandom",
  "imgtool-format",
+ "imgtool-os",
  "proptest",
  "tempfile",
  "thiserror",

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 getrandom.workspace = true
 imgtool-format.workspace = true
+imgtool-os.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -15,7 +15,7 @@ pub(super) fn flush(file: &File, what: Flushed) -> io::Result<()> {
     log::record(what)?;
     #[cfg(not(test))]
     let _ = what;
-    file.sync_all()
+    imgtool_os::flush(file)
 }
 
 /// The flushes of this thread, and a fault to inject into one of them.

@@ -312,3 +312,30 @@ fn new_target_needs_a_directory_that_can_be_flushed() {
     assert!(matches!(result, Err(Error::Target { .. })), "{result:?}");
     assert!(listing(directory.path()).is_empty());
 }
+
+/// Mode 0600 does not keep others out of a whole disk image if the directory hands down an entry
+/// that lets them in (FR-17, RESTORE-2).
+#[cfg(target_os = "macos")]
+#[test]
+fn restored_file_has_no_inherited_access_control_entry() {
+    let directory = TempDir::new().unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = Command::new("/bin/chmod")
+        .args(["+a", entry])
+        .arg(directory.path())
+        .status();
+    assert!(chmod.unwrap().success());
+    let target = directory.path().join("new");
+
+    StoredBackup::new()
+        .restore(&target, Existing::Refuse)
+        .unwrap();
+
+    let listing = Command::new("/bin/ls")
+        .arg("-le")
+        .arg(&target)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    assert!(!listing.contains("everyone"), "{listing}");
+}

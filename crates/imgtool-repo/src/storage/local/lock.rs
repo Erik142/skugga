@@ -1,6 +1,6 @@
 //! The lock files of a repository directory.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::SystemTime;
@@ -52,13 +52,17 @@ impl LocalStorage {
         self.create_parents(path)?;
         let mut options = self.write_options();
         platform::refuse_links(&mut options);
+        // Created separately, because only a new file loses what it inherited.
+        if fs::symlink_metadata(path).is_err() {
+            self.create_file_if_absent(path)?;
+        }
         options.read(true).create(true).truncate(false).open(path)
     }
 
     fn create_file_if_absent(&self, path: &Path) -> io::Result<()> {
         match self.write_options().create_new(true).open(path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            result => result.map(drop),
+            result => result.and_then(|file| self.restrict(&file)),
         }
     }
 }
