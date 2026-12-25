@@ -14,25 +14,29 @@ use common::verified::open_logged;
 fn successful_backups_survive_the_loss_of_names() {
     for loss in [NameLoss::All, NameLoss::Publications] {
         for strict in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            drop(create(dir.path(), 0));
-            let (repository, faults) = open_logged(dir.path());
-            if strict {
-                faults.names_need_directory_flush();
-            }
-            let first = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
-            let second = back_up(&repository, "", &noise_chunks(2..5)).unwrap();
-
-            faults.lose_names(loss);
-            faults.lose_unflushed(Loss::Drop);
-
-            let case = format!("{loss:?}, strict {strict}");
-            let repository = imgtool_repo::Repository::open(dir.path()).unwrap();
-            let read = |id| read_chunks(&repository, &id).unwrap_or_else(|e| panic!("{case}: {e}"));
-            assert!(read(first) == noise_chunks(0..3), "{case}");
-            assert!(read(second) == noise_chunks(2..5), "{case}");
+            survive_the_loss(loss, strict);
         }
     }
+}
+
+fn survive_the_loss(loss: NameLoss, strict: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    drop(create(dir.path(), 0));
+    let (repository, faults) = open_logged(dir.path());
+    if strict {
+        faults.names_need_directory_flush();
+    }
+    let first = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
+    let second = back_up(&repository, "", &noise_chunks(2..5)).unwrap();
+
+    faults.lose_names(loss);
+    faults.lose_unflushed(Loss::Drop);
+
+    let case = format!("{loss:?}, strict {strict}");
+    let repository = imgtool_repo::Repository::open(dir.path()).unwrap();
+    let read = |id| read_chunks(&repository, &id).unwrap_or_else(|e| panic!("{case}: {e}"));
+    assert!(read(first) == noise_chunks(0..3), "{case}");
+    assert!(read(second) == noise_chunks(2..5), "{case}");
 }
 
 /// Packs of an interrupted run are reused, and nobody has flushed their names.
