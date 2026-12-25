@@ -15,7 +15,7 @@ use imgtool_repo::storage::{ObjectKind, ObjectName};
 use imgtool_repo::{Error, Repository};
 use tempfile::TempDir;
 
-use common::fault_storage::{FaultStorage, Faults, Loss, Op};
+use common::fault_storage::{FaultStorage, Faults, Loss, NameLoss, Op};
 use common::fixture::{chunk_size, packs, read_chunks, store};
 use common::scenario::{NEW_CHUNKS, OPTIONS, Scenario, back_up_second, second_chunks};
 
@@ -35,6 +35,8 @@ impl Run {
         let dir = scenario.copy();
         let storage = FaultStorage::new(dir.path());
         let faults = storage.faults();
+        // A lost name is only kept by a flush of its directory.
+        faults.names_need_directory_flush();
         let repository = Repository::open_in(Box::new(storage)).unwrap();
         let before = faults.log().len();
         inject(&faults, before);
@@ -83,11 +85,12 @@ fn commit_step(log: &[Op]) -> usize {
 }
 
 /// Stops the second session after every number of operations, calls `crash`, and checks what is
-/// left. The second backup must exist exactly from the commit step on, whatever was reported.
-fn sweep_crashes(mut crash: impl FnMut(&Faults)) {
+/// left. The second backup must exist exactly after the step that `exists_after` picks, whatever
+/// was reported.
+fn sweep_crashes(exists_after: fn(&[Op]) -> usize, mut crash: impl FnMut(&Faults)) {
     let scenario = Scenario::new();
     let control = Run::control(&scenario);
-    let commit = commit_step(&control);
+    let commit = exists_after(&control);
     println!("{} operations, commit at {commit}", control.len());
     for steps in 0..=control.len() {
         let run = Run::stopped_after(&scenario, steps);
@@ -107,18 +110,37 @@ fn sweep_crashes(mut crash: impl FnMut(&Faults)) {
 
 #[test]
 fn crash_at_every_step_keeps_earlier_backups() {
-    sweep_crashes(|_| {});
+    sweep_crashes(commit_step, |_| {});
 }
 
 #[test]
 fn unflushed_writes_lost_keeps_earlier_backups() {
     for loss in [Loss::Drop, Loss::Cut] {
         let mut crashes_with_loss = 0;
-        sweep_crashes(|faults| {
+        sweep_crashes(commit_step, |faults| {
             crashes_with_loss += usize::from(faults.lose_unflushed(loss) > 0);
         });
         println!("{loss:?}: {crashes_with_loss} crashes lost bytes");
         assert!(crashes_with_loss > NEW_CHUNKS, "{loss:?}");
+    }
+}
+
+/// The position of the flush that makes the name of the manifest durable.
+fn durable_step(log: &[Op]) -> usize {
+    let is_flush = |op: &Op| {
+        matches!(op, Op::SyncNames(names)
+            if names.iter().any(|name| matches!(name, ObjectName::Manifest(_))))
+    };
+    log.iter().position(is_flush).unwrap()
+}
+
+#[test]
+fn lost_names_keep_earlier_backups() {
+    for loss in [NameLoss::All, NameLoss::Publications] {
+        sweep_crashes(durable_step, |faults| {
+            faults.lose_names(loss);
+            faults.lose_unflushed(Loss::Drop);
+        });
     }
 }
 

@@ -114,6 +114,9 @@ impl Faults {
 
     /// The flush of a published file makes only its own name durable.
     pub(super) fn synced_name(&self, synced: &ObjectName) {
+        if self.state().needs_directory_flush {
+            return;
+        }
         let is_pending =
             |change: &Change| !matches!(change, Change::Published { name, .. } if name == synced);
         self.state().changes.retain(is_pending);

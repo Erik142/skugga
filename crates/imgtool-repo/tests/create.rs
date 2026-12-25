@@ -255,6 +255,7 @@ fn config_is_flushed_and_then_published_last() {
         "sync",
         "publish repo.cfg",
         "sync repo.cfg",
+        "sync names",
     ];
     assert_eq!(*log.0.lock().unwrap(), expected);
     assert_eq!(Repository::open(dir.path()).unwrap().id(), created.id());

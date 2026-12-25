@@ -47,6 +47,9 @@ impl Session<'_> {
             .check(|id, expected| expect_stored(&blobs, id, expected), |_| {})
             .map_err(|error| blame_caller(name, error))?;
         cancel.check()?;
+        // A manifest must not survive a crash that what it needs does not. Also covers packs of
+        // an interrupted session that this one reuses.
+        files::sync_stored(repository.storage())?;
         // The lock handle may outlive the path at which the manifest is about to appear.
         repository.expect_present()?;
         lock.confirm()
@@ -65,7 +68,9 @@ impl Session<'_> {
 
 /// Flushes a published backup and checks it using nothing but what is in storage.
 fn confirm(repository: &Repository, id: &ObjectId) -> Result<(), Error> {
-    files::sync_published(repository.storage(), &ObjectName::Manifest(*id))?;
+    let name = ObjectName::Manifest(*id);
+    files::sync_published(repository.storage(), &name)?;
+    files::sync_names(repository.storage(), &[name])?;
     let manifest = repository.manifest(id)?;
     let blobs = BlobReader::load(repository)?;
     // The backup exists, so it is too late to cancel.

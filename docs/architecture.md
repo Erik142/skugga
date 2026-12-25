@@ -138,8 +138,8 @@ Files are immutable once published. Only forget and prune delete them, and `veri
 1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`. Load the index files and tombstones.
 2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
 3. Every 8 GiB of new data or 131,072 new blobs, and at the end: write an index file the same way. An interrupted run's indexed packs are reused by the next run.
-4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort.
-5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more.
+4. Check `repo.cfg` as in step 1. Write to the lock file through the held handle and flush. Failure means the lock may be lost: abort. Before this, the names of all index files and packs are flushed, those of reused ones included.
+5. Write the manifest to `tmp/`, flush, rename to `manifests/`. **This rename is the commit point.** Reopen, flush once more, and flush the name.
 6. Read the manifest back, and check that each referenced chunk is indexed and each pack has its expected length. Only then report success. Chunks that were reused are *not* read, so success does not mean that they are intact. `verify` reads them, and the CLI says so after each backup that reused chunks. A failure after the rename in step 5 is reported as `Unverified`, because the backup exists.
 
 A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
@@ -201,7 +201,7 @@ Plain verify writes nothing but lock files. With `--retire-damaged` it reads eve
 
 Forget deletes manifests and nothing else. All of them are checked first. If one of the ids is unknown, or one manifest cannot be read or has a newer format version, none is deleted. A damaged manifest can be deleted.
 
-Before the first deletion, forget flushes the names of all other manifests, all index files and all packs. A commit flushes only the manifest, so otherwise a crash could undo the publication of what the newest backup needs, after the older one was deleted.
+Before the first deletion, forget flushes the names of all other manifests, all index files and all packs. A commit does this too, but other writers may not have, and a crash must not undo the publication of what a remaining backup needs after an older one was deleted.
 
 Forget, prune and `--retire-damaged` refuse a repository in which any manifest, index file or tombstone has a higher minor version than this program writes, not only one whose `repo.cfg` has (format.md section 10).
 

@@ -153,6 +153,14 @@ pub(crate) fn sync_backups(
     sync_names(storage, &names)
 }
 
+/// Makes the names of all index files and packs durable.
+pub(crate) fn sync_stored(storage: &dyn Storage) -> Result<(), Error> {
+    let ids = |kind| list_files(storage, kind).map(|files| files.into_iter().map(|(id, _)| id));
+    let indexes = ids(ObjectKind::Index)?;
+    let packs = ids(ObjectKind::Pack)?;
+    sync_backups(storage, std::iter::empty(), indexes, packs)
+}
+
 /// Writes and publishes a complete file. The caller holds the writer lock.
 pub(crate) fn publish_file(
     storage: &dyn Storage,

@@ -98,6 +98,8 @@ struct State {
     files: HashMap<ObjectName, Written>,
     /// Changes of names that are not durable, in order.
     changes: Vec<Change>,
+    /// Whether only a flush of its directory makes a name durable.
+    needs_directory_flush: bool,
     /// Hours by which the clock of the storage is ahead.
     clock_ahead: i64,
     lists_backwards: bool,
@@ -130,6 +132,12 @@ impl Faults {
     /// Ends the effect of [`Faults::stop_after`].
     pub fn recover(&self) {
         self.state().stop_after = None;
+    }
+
+    /// From now on a flush of a published file does not make its name durable, which POSIX does
+    /// not promise. Only [`Storage::sync_names`] does.
+    pub fn names_need_directory_flush(&self) {
+        self.state().needs_directory_flush = true;
     }
 
     pub fn fail_confirm(&self) {

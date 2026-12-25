@@ -56,7 +56,10 @@ fn interrupted_create_is_not_a_repository() {
     // The control: one step further publishes, so the sweep ended at the right place.
     assert_eq!(
         steps[publish + 1..],
-        [Op::SyncPublished(ObjectName::Config)]
+        [
+            Op::SyncPublished(ObjectName::Config),
+            Op::SyncNames(vec![ObjectName::Config]),
+        ]
     );
     let (created, opened) = open_after_stop(publish + 1);
     assert!(matches!(created, Err(Error::Storage { .. })), "{created:?}");

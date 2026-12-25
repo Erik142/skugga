@@ -67,6 +67,12 @@ impl LocalStorage {
         })
     }
 
+    /// Flushes the directory that holds the repository directory.
+    pub(crate) fn sync_own_name(&self) -> io::Result<()> {
+        let parent = self.root.parent().filter(|it| !it.as_os_str().is_empty());
+        platform::sync_directory(parent.unwrap_or(Path::new(".")))
+    }
+
     fn path(&self, name: &ObjectName) -> PathBuf {
         self.resolve(&name.to_string())
     }

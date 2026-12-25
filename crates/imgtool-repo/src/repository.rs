@@ -54,6 +54,11 @@ impl Repository {
         // The options are checked before the directory is touched.
         let config = new_config(options)?;
         let storage = LocalStorage::new_empty(path, options.owner_only)?;
+        // The directory may be new, so its own name has to become durable too. Before anything
+        // is written, so that a failure leaves nothing behind.
+        storage
+            .sync_own_name()
+            .map_err(|source| Error::storage(StorageOp::Flush, source))?;
         let repository = Self::publish_config(Box::new(storage), config)?;
         Ok(repository.in_directory(path))
     }
@@ -75,6 +80,7 @@ impl Repository {
         let id = config.repository_id();
         files::publish_file(storage.as_ref(), &id, &ObjectName::Config, &config.encode())?;
         files::sync_published(storage.as_ref(), &ObjectName::Config)?;
+        files::sync_names(storage.as_ref(), &[ObjectName::Config])?;
         drop(lock);
         Ok(Self {
             storage,
