@@ -1,4 +1,4 @@
-//! Open flags and permissions, which `std` only offers for each operating system.
+//! Open flags, permissions and flushing directories, which differ between operating systems.
 
 #[cfg(unix)]
 pub(super) use unix::*;
@@ -7,8 +7,10 @@ pub(super) use windows::*;
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::{DirBuilder, Metadata, OpenOptions};
+    use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+    use std::io;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    use std::path::Path;
 
     /// `O_NOFOLLOW`, which `std` does not export. On a platform without a value here this does
     /// not compile, instead of following links.
@@ -41,13 +43,20 @@ mod unix {
     pub(in super::super) fn is_owner_only(metadata: &Metadata) -> bool {
         metadata.permissions().mode() & 0o077 == 0
     }
+
+    /// Makes the names of the entries durable.
+    pub(in super::super) fn sync_directory(path: &Path) -> io::Result<()> {
+        File::open(path)?.sync_all()
+    }
 }
 
 /// Access is controlled by inherited access control lists.
 #[cfg(windows)]
 mod windows {
     use std::fs::{DirBuilder, Metadata, OpenOptions};
+    use std::io;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
 
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
@@ -62,5 +71,10 @@ mod windows {
 
     pub(in super::super) fn is_owner_only(_: &Metadata) -> bool {
         false
+    }
+
+    /// Does nothing until it is known how names become durable here.
+    pub(in super::super) fn sync_directory(_: &Path) -> io::Result<()> {
+        Ok(())
     }
 }

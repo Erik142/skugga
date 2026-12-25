@@ -1,3 +1,5 @@
+use std::time::{Duration, SystemTime};
+
 use tempfile::TempDir;
 
 use super::*;
@@ -157,4 +159,67 @@ fn missing_repository_directory_is_an_error_and_never_recreated() {
     assert_eq!(list.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(clear.unwrap_err().kind(), ErrorKind::NotFound);
     assert!(!root.exists());
+}
+
+#[test]
+fn names_are_made_durable_in_each_directory_above_them_once() {
+    let (dir, storage) = storage();
+    let sibling = ObjectId::from_bytes([[0xab; 8], [0; 8]].concat().try_into().unwrap());
+    let names = [
+        ObjectName::Pack(ID),
+        ObjectName::Pack(sibling),
+        ObjectName::Index(ID),
+        ObjectName::Config,
+    ];
+    let expected = ["", "index", "packs", "packs/ab"].map(|path| dir.path().join(path));
+    assert!(storage.directories_above(&names).iter().eq(&expected));
+    let above_config = storage.directories_above(&[ObjectName::Config]);
+    assert!(above_config.iter().eq([dir.path()]));
+    assert_eq!(storage.directories_above(&[]).len(), 0);
+
+    for name in &names[..3] {
+        publish(&storage, *name, b"content").unwrap();
+    }
+    storage.sync_names(&names).unwrap();
+    // The names of files that were removed.
+    storage.remove(&names[0]).unwrap();
+    storage.sync_names(&names[..1]).unwrap();
+}
+
+/// On Windows nothing is flushed yet.
+#[cfg(unix)]
+#[test]
+fn failure_to_make_names_durable_is_reported() {
+    let (dir, storage) = storage();
+    let error = storage.sync_names(&[ObjectName::Manifest(ID)]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    dir.close().unwrap();
+    let error = storage.sync_names(&[ObjectName::Config]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn modification_time_is_that_of_the_last_write() {
+    let (dir, storage) = storage();
+    let name = ObjectName::Tombstone(ID);
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let make_old = |name: &ObjectName| {
+        let file = File::options()
+            .write(true)
+            .open(dir.path().join(name.to_string()));
+        file.unwrap().set_modified(old).unwrap();
+    };
+    let mut tmp = storage.create_tmp(&ID).unwrap();
+    make_old(&ObjectName::Tmp(ID));
+    tmp.write_all(b"content").unwrap();
+    drop(tmp);
+    assert!(storage.modified(&ObjectName::Tmp(ID)).unwrap() > old);
+
+    make_old(&ObjectName::Tmp(ID));
+    storage.publish(&ID, &name).unwrap();
+
+    assert_eq!(storage.modified(&name).unwrap(), old);
+    storage.remove(&name).unwrap();
+    let missing = storage.modified(&name).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
 }

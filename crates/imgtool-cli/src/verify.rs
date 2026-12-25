@@ -36,6 +36,28 @@ pub(crate) fn verify(
     result
 }
 
+/// `verify --retire-damaged`. Fails if there is damage, although it is dealt with now, because
+/// existing backups may be incomplete.
+pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
+    let repository = Repository::open(repo)?;
+    // Ctrl-C ends the process. Damaged tombstones are only deleted after new ones are written.
+    let report = repository.retire_damaged(&CancelToken::default())?;
+    let result = print_report(out, report.verified);
+    for file in &report.deleted {
+        writeln!(out, "deleted damaged file: {file}")?;
+    }
+    for pack in &report.retired {
+        writeln!(out, "retired pack: {pack}")?;
+    }
+    if !report.retired.is_empty() {
+        writeln!(
+            out,
+            "back up again to store what is in the retired packs once more"
+        )?;
+    }
+    result
+}
+
 /// Fails if there is damage.
 fn print_report(out: &mut dyn Write, report: VerifyReport) -> Result<(), Failure> {
     let mut causes = Vec::new();

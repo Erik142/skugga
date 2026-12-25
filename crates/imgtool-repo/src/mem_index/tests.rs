@@ -62,6 +62,7 @@ fn blob_in_two_packs_has_both_locations() {
     let expected = [&first, &second].map(|pack| BlobLocation {
         pack: pack.id(),
         pack_len: Some(pack.file_len()),
+        is_retired: false,
         entry: pack.entries()[1],
     });
     assert_eq!(locations, expected);
@@ -143,6 +144,31 @@ fn one_confirmed_copy_is_enough() {
     let mut index = load(&[(11, Some((&[], packs)))]);
     index.confirm_packs([(id(2), len)]);
     assert!(index.is_stored(&blob_id(b'a')));
+}
+
+#[test]
+fn blobs_in_retired_packs_exist_but_are_not_stored() {
+    // Blob b is in both packs.
+    let packs = vec![pack(id(1), b"ab"), pack(id(2), b"b")];
+    let existing: Vec<_> = packs.iter().map(|p| (p.id(), p.file_len())).collect();
+    let mut index = load(&[(11, Some((&[], packs)))]);
+    index.retire_packs(&HashSet::from([id(1), id(9)]));
+    index.confirm_packs(existing);
+
+    assert!(!index.is_stored(&blob_id(b'a')));
+    assert!(!index.is_stored_in_loaded_pack(&blob_id(b'a')));
+    assert!(index.is_stored(&blob_id(b'b')));
+    assert_eq!(index.reusable_copies(&blob_id(b'a')), []);
+    let [copy] = index.reusable_copies(&blob_id(b'b'))[..] else {
+        panic!("one copy may be used");
+    };
+    assert_eq!(index.location(copy).pack, id(2));
+    // Readers still find both.
+    assert_eq!(packs_with(&index, b'a'), [id(1)]);
+
+    // A tombstone says nothing about whether a pack exists.
+    index.confirm_packs([]);
+    assert!(!index.is_stored(&blob_id(b'b')));
 }
 
 #[test]

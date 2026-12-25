@@ -7,6 +7,7 @@
 mod affected;
 mod content;
 mod findings;
+mod retire;
 
 use std::collections::HashSet;
 
@@ -26,6 +27,7 @@ use crate::tombstones::{TombstoneFile, read_tombstones};
 
 use findings::Findings;
 pub use findings::{DamagedObject, Finding};
+pub use retire::RetireReport;
 
 /// What to verify. The default is everything.
 #[derive(Debug, Clone, Default)]
@@ -70,6 +72,22 @@ impl Repository {
         cancel: &CancelToken,
     ) -> Result<VerifyReport, Error> {
         let _lock = self.lock_for_reading()?;
+        let extent = if options.quick {
+            Extent::Maps
+        } else {
+            Extent::Referenced
+        };
+        let verifier = self.check(&options.backups, extent, cancel)?;
+        Ok(verifier.into_report())
+    }
+
+    /// Finds everything that is damaged. The caller holds the readers lock.
+    fn check<'a>(
+        &'a self,
+        wanted: &[ObjectId],
+        extent: Extent,
+        cancel: &'a CancelToken,
+    ) -> Result<Verifier<'a>, Error> {
         // A backup publishes packs, then their index, then the manifest. In the opposite order,
         // everything that a listed manifest needs is found.
         let mut backups = list_ids(self, ObjectKind::Manifest)?;
@@ -79,7 +97,7 @@ impl Repository {
         let tombstones = read_tombstones(self)?;
         // An empty directory in place of the repository would have no damage.
         self.expect_present()?;
-        let (chosen, others) = choose(backups, &options.backups)?;
+        let (chosen, others) = choose(backups, wanted)?;
 
         let mut verifier = Verifier::new(self, blobs, cancel);
         verifier.check_tombstones(tombstones);
@@ -90,14 +108,24 @@ impl Repository {
         for backup in &chosen {
             verifier.mark_backup(backup)?;
         }
-        if !options.quick {
-            verifier.read_data()?;
-        }
+        verifier.read_blobs(extent)?;
         if verifier.is_affected {
             verifier.name_affected(&chosen)?;
         }
-        Ok(verifier.into_report(chosen.len() as u64))
+        verifier.backups = chosen.len() as u64;
+        Ok(verifier)
     }
+}
+
+/// Which copies of blobs are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Extent {
+    /// Those of the maps that the backups refer to.
+    Maps,
+    /// All that the backups refer to.
+    Referenced,
+    /// All that an index lists.
+    EveryCopy,
 }
 
 /// Splits the backups into those that were asked for and the others.
@@ -131,6 +159,8 @@ struct Verifier<'a> {
     /// Whether some backup may be incomplete.
     is_affected: bool,
     findings: Findings,
+    /// Backups whose content was checked.
+    backups: u64,
     blobs_read: u64,
     bytes_read: u64,
 }
@@ -168,6 +198,7 @@ impl<'a> Verifier<'a> {
             walked: HashSet::new(),
             is_affected: false,
             findings: Findings::new(damaged),
+            backups: 0,
             blobs_read: 0,
             bytes_read: 0,
         }
@@ -243,10 +274,10 @@ impl<'a> Verifier<'a> {
         !self.bad.contains(copy) && u64::from(self.index.location(copy).entry.info.raw_len) == len
     }
 
-    fn into_report(self, backups: u64) -> VerifyReport {
+    fn into_report(self) -> VerifyReport {
         VerifyReport {
             findings: self.findings.into_sorted(),
-            backups,
+            backups: self.backups,
             blobs_read: self.blobs_read,
             bytes_read: self.bytes_read,
         }

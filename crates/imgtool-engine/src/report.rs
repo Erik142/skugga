@@ -13,7 +13,8 @@ pub struct Report {
     pub used_bytes: u64,
     /// Data blobs that this backup added.
     pub new_chunks: u64,
-    /// References to data blobs that were stored before this backup. They were not read again.
+    /// References to data blobs that were stored before this backup. They were not read again,
+    /// except after [`Warning::UnusableTombstone`].
     pub reused_chunks: u64,
     /// Total size of the new blobs, including region maps, uncompressed.
     pub new_raw_bytes: u64,
@@ -37,6 +38,9 @@ pub enum Warning {
     },
     /// An index file of the repository cannot be used. What only it lists was stored again.
     DamagedIndex { file: ObjectName },
+    /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged
+    /// blobs, so everything that was reused was read first.
+    UnusableTombstone { file: ObjectName },
 }
 
 /// What a finished restore did.

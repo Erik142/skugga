@@ -70,6 +70,13 @@ pub enum Error {
     /// damaged, or be lost if the power fails.
     #[error("backup {backup} was created, but confirming it failed")]
     Unverified { backup: ObjectId, source: Box<Self> },
+    /// Forgetting backups failed after the manifests of these were deleted. If the power fails,
+    /// they may appear again.
+    #[error("the operation failed after {} backups were deleted", .forgotten.len())]
+    PartlyForgotten {
+        forgotten: Vec<ObjectId>,
+        source: Box<Self>,
+    },
 }
 
 /// The step at which a target failed.
@@ -128,6 +135,10 @@ impl From<imgtool_repo::Error> for Error {
             Repo::RandomSource { source } => Self::RandomSource { source },
             Repo::Unverified { backup, source } => Self::Unverified {
                 backup,
+                source: Box::new((*source).into()),
+            },
+            Repo::PartlyForgotten { forgotten, source } => Self::PartlyForgotten {
+                forgotten,
                 source: Box::new((*source).into()),
             },
         }

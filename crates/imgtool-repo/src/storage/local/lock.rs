@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use super::{LocalStorage, is_directory, platform};
 use crate::storage::{LockHandle, LockMode, LockName};
@@ -102,6 +103,10 @@ impl LockHandle for NoLock {
     fn confirm(&mut self) -> io::Result<()> {
         Err(ErrorKind::ReadOnlyFilesystem.into())
     }
+
+    fn modified(&self) -> io::Result<SystemTime> {
+        Err(ErrorKind::ReadOnlyFilesystem.into())
+    }
 }
 
 /// An open lock file that is locked.
@@ -138,6 +143,10 @@ impl LockHandle for HeldLock {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&[0])?;
         file.sync_all()
+    }
+
+    fn modified(&self) -> io::Result<SystemTime> {
+        self.0.metadata()?.modified()
     }
 }
 

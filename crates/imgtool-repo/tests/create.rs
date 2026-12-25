@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
+use std::time::SystemTime;
 
 use imgtool_format::Feature;
 use imgtool_format::config::DEFAULT_PACK_SIZE;
@@ -363,6 +364,11 @@ impl Storage for RecordingStorage {
         self.inner.sync_published(name)
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.log.add("sync names");
+        self.inner.sync_names(names)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         self.inner.open_read(name)
     }
@@ -373,6 +379,10 @@ impl Storage for RecordingStorage {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.inner.len(name)
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.inner.modified(name)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

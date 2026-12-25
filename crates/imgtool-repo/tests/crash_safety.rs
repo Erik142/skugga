@@ -173,7 +173,7 @@ fn reported_as(op: &Op) -> StorageOp {
         Op::Confirm => StorageOp::ConfirmLock,
         Op::CreateTmp(_) => StorageOp::CreateTmp,
         Op::Write(..) => StorageOp::Write,
-        Op::Sync(_) | Op::SyncPublished(_) => StorageOp::Flush,
+        Op::Sync(_) | Op::SyncPublished(_) | Op::SyncNames(_) => StorageOp::Flush,
         Op::Publish(..) => StorageOp::Publish,
         Op::OpenRead(_) => StorageOp::OpenRead,
         Op::Read(_) => StorageOp::Read,
@@ -181,6 +181,7 @@ fn reported_as(op: &Op) -> StorageOp {
         Op::List(ObjectKind::Tmp) => StorageOp::Remove,
         Op::List(_) => StorageOp::List,
         Op::Size(_) | Op::Len(_) => StorageOp::Len,
+        Op::Modified(_) | Op::LockModified => StorageOp::Modified,
         Op::Remove(_) => StorageOp::Remove,
     }
 }

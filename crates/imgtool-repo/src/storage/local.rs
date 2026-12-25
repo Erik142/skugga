@@ -3,9 +3,11 @@
 mod lock;
 mod platform;
 
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use imgtool_format::header::ObjectId;
 
@@ -103,6 +105,17 @@ impl LocalStorage {
         let owner_only = self.is_owner_only();
         let mut parents = parents.into_iter().rev();
         parents.try_for_each(|dir| create_dir_if_absent(dir, owner_only))
+    }
+
+    /// The directories that lead to these files, from the repository directory on.
+    fn directories_above(&self, names: &[ObjectName]) -> BTreeSet<PathBuf> {
+        let mut directories = BTreeSet::new();
+        for path in names.iter().map(|name| self.path(name)) {
+            let above = path.ancestors().skip(1);
+            let inside = above.take_while(|dir| dir.starts_with(&self.root));
+            directories.extend(inside.map(Path::to_owned));
+        }
+        directories
     }
 
     /// The entries of all directories that can hold files of this kind.
@@ -217,6 +230,12 @@ impl Storage for LocalStorage {
         file.sync_all()
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        let directories = self.directories_above(names);
+        let mut directories = directories.iter();
+        directories.try_for_each(|dir| platform::sync_directory(dir))
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         Ok(Box::new(File::open(self.path(name))?))
     }
@@ -233,6 +252,10 @@ impl Storage for LocalStorage {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         Ok(fs::metadata(self.path(name))?.len())
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        fs::metadata(self.path(name))?.modified()
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

@@ -38,9 +38,13 @@ impl StoredBackup {
 
     /// The partitions of the image are of an unknown type, so everything in them is stored.
     pub fn of(image: Image) -> Self {
+        Self::first_in(new_repository(CHUNK), image)
+    }
+
+    /// Like [`of`](Self::of) in a repository that is still empty.
+    pub fn first_in((root, repository): (TempDir, Repository), image: Image) -> Self {
         let held: Vec<_> = image.partitions.iter().map(|_| Held::All).collect();
         let expected = expected(&image, SECTOR, &held);
-        let (root, repository) = new_repository(CHUNK);
         let report = run(&MemorySource::new(image.bytes), &repository).unwrap();
         Self {
             root,

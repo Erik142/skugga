@@ -8,6 +8,7 @@ mod local;
 
 use std::fmt;
 use std::io;
+use std::time::SystemTime;
 
 use imgtool_format::header::ObjectId;
 
@@ -90,6 +91,13 @@ pub trait Storage: fmt::Debug + Send + Sync {
     /// [`publish`](Self::publish) because the file is in place even if this fails.
     fn sync_published(&self, name: &ObjectName) -> io::Result<()>;
 
+    /// Makes the names of published and of removed files durable, by flushing each directory
+    /// above them, up to and including the repository directory. Until then, a crash can undo a
+    /// publication and keep a later removal.
+    ///
+    /// Does nothing on Windows yet.
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()>;
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>>;
 
     /// Lists the files of one kind in no particular order, ignoring names that do not match
@@ -98,6 +106,9 @@ pub trait Storage: fmt::Debug + Send + Sync {
 
     /// The length of a file in bytes.
     fn len(&self, name: &ObjectName) -> io::Result<u64>;
+
+    /// When a file was last written, by the clock of the storage. Publishing it does not count.
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime>;
 
     fn remove(&self, name: &ObjectName) -> io::Result<()>;
 
@@ -139,4 +150,8 @@ pub trait LockHandle: Send {
     /// Writes to the lock file and flushes it. An error means the lock may be lost, for
     /// example because the connection to the server was interrupted. Needs an exclusive lock.
     fn confirm(&mut self) -> io::Result<()>;
+
+    /// When the lock file was last written, by the clock of the storage. Right after
+    /// [`confirm`](Self::confirm), this is the time there.
+    fn modified(&self) -> io::Result<SystemTime>;
 }

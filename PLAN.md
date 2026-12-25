@@ -1358,7 +1358,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_damage --test verify_beside_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
 - Gate: host    Risk/notes: packs that no index lists are not damage.
 
-#### T-49 — Storage: durable names, file times, and a storage that loses names          [ ] todo
+#### T-49 — Storage: durable names, file times, and a storage that loses names          [x] done
 - Type: enabling (without it, the crash tests of forget and prune would test nothing)
 - Requirements: FR-28, BR-01 (age), spec "Effect on M1"
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1376,7 +1376,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test crash_safety`; `cargo test --locked -p imgtool-repo --lib storage`
 - Gate: host    Risk/notes: `File::sync_all` on a directory is `F_FULLFSYNC` on macOS and `fsync` on Linux. `FaultStorage` may leave out the real flush, as it simulates the loss.
 
-#### T-50 — Forget backups          [ ] todo
+#### T-50 — Forget backups          [x] done
 - Type: slice
 - Requirements: FR-10, FR-11, FR-12, FR-13, FR-14, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1396,7 +1396,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test forget`; `cargo test --locked -p imgtool-cli --test cli_forget`
 - Gate: host    Risk/notes: the lookup for the prompt runs without the locks, so forget checks the full ids again under them.
 
-#### T-51 — Backups do not rely on packs with a tombstone          [ ] todo
+#### T-51 — Backups do not rely on packs with a tombstone          [x] done
 - Type: slice
 - Requirements: FR-09, FR-29, BR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1414,7 +1414,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test session_tombstones --test stored_before --test parallel_put`; `cargo test --locked -p imgtool-engine --test backup_tombstones --test backup_threads --test backup_incremental`
 - Gate: host    Risk/notes: the checks run under the lock of the store, one at a time. The spec accepts that such a backup is slow.
 
-#### T-52 — `verify --retire-damaged`          [ ] todo
+#### T-52 — `verify --retire-damaged`          [x] done
 - Type: slice
 - Requirements: FR-08, FR-30, BR-03, BR-04, BR-05
 - Agent: implementer    Priority: P1    Size: M    Parallel group: -

@@ -1,11 +1,12 @@
 //! Small synthetic backups: one volume whose chunks are given as byte vectors.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use imgtool_format::blob::{Blob, BlobId, BlobType, RECORD_HEADER_LEN};
 use imgtool_format::config::ChunkSize;
-use imgtool_format::header::ObjectId;
+use imgtool_format::header::{self, ObjectId, TRAILER_LEN};
 use imgtool_format::manifest::{
     BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent,
     PartitionStyle, SourceKind, Stream, StreamContent,
@@ -222,6 +223,30 @@ pub fn write_file(root: &Path, name: ObjectName, content: &[u8]) {
 pub fn names(root: &Path, kind: ObjectKind) -> Vec<ObjectName> {
     let files = LocalStorage::new(root).list(kind).unwrap();
     files.iter().map(|file| file.name).collect()
+}
+
+/// The content of all files outside `locks/`.
+pub fn files(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            found.insert(path.clone(), fs::read(&path).unwrap());
+        } else if !path.ends_with("locks") {
+            found.extend(files(&path));
+        }
+    }
+    found
+}
+
+/// Changes a version number of a file and makes its checksum fit again. The major version is at
+/// 8, the minor one at 10.
+pub fn raise_version(path: &Path, position: usize) {
+    let mut file = fs::read(path).unwrap();
+    file.truncate(file.len() - TRAILER_LEN);
+    file[position] += 1;
+    header::seal(&mut file);
+    fs::write(path, file).unwrap();
 }
 
 /// The id of a data blob with this content.

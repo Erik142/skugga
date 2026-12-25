@@ -260,6 +260,7 @@ impl Worker<'_, '_> {
                 Claim::Store => Action::Store(blob.compress_owned()),
                 Claim::Reused => Action::CountReused,
                 Claim::Duplicate => Action::Nothing,
+                Claim::Failed => Action::Fail,
             };
             (Chunk::Data(id), action)
         };

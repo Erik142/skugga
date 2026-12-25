@@ -32,6 +32,12 @@ pub(crate) enum Failure {
     AmbiguousBackup { matches: Vec<ObjectId> },
     #[error("backup {backup} is damaged and must be given by its whole id")]
     DamagedBackup { backup: ObjectId },
+    #[error("deleting backups needs a confirmation: there is no terminal, so pass --yes")]
+    NoTerminal,
+    #[error("nothing was deleted, because it was not confirmed")]
+    NotConfirmed,
+    #[error("the backups were deleted, but reporting it failed")]
+    ForgetUnreported { source: std::io::Error },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
@@ -82,14 +88,21 @@ impl Failure {
         match self {
             Self::Unreported { .. }
             | Self::RestoreUnreported { .. }
+            | Self::ForgetUnreported { .. }
             | Self::Damage { .. }
             | Self::Engine(Error::Unverified { .. }) => causes,
             Self::Engine(Error::IncompleteTarget { source }) => {
                 let causes = with_causes(source);
                 format!("{context}: the target is incomplete and not usable: {causes}")
             }
+            Self::Engine(Error::PartlyForgotten { forgotten, source }) => {
+                let (gone, causes) = (listed(forgotten), with_causes(source));
+                format!("{context}: already deleted: {gone}; then it failed: {causes}")
+            }
             Self::Engine(_)
             | Self::Output(_)
+            | Self::NoTerminal
+            | Self::NotConfirmed
             | Self::UnknownBackup
             | Self::AmbiguousBackup { .. }
             | Self::DamagedBackup { .. }
@@ -100,10 +113,15 @@ impl Failure {
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Engine(error) => code(error),
-            Self::Output(_) | Self::Unreported { .. } | Self::RestoreUnreported { .. } => OTHER,
-            Self::UnknownBackup | Self::AmbiguousBackup { .. } | Self::DamagedBackup { .. } => {
-                USAGE
-            }
+            Self::Output(_)
+            | Self::Unreported { .. }
+            | Self::RestoreUnreported { .. }
+            | Self::ForgetUnreported { .. }
+            | Self::NotConfirmed => OTHER,
+            Self::UnknownBackup
+            | Self::AmbiguousBackup { .. }
+            | Self::DamagedBackup { .. }
+            | Self::NoTerminal => USAGE,
             Self::UnusableBackups { code, .. } | Self::Damage { code, .. } => *code,
         }
     }
@@ -126,7 +144,9 @@ const fn code(error: &Error) -> u8 {
         Error::InvalidArgument { .. } | Error::NotEmpty => USAGE,
         Error::NotARepository | Error::Corrupt { .. } | Error::Missing { .. } => DAMAGED,
         Error::Locked => LOCKED,
-        Error::Unverified { source, .. } | Error::IncompleteTarget { source } => code(source),
+        Error::Unverified { source, .. }
+        | Error::IncompleteTarget { source }
+        | Error::PartlyForgotten { source, .. } => code(source),
         Error::Unsupported { .. }
         | Error::InvalidTable { .. }
         | Error::Source { .. }
@@ -179,6 +199,16 @@ mod tests {
         }
     }
 
+    fn partly_forgotten(cause: Error) -> Error {
+        Error::PartlyForgotten {
+            forgotten: vec![
+                ObjectId::from_bytes([0xab; 16]),
+                ObjectId::from_bytes([1; 16]),
+            ],
+            source: Box::new(cause),
+        }
+    }
+
     fn target_full() -> Error {
         Error::Target {
             op: TargetOp::Write { offset: 0 },
@@ -226,6 +256,7 @@ mod tests {
             (unverified(unreadable()), 1),
             (incomplete(corrupt()), 3),
             (incomplete(target_full()), 1),
+            (partly_forgotten(unreadable()), 1),
         ];
         for (error, expected) in cases {
             let name = format!("{error:?}");
@@ -243,6 +274,17 @@ mod tests {
              repo.cfg is damaged: "
         );
         assert_eq!(message(corrupt()), "cannot back up: repo.cfg is damaged: ");
+    }
+
+    #[test]
+    fn message_names_the_backups_that_are_already_deleted() {
+        let failure = Failure::from(partly_forgotten(unreadable()));
+        assert_eq!(
+            failure.message("cannot forget"),
+            "cannot forget: already deleted: abababababababababababababababab, \
+             01010101010101010101010101010101; then it failed: \
+             storage operation Read failed: permission denied"
+        );
     }
 
     #[test]

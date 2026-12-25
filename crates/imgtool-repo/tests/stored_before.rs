@@ -41,18 +41,18 @@ fn stored_before_is_false_for_blobs_of_the_running_session() {
     // Some blobs are in packs that are finished and indexed, the last one maybe not.
     assert!(indexes() > earlier_indexes);
 
-    assert!(session.contains(&old));
-    assert!(session.stored_before(&old));
+    assert!(session.contains(&old).unwrap());
+    assert!(session.stored_before(&old).unwrap());
     for id in &new {
-        assert!(session.contains(id));
-        assert!(!session.stored_before(id));
+        assert!(session.contains(id).unwrap());
+        assert!(!session.stored_before(id).unwrap());
     }
     drop(session);
 
     // For the next session, what was indexed was there before.
-    let session = start(&repository);
-    assert!(session.stored_before(&old));
-    assert!(session.stored_before(&new[0]));
+    let mut session = start(&repository);
+    assert!(session.stored_before(&old).unwrap());
+    assert!(session.stored_before(&new[0]).unwrap());
 }
 
 #[test]
@@ -63,5 +63,5 @@ fn unknown_blob_was_not_stored_before() {
     let id = put(&mut session, b"gone with the session");
     drop(session);
 
-    assert!(!start(&repository).stored_before(&id));
+    assert!(!start(&repository).stored_before(&id).unwrap());
 }

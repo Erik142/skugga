@@ -156,3 +156,28 @@ fn report_shows_every_field_and_warning() {
     let name = index.file_name().unwrap().to_str().unwrap();
     assert!(warnings[1].contains(&format!("index/{name}")), "{backup:?}");
 }
+
+#[test]
+fn unusable_tombstone_is_a_warning_and_reused_chunks_were_read() {
+    let workspace = Workspace::new();
+    let image = workspace.image("disk.img");
+    workspace.run([&"init"]).succeeded();
+    workspace.run([&"backup", &image]).succeeded();
+    let file = format!("tombstones/{}.tomb", "07".repeat(16));
+    fs::create_dir(workspace.repo().join("tombstones")).unwrap();
+    fs::write(workspace.repo().join(&file), b"not a tombstone").unwrap();
+
+    let backup = workspace.run([&"backup", &image]).succeeded();
+
+    let warnings: Vec<_> = backup
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert!(
+        warnings.len() == 1 && warnings[0].contains(&file),
+        "{backup:?}"
+    );
+    assert_ne!(backup.field("reused chunks"), "0");
+    assert!(!backup.stdout.contains("were not read again"), "{backup:?}");
+}

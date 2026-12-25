@@ -6,12 +6,15 @@
 // Tests of other crates include this file by its path too.
 #[path = "fault_storage/handles.rs"]
 mod handles;
+#[path = "fault_storage/names.rs"]
+mod names;
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 use imgtool_format::header::{FileHeader, FileKind, ObjectId};
 use imgtool_repo::storage::{
@@ -20,6 +23,7 @@ use imgtool_repo::storage::{
 };
 
 use handles::{FaultLock, FaultReadFile, FaultTmpFile};
+use names::Change;
 
 /// Length of the magic bytes that tell what a file under `tmp/` is going to be.
 const MAGIC_LEN: usize = 8;
@@ -29,6 +33,7 @@ const MAGIC_LEN: usize = 8;
 pub enum Op {
     Lock(LockName, LockMode),
     Confirm,
+    LockModified,
     CreateTmp(ObjectId),
     /// The number of bytes offered.
     Write(ObjectId, usize),
@@ -36,11 +41,13 @@ pub enum Op {
     /// The rename from `tmp/` to the final name.
     Publish(ObjectId, ObjectName),
     SyncPublished(ObjectName),
+    SyncNames(Vec<ObjectName>),
     OpenRead(ObjectName),
     Size(ObjectName),
     Read(ObjectName),
     List(ObjectKind),
     Len(ObjectName),
+    Modified(ObjectName),
     Remove(ObjectName),
 }
 
@@ -51,6 +58,17 @@ pub enum Loss {
     Drop,
     /// The first half of them, rounded down, survives.
     Cut,
+}
+
+/// Which changes of names a crash undoes, of those that were not made durable. A file system may
+/// store them in any order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameLoss {
+    /// Publications and removals.
+    All,
+    /// Only publications. The removals happened, which is the worst order for a writer that
+    /// replaces a file.
+    Publications,
 }
 
 /// How a file is damaged right after it is published.
@@ -76,11 +94,15 @@ struct State {
     reads: Vec<(ObjectName, u64, u64)>,
     stop_after: Option<usize>,
     confirm_fails: bool,
-    /// The kind of file there is limited room for, and the bytes left.
-    room: Option<(ObjectKind, u64)>,
+    /// The kind of file there is limited room for, or `None` for all, and the bytes left.
+    room: Option<(Option<ObjectKind>, u64)>,
     damage: Option<(ObjectKind, Damage)>,
     unreadable: Option<ObjectName>,
     files: HashMap<ObjectName, Written>,
+    /// Changes of names that are not durable, in order.
+    changes: Vec<Change>,
+    /// Hours by which the clock of the storage is ahead.
+    clock_ahead: i64,
 }
 
 /// The switches and the log of a [`FaultStorage`], usable after the storage was handed over.
@@ -119,7 +141,28 @@ impl Faults {
     /// Leaves room for `bytes` more bytes in files of one kind, counted together. A file's
     /// kind is known from its magic bytes, so the first write must contain all of them.
     pub fn full_at(&self, kind: ObjectKind, bytes: u64) {
-        self.state().room = Some((kind, bytes));
+        self.state().room = Some((Some(kind), bytes));
+    }
+
+    /// Leaves room for `bytes` more bytes in files of all kinds together.
+    pub fn full(&self, bytes: u64) {
+        self.state().room = Some((None, bytes));
+    }
+
+    /// Shifts all file times that the storage reports, including that of the lock. A negative
+    /// number means that its clock is behind.
+    pub fn set_clock_ahead(&self, hours: i64) {
+        self.state().clock_ahead = hours;
+    }
+
+    fn by_storage_clock(&self, time: SystemTime) -> SystemTime {
+        let hours = self.state().clock_ahead;
+        let shift = Duration::from_secs(hours.unsigned_abs() * 3600);
+        if hours < 0 {
+            time - shift
+        } else {
+            time + shift
+        }
     }
 
     pub fn damage_on_publish(&self, kind: ObjectKind, damage: Damage) {
@@ -131,8 +174,8 @@ impl Faults {
         self.state().unreadable = Some(name);
     }
 
-    /// Takes away what was written but not flushed. A rename that happened stays. Returns the
-    /// number of files that lost something.
+    /// Takes away what was written but not flushed. A rename that happened stays, unless
+    /// [`Faults::lose_names`] was called before. Returns the number of files that lost something.
     pub fn lose_unflushed(&self, loss: Loss) -> usize {
         let mut state = self.state();
         let mut shortened = 0;
@@ -172,7 +215,7 @@ impl Faults {
         };
         let written = state.files.get(&name).map_or(&[][..], |file| &file.magic);
         let magic: Vec<u8> = written.iter().chain(buf).take(MAGIC_LEN).copied().collect();
-        if kind_of_content(&magic) != Some(kind) {
+        if kind.is_some() && kind_of_content(&magic) != kind {
             return Ok(buf.len());
         }
         if room == 0 && !buf.is_empty() {
@@ -188,7 +231,7 @@ impl Faults {
         let missing = MAGIC_LEN - file.magic.len();
         file.magic.extend(bytes.iter().take(missing));
         if let Some((kind, room)) = &mut state.room
-            && kind_of_content(&file.magic) == Some(*kind)
+            && (kind.is_none() || kind_of_content(&file.magic) == *kind)
         {
             *room = room.saturating_sub(bytes.len() as u64);
         }
@@ -209,8 +252,10 @@ impl Faults {
         if let Some(file) = state.files.remove(&ObjectName::Tmp(*tmp)) {
             state.files.insert(*name, file);
         }
+        let (tmp, name) = (*tmp, *name);
+        state.changes.push(Change::Published { tmp, name });
         match state.damage {
-            Some((kind, damage)) if Some(kind) == kind_of_name(name) => {
+            Some((kind, damage)) if Some(kind) == kind_of_name(&name) => {
                 damage_file(&self.root.join(name.to_string()), damage)
             }
             _ => Ok(()),
@@ -298,7 +343,16 @@ impl Storage for FaultStorage {
 
     fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
         self.faults.begin(Op::SyncPublished(*name))?;
-        self.inner.sync_published(name)
+        self.inner.sync_published(name)?;
+        self.faults.synced_name(name);
+        Ok(())
+    }
+
+    /// Flushes nothing, because losses are only simulated.
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.faults.begin(Op::SyncNames(names.to_vec()))?;
+        self.faults.synced_directories_of(names);
+        Ok(())
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
@@ -320,11 +374,15 @@ impl Storage for FaultStorage {
         self.inner.len(name)
     }
 
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.faults.begin(Op::Modified(*name))?;
+        let modified = self.inner.modified(name)?;
+        Ok(self.faults.by_storage_clock(modified))
+    }
+
     fn remove(&self, name: &ObjectName) -> io::Result<()> {
         self.faults.begin(Op::Remove(*name))?;
-        self.inner.remove(name)?;
-        self.faults.state().files.remove(name);
-        Ok(())
+        self.faults.removing(*name, || self.inner.remove(name))
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {

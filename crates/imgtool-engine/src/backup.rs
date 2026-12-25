@@ -90,7 +90,7 @@ impl Backup<'_> {
 
         let (mut planned, mut warnings) = plan(self.source, &layout.gpt)?;
         let (session, results) = self.store(&mut planned, &layout.gpt, workers)?;
-        warnings.extend(damaged_indexes(&session));
+        warnings.extend(unusable_files(&session));
         let stored = session.report();
         self.source
             .check_unchanged()
@@ -159,9 +159,11 @@ fn stored_len(planned: &[Planned]) -> u64 {
         .sum()
 }
 
-fn damaged_indexes<'a>(session: &'a Session<'_>) -> impl Iterator<Item = Warning> + 'a {
-    let damaged = session.damaged_indexes().iter();
-    damaged.map(|index| Warning::DamagedIndex { file: index.file })
+fn unusable_files<'a>(session: &'a Session<'_>) -> impl Iterator<Item = Warning> + 'a {
+    let indexes = session.damaged_indexes().iter();
+    let indexes = indexes.map(|index| Warning::DamagedIndex { file: index.file });
+    let tombstones = session.unusable_tombstones().iter();
+    indexes.chain(tombstones.map(|it| Warning::UnusableTombstone { file: it.file }))
 }
 
 /// Bytes of the source that are in no partition and no partition table.

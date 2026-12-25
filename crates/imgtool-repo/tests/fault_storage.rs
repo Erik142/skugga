@@ -6,11 +6,12 @@ mod common;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use imgtool_format::header::{FileHeader, FileKind, ObjectId};
 use imgtool_repo::storage::{LocalStorage, LockMode, LockName, ObjectKind, ObjectName, Storage};
 
-use common::fault_storage::{Damage, FaultStorage, Faults, Loss, Op};
+use common::fault_storage::{Damage, FaultStorage, Faults, Loss, NameLoss, Op};
 
 const ID: ObjectId = ObjectId::from_bytes([1; 16]);
 const OTHER: ObjectId = ObjectId::from_bytes([2; 16]);
@@ -48,7 +49,10 @@ fn log_records_operations_in_order() {
     let mut lock = lock.unwrap().unwrap();
     publish(&storage, name, b"content").unwrap();
     storage.sync_published(&name).unwrap();
+    storage.sync_names(&[name]).unwrap();
     lock.confirm().unwrap();
+    lock.modified().unwrap();
+    storage.modified(&name).unwrap();
     let mut file = storage.open_read(&name).unwrap();
     file.size().unwrap();
     file.read_exact_at(0, &mut [0; 7]).unwrap();
@@ -63,7 +67,10 @@ fn log_records_operations_in_order() {
         Op::Sync(ID),
         Op::Publish(ID, name),
         Op::SyncPublished(name),
+        Op::SyncNames(vec![name]),
         Op::Confirm,
+        Op::LockModified,
+        Op::Modified(name),
         Op::OpenRead(name),
         Op::Size(name),
         Op::Read(name),
@@ -92,6 +99,8 @@ fn every_operation_fails_after_the_stop_and_works_after_recovery() {
         ("sync", tmp.sync()),
         ("publish", storage.publish(&ID, &ObjectName::Index(ID))),
         ("sync_published", storage.sync_published(&name)),
+        ("sync_names", storage.sync_names(&[name])),
+        ("modified", storage.modified(&name).map(drop)),
         ("open_read", storage.open_read(&name).map(drop)),
         ("size", file.size().map(drop)),
         ("read", file.read_exact_at(0, &mut [0; 1])),
@@ -103,6 +112,7 @@ fn every_operation_fails_after_the_stop_and_works_after_recovery() {
             storage.lock(LockName::Readers, LockMode::Shared).map(drop),
         ),
         ("confirm", lock.confirm()),
+        ("lock modified", lock.modified().map(drop)),
     ];
 
     for (operation, result) in failures {
@@ -150,11 +160,16 @@ fn storage_is_full_at_the_chosen_byte_of_the_chosen_kind() {
         (ObjectKind::Pack, FileKind::Pack),
         (ObjectKind::Index, FileKind::Index),
         (ObjectKind::Manifest, FileKind::Manifest),
+        (ObjectKind::Tombstone, FileKind::Tombstone),
     ] {
         let (dir, storage, faults) = storage();
         faults.full_at(kind, 100);
         let mut other = storage.create_tmp(&OTHER).unwrap();
-        other.write_all(&header(FileKind::Tombstone)).unwrap();
+        let other_kind = match kind {
+            ObjectKind::Tombstone => FileKind::Pack,
+            _ => FileKind::Tombstone,
+        };
+        other.write_all(&header(other_kind)).unwrap();
         other.write_all(&[0; 200]).unwrap();
 
         let mut tmp = storage.create_tmp(&ID).unwrap();
@@ -165,6 +180,155 @@ fn storage_is_full_at_the_chosen_byte_of_the_chosen_kind() {
         let written = read(dir.path(), ObjectName::Tmp(ID));
         assert_eq!(written.len(), 100, "{kind:?}");
     }
+}
+
+#[test]
+fn storage_can_be_full_for_all_kinds_together() {
+    let (dir, storage, faults) = storage();
+    faults.full(100);
+    let mut tmp = storage.create_tmp(&OTHER).unwrap();
+    tmp.write_all(&header(FileKind::Pack)).unwrap();
+    for kind in [FileKind::Index, FileKind::Tombstone, FileKind::Manifest] {
+        let mut tmp = storage.create_tmp(&ID).unwrap();
+        let content = [header(kind), vec![0; 100]].concat();
+        let error = tmp.write_all(&content).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull, "{kind:?}");
+        drop(tmp);
+        storage.remove(&ObjectName::Tmp(ID)).unwrap();
+    }
+    assert_eq!(read(dir.path(), ObjectName::Tmp(OTHER)).len(), 64);
+    assert!(tmp.write_all(b"x").is_err());
+}
+
+const LOSSES: [NameLoss; 2] = [NameLoss::All, NameLoss::Publications];
+const OLD: ObjectName = ObjectName::Index(ID);
+const NEW: ObjectName = ObjectName::Index(OTHER);
+
+/// Storage with a durable index file, and the time of this file.
+fn storage_with_index() -> (tempfile::TempDir, FaultStorage, Faults, SystemTime) {
+    let (dir, storage, faults) = storage();
+    publish(&storage, OLD, b"old").unwrap();
+    storage.sync_names(&[OLD]).unwrap();
+    let time = SystemTime::now() - Duration::from_secs(3600);
+    let file = fs::File::options()
+        .write(true)
+        .open(dir.path().join(OLD.to_string()));
+    file.unwrap().set_modified(time).unwrap();
+    let time = storage.modified(&OLD).unwrap();
+    (dir, storage, faults, time)
+}
+
+/// The names of the index files, sorted.
+fn indexes(storage: &dyn Storage) -> Vec<ObjectName> {
+    let files = storage.list(ObjectKind::Index).unwrap();
+    let mut names: Vec<_> = files.iter().map(|file| file.name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn deleting_before_the_replacement_is_durable_loses_data() {
+    for loss in LOSSES {
+        let (_dir, storage, faults, _) = storage_with_index();
+        publish(&storage, NEW, b"new").unwrap();
+        storage.remove(&OLD).unwrap();
+
+        faults.lose_names(loss);
+
+        let left: &[_] = match loss {
+            NameLoss::All => &[OLD],
+            NameLoss::Publications => &[],
+        };
+        assert_eq!(indexes(&storage), left, "{loss:?}");
+    }
+}
+
+#[test]
+fn deleting_after_the_replacement_is_durable_loses_nothing() {
+    for loss in LOSSES {
+        let (dir, storage, faults, _) = storage_with_index();
+        publish(&storage, NEW, b"new").unwrap();
+        storage.sync_names(&[NEW]).unwrap();
+        storage.remove(&OLD).unwrap();
+
+        faults.lose_names(loss);
+
+        assert!(indexes(&storage).contains(&NEW), "{loss:?}");
+        assert_eq!(read(dir.path(), NEW), b"new", "{loss:?}");
+
+        // Once the removal is durable as well, nothing can bring the old file back.
+        let (_dir, storage, faults, _) = storage_with_index();
+        storage.remove(&OLD).unwrap();
+        storage.sync_names(&[OLD]).unwrap();
+        assert_eq!(faults.lose_names(loss), 0, "{loss:?}");
+        assert_eq!(indexes(&storage), [], "{loss:?}");
+    }
+}
+
+#[test]
+fn restored_file_has_its_bytes_and_its_time() {
+    let (dir, storage, faults, time) = storage_with_index();
+    storage.remove(&OLD).unwrap();
+    // Published and removed again: both are undone, the last one first.
+    publish(&storage, NEW, b"new").unwrap();
+    storage.remove(&NEW).unwrap();
+
+    assert_eq!(faults.lose_names(NameLoss::All), 3);
+
+    assert_eq!(indexes(&storage), [OLD]);
+    assert_eq!(read(dir.path(), OLD), b"old");
+    assert_eq!(storage.modified(&OLD).unwrap(), time);
+    // What was published has its name under `tmp/` again.
+    assert_eq!(read(dir.path(), ObjectName::Tmp(ID)), b"new");
+    assert_eq!(faults.lose_names(NameLoss::All), 0, "lost only once");
+}
+
+/// A flush makes everything in the same directory durable, but nothing elsewhere.
+#[test]
+fn names_are_durable_with_their_directory_or_their_own_flush() {
+    let packs = [ObjectName::Pack(ID), ObjectName::Pack(OTHER)];
+    let manifest = ObjectName::Manifest(ID);
+    let (dir, storage, faults) = storage();
+    for name in [packs[0], packs[1], manifest, OLD, NEW] {
+        publish(&storage, name, b"content").unwrap();
+    }
+    storage.sync_names(&[packs[0], NEW]).unwrap();
+    storage.sync_published(&manifest).unwrap();
+
+    assert_eq!(faults.lose_names(NameLoss::Publications), 1);
+
+    assert_eq!(indexes(&storage), [OLD, NEW]);
+    let exists = |name: ObjectName| dir.path().join(name.to_string()).exists();
+    assert_eq!(
+        [packs[0], packs[1], manifest].map(exists),
+        [true, false, true]
+    );
+}
+
+#[test]
+fn lost_name_and_unflushed_bytes_can_be_combined() {
+    let (dir, storage, faults) = storage();
+    write_half_flushed(&storage);
+    storage.publish(&ID, &OLD).unwrap();
+
+    faults.lose_names(NameLoss::All);
+    faults.lose_unflushed(Loss::Drop);
+
+    assert_eq!(read(dir.path(), ObjectName::Tmp(ID)), b"flushed");
+}
+
+#[test]
+fn clock_shifts_the_times_of_files_and_of_the_lock() {
+    let (_dir, storage, faults, _) = storage_with_index();
+    let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
+    let lock = lock.unwrap().unwrap();
+    let times = || [storage.modified(&OLD).unwrap(), lock.modified().unwrap()];
+    let real = times();
+    let shift = Duration::from_secs(100 * 3600);
+    faults.set_clock_ahead(100);
+    assert_eq!(times(), real.map(|time| time + shift));
+    faults.set_clock_ahead(-100);
+    assert_eq!(times(), real.map(|time| time - shift));
 }
 
 #[test]

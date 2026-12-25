@@ -47,7 +47,7 @@ type Work = (usize, BlobId, Option<CompressedBlob>);
 /// Hashes and compresses the chunk in a slot, as a worker does.
 fn prepare(session: &Mutex<Session<'_>>, slot: usize, raw: &[u8]) -> Work {
     let blob = Blob::new(BlobType::Data, raw, chunk_size()).unwrap();
-    let is_known = session.lock().unwrap().contains(&blob.id());
+    let is_known = session.lock().unwrap().contains(&blob.id()).unwrap();
     let new = (!is_known).then(|| blob.compress_owned());
     (slot, blob.id(), new)
 }
@@ -106,10 +106,10 @@ fn put_and_put_record_store_the_same() {
         let before = session.report();
         let record = compressed(&raw);
         let id = record.info().id;
-        assert!(!session.contains(&id));
+        assert!(!session.contains(&id).unwrap());
 
         assert_eq!(session.put_record(record.clone(), &cancel).unwrap(), id);
-        assert!(session.contains(&id));
+        assert!(session.contains(&id).unwrap());
         let after = session.report();
         assert_eq!(after.new_data_blobs, before.new_data_blobs + 1);
         assert_eq!(after.raw_bytes - before.raw_bytes, raw.len() as u64);

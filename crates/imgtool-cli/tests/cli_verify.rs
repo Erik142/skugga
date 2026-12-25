@@ -201,3 +201,53 @@ fn chosen_backups_are_found_by_the_start_of_their_ids() {
     assert_eq!(ambiguous.code, Some(2), "{ambiguous:?}");
     assert_eq!(ambiguous.stdout, "");
 }
+
+#[test]
+fn retired_packs_are_named_and_replaced_by_the_next_backup() {
+    let (workspace, _) = workspace_with_two_backups();
+    let pack = &packs(&workspace)[0];
+    damage(pack);
+    let tombstone = workspace.repo().join("tombstones");
+    fs::create_dir(&tombstone).unwrap();
+    let damaged = format!("{}.tomb", "07".repeat(16));
+    fs::write(tombstone.join(&damaged), b"damaged").unwrap();
+
+    let run = workspace.run([&"verify", &"--retire-damaged"]);
+
+    // The damage is still there for the backups that exist.
+    assert_eq!(run.code, Some(3), "{run:?}");
+    let name = pack.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(
+        lines_with(&run, "retired pack: "),
+        [format!("retired pack: {name}")]
+    );
+    let deleted = format!("deleted damaged file: tombstones/{damaged}");
+    assert_eq!(lines_with(&run, "deleted"), [deleted]);
+    let last = run.stdout.lines().last().unwrap();
+    assert!(last.contains("back up again"), "{run:?}");
+    assert_eq!(fs::read_dir(&tombstone).unwrap().count(), 1);
+
+    let backup = workspace.run([&"backup", &workspace.image("disk.img")]);
+    assert_eq!(backup.succeeded().field("new chunks"), "3");
+    // The damaged copy is no longer needed.
+    let again = workspace.run([&"verify", &"--retire-damaged"]).succeeded();
+    assert!(!again.stdout.contains("retired"), "{again:?}");
+}
+
+#[test]
+fn retiring_needs_everything_to_be_read_and_the_writer_lock() {
+    let (workspace, backups) = workspace_with_two_backups();
+    damage(&packs(&workspace)[0]);
+    let tombstones = workspace.repo().join("tombstones");
+    for arguments in ["--quick", &backups[0]] {
+        let run = workspace.run([&"verify", &"--retire-damaged", &arguments]);
+        assert_eq!(run.code, Some(2), "{arguments}: {run:?}");
+        assert_eq!(run.stdout, "", "{arguments}");
+    }
+    let storage = LocalStorage::new(workspace.repo());
+    let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
+    let _writing = lock.unwrap().unwrap();
+    let run = workspace.run([&"verify", &"--retire-damaged"]);
+    assert_eq!(run.code, Some(4), "{run:?}");
+    assert!(!tombstones.exists());
+}

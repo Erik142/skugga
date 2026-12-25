@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
 use imgtool_engine::Error;
 use imgtool_engine::target::BlockTarget;
@@ -46,6 +47,10 @@ impl Storage for HookedStorage {
         self.inner.sync_published(name)
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.inner.sync_names(names)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         (self.on_read)();
         self.inner.open_read(name)
@@ -57,6 +62,10 @@ impl Storage for HookedStorage {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.inner.len(name)
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.inner.modified(name)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

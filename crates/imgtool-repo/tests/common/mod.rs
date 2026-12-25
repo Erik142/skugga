@@ -6,4 +6,5 @@ pub mod fault_storage;
 pub mod fixture;
 pub mod hooked;
 pub mod scenario;
+pub mod tombstoned;
 pub mod verified;

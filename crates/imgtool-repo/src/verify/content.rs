@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use imgtool_format::blob::BlobType;
 use imgtool_format::header::ObjectId;
 
-use super::{EntryKey, Error, ObjectName, Verifier, blame_file, expect_pack, files};
+use super::{EntryKey, Error, Extent, ObjectName, Verifier, blame_file, expect_pack, files};
 use crate::mem_index::BlobLocation;
 use crate::reader::read_record;
 use crate::storage::ReadFile;
@@ -54,20 +54,32 @@ impl Verifier<'_> {
         Ok(Some((pack, len)))
     }
 
-    /// Reads all referenced copies of data blobs, with each pack opened once.
-    pub(super) fn read_data(&mut self) -> Result<(), Error> {
+    /// Reads the copies that were not read when the references to maps were followed, with each
+    /// pack opened once.
+    pub(super) fn read_blobs(&mut self, extent: Extent) -> Result<(), Error> {
+        if extent == Extent::Maps {
+            return Ok(());
+        }
         let mut open = None;
         for key in self.index.keys() {
-            self.read_data_copy(key, &mut open)?;
+            self.read_unread_copy(key, extent, &mut open)?;
         }
         Ok(())
     }
 
-    fn read_data_copy(&mut self, key: EntryKey, open: &mut OpenPack) -> Result<(), Error> {
+    fn read_unread_copy(
+        &mut self,
+        key: EntryKey,
+        extent: Extent,
+        open: &mut OpenPack,
+    ) -> Result<(), Error> {
         let copy = self.index.location(key);
-        // Maps were read when their references were followed.
-        let is_data = copy.entry.info.blob_type == BlobType::Data;
-        if !is_data || !self.referenced.contains(key) || self.bad.contains(key) {
+        let is_wanted = match (copy.entry.info.blob_type, self.referenced.contains(key)) {
+            (BlobType::Data, true) => true,
+            (BlobType::Map, true) => false,
+            (_, false) => extent == Extent::EveryCopy,
+        };
+        if !is_wanted || self.bad.contains(key) {
             return Ok(());
         }
         self.cancel.check()?;

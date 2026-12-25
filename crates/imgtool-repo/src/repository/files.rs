@@ -96,6 +96,13 @@ pub(crate) fn sync_published(storage: &dyn Storage, name: &ObjectName) -> Result
         .map_err(|source| Error::storage(StorageOp::Flush, source))
 }
 
+/// See [`Storage::sync_names`].
+pub(crate) fn sync_names(storage: &dyn Storage, names: &[ObjectName]) -> Result<(), Error> {
+    storage
+        .sync_names(names)
+        .map_err(|source| Error::storage(StorageOp::Flush, source))
+}
+
 /// Writes and publishes a complete file. The caller holds the writer lock.
 pub(crate) fn publish_file(
     storage: &dyn Storage,

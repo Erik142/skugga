@@ -57,7 +57,7 @@ impl Repository {
             valid: Vec::new(),
             damaged: Vec::new(),
         };
-        for (id, _) in files::list_files(self.storage(), ObjectKind::Manifest)? {
+        for id in self.manifest_ids()? {
             let file = ObjectName::Manifest(id);
             let result = self.manifest(&id).map_err(|error| blame_file(self, error));
             match result {
@@ -87,13 +87,20 @@ impl Repository {
         }
         let prefix = prefix.to_ascii_lowercase();
         let _lock = self.lock_for_reading()?;
-        let files = files::list_files(self.storage(), ObjectKind::Manifest)?;
-        let ids = files.into_iter().map(|(id, _)| id);
+        let ids = self.manifest_ids()?.into_iter();
         let mut found: Vec<_> = ids
             .filter(|id| id.to_string().starts_with(&prefix))
             .collect();
         found.sort_unstable();
         Ok(found)
+    }
+
+    /// The ids of all backups, in no particular order. The caller holds a lock.
+    pub(crate) fn manifest_ids(&self) -> Result<Vec<ObjectId>, Error> {
+        let files = files::list_files(self.storage(), ObjectKind::Manifest)?;
+        // An empty directory in place of the repository would have no backups.
+        self.expect_present()?;
+        Ok(files.into_iter().map(|(id, _)| id).collect())
     }
 
     /// Reads the manifest of one backup.

@@ -8,6 +8,7 @@
 
 mod commands;
 mod failure;
+mod forget;
 mod text;
 mod verify;
 
@@ -70,6 +71,18 @@ enum Command {
         #[arg(long)]
         repo: PathBuf,
     },
+    /// Delete backups. Their data stays in the repository.
+    Forget {
+        /// The ids of the backups, or the first digits of them as for `restore`; a damaged backup
+        /// needs its whole id.
+        #[arg(value_name = "BACKUP", required = true)]
+        backups: Vec<String>,
+        #[arg(long)]
+        repo: PathBuf,
+        /// Do not ask before deleting.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Read backups back and report everything that is damaged.
     Verify {
         /// The ids of the backups to read, or the first digits of them as for `restore`; a damaged
@@ -81,6 +94,10 @@ enum Command {
         /// Check that everything is there, but do not read the chunks.
         #[arg(long)]
         quick: bool,
+        /// Also read what no backup needs, and mark packs with damaged content, so that the next
+        /// backup stores it again. No backup may run in the meantime.
+        #[arg(long, conflicts_with_all = ["quick", "backups"])]
+        retire_damaged: bool,
     },
 }
 

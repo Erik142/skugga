@@ -28,6 +28,8 @@ pub struct BlobLocation {
     pub pack: ObjectId,
     /// The length the pack file must have; `None` while this session still writes it.
     pub pack_len: Option<u64>,
+    /// Whether the pack may be deleted soon; see [`MemIndex::retire_packs`].
+    pub is_retired: bool,
     pub entry: PackEntry,
 }
 
@@ -43,10 +45,19 @@ pub(crate) struct EntryKey(u32);
 struct Pack {
     id: ObjectId,
     len: Option<u64>,
-    /// Whether new backups may rely on the blobs in this pack.
-    reusable: bool,
+    /// Whether a file with this length exists, or is being written.
+    exists: bool,
+    /// Whether a tombstone lists it, so that it may be deleted soon.
+    retired: bool,
     /// Whether it was started here, not loaded from an index file.
     started: bool,
+}
+
+impl Pack {
+    /// Whether new backups may rely on the blobs in this pack.
+    const fn is_reusable(&self) -> bool {
+        self.exists && !self.retired
+    }
 }
 
 #[derive(Debug)]
@@ -113,7 +124,8 @@ impl MemIndex {
             let key = self.push_pack(Pack {
                 id: pack.id(),
                 len: Some(pack.file_len()),
-                reusable: false,
+                exists: false,
+                retired: false,
                 started: false,
             });
             let entries = pack.entries().iter();
@@ -128,12 +140,21 @@ impl MemIndex {
     }
 
     /// Takes the ids and lengths of all pack files that exist. From now on, exactly the blobs
-    /// in loaded packs that exist with the expected length count as stored.
+    /// in loaded packs that exist with the expected length count as stored, except those in
+    /// [retired](Self::retire_packs) packs.
     pub fn confirm_packs(&mut self, existing: impl IntoIterator<Item = (ObjectId, u64)>) {
         let existing: HashMap<_, _> = existing.into_iter().collect();
         // A pack without a length is still being written by this session.
         for pack in self.packs.iter_mut().filter(|pack| pack.len.is_some()) {
-            pack.reusable = existing.get(&pack.id).copied() == pack.len;
+            pack.exists = existing.get(&pack.id).copied() == pack.len;
+        }
+    }
+
+    /// Takes the packs that a tombstone lists. Their blobs can be read, but do not count as
+    /// stored, so that new backups do not rely on them.
+    pub(crate) fn retire_packs(&mut self, retired: &HashSet<ObjectId>) {
+        for pack in &mut self.packs {
+            pack.retired |= retired.contains(&pack.id);
         }
     }
 
@@ -143,7 +164,8 @@ impl MemIndex {
         self.push_pack(Pack {
             id,
             len: None,
-            reusable: true,
+            exists: true,
+            retired: false,
             started: true,
         })
     }
@@ -233,15 +255,31 @@ impl MemIndex {
     /// Whether a new backup can use this blob without storing it again.
     pub fn is_stored(&self, id: &BlobId) -> bool {
         self.entries_of(id)
-            .any(|entry| self.packs[entry.pack.0 as usize].reusable)
+            .any(|entry| self.packs[entry.pack.0 as usize].is_reusable())
     }
 
     /// Like [`is_stored`](Self::is_stored), but without the packs from
     /// [`start_pack`](Self::start_pack).
     pub fn is_stored_in_loaded_pack(&self, id: &BlobId) -> bool {
-        self.entries_of(id).any(|entry| {
-            let pack = &self.packs[entry.pack.0 as usize];
-            pack.reusable && !pack.started
+        self.reusable_keys(id).next().is_some()
+    }
+
+    /// Whether a session stored this blob in a pack from [`start_pack`](Self::start_pack).
+    pub(crate) fn is_in_started_pack(&self, id: &BlobId) -> bool {
+        self.entries_of(id)
+            .any(|entry| self.packs[entry.pack.0 as usize].started)
+    }
+
+    /// The copies because of which [`is_stored_in_loaded_pack`](Self::is_stored_in_loaded_pack)
+    /// is true.
+    pub(crate) fn reusable_copies(&self, id: &BlobId) -> Vec<EntryKey> {
+        self.reusable_keys(id).collect()
+    }
+
+    fn reusable_keys(&self, id: &BlobId) -> impl Iterator<Item = EntryKey> {
+        self.keys_of(id).filter(|key| {
+            let pack = &self.packs[self.entry(key.0 as usize).pack.0 as usize];
+            pack.is_reusable() && !pack.started
         })
     }
 
@@ -256,6 +294,7 @@ impl MemIndex {
         BlobLocation {
             pack: pack.id,
             pack_len: pack.len,
+            is_retired: pack.retired,
             entry: entry.entry,
         }
     }

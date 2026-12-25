@@ -1,6 +1,7 @@
 //! Open files and locks of a [`FaultStorage`](super::FaultStorage).
 
 use std::io::{self, Write};
+use std::time::SystemTime;
 
 use imgtool_format::header::ObjectId;
 use imgtool_repo::storage::{LockHandle, ObjectName, ReadFile, TmpFile};
@@ -74,5 +75,11 @@ impl LockHandle for FaultLock {
             return Err(io::Error::other("injected fault: lock lost"));
         }
         self.inner.confirm()
+    }
+
+    fn modified(&self) -> io::Result<SystemTime> {
+        self.faults.begin(Op::LockModified)?;
+        let modified = self.inner.modified()?;
+        Ok(self.faults.by_storage_clock(modified))
     }
 }

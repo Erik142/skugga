@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use imgtool_format::header::ObjectId;
 use imgtool_repo::Repository;
@@ -74,6 +75,10 @@ impl Storage for HookedStorage {
         self.call().sync_published(name)
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.call().sync_names(names)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         Ok(Box::new(HookedFile {
             inner: self.call().open_read(name)?,
@@ -87,6 +92,10 @@ impl Storage for HookedStorage {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.call().len(name)
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.call().modified(name)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

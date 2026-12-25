@@ -12,14 +12,15 @@ use imgtool_engine::restore::restore;
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
-use imgtool_format::manifest::SourceKind;
+use imgtool_format::manifest::{Manifest, SourceKind};
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::{CreateOptions, Error, Repository};
 
 use crate::Command;
 use crate::failure::Failure;
+use crate::forget::forget;
 use crate::text::{escape, utc, with_causes};
-use crate::verify::verify;
+use crate::verify::{retire, verify};
 
 pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let out = &mut io::stdout().lock();
@@ -49,10 +50,17 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
             restore_file(out, &repo, &backup, (&target, existing))
         }
         Command::List { repo } => list(out, &repo),
+        Command::Forget { backups, repo, yes } => forget(out, &repo, &backups, yes),
+        Command::Verify {
+            repo,
+            retire_damaged: true,
+            ..
+        } => retire(out, &repo),
         Command::Verify {
             backups,
             repo,
             quick,
+            ..
         } => verify(out, &repo, &backups, quick),
     }
 }
@@ -165,6 +173,7 @@ pub(crate) fn context(command: &Command) -> String {
             format!("cannot restore backup {backup} from {repo} to {target}")
         }
         Command::List { repo } => format!("cannot list {}", repo.display()),
+        Command::Forget { repo, .. } => format!("cannot forget backups in {}", repo.display()),
         Command::Verify { repo, .. } => format!("cannot verify {}", repo.display()),
     }
 }
@@ -201,6 +210,9 @@ fn describe(warning: &Warning) -> String {
         Warning::DamagedIndex { file } => {
             format!("{file} is damaged; what only it lists was stored again")
         }
+        Warning::UnusableTombstone { file } => format!(
+            "{file} is damaged or cannot be read; everything that was reused was read and checked"
+        ),
     }
 }
 
@@ -215,7 +227,8 @@ fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
     let outside = report.bytes_outside_partitions;
     writeln!(out, "bytes outside partitions: {outside}")?;
     let reused = report.reused_chunks;
-    if reused > 0 {
+    let is_unusable = |warning: &Warning| matches!(warning, Warning::UnusableTombstone { .. });
+    if reused > 0 && !report.warnings.iter().any(is_unusable) {
         // Damage to them goes unnoticed until then.
         writeln!(
             out,
@@ -244,23 +257,28 @@ fn print_restore_report(
     Ok(())
 }
 
-/// One line per backup, with the label last because it may contain anything.
+/// One line about a backup, with the label last because it may contain anything.
+pub(crate) fn summary(manifest: &Manifest) -> String {
+    let content = manifest.content();
+    let (info, disk) = (&content.info, &content.disk);
+    let size = disk
+        .total_sectors
+        .saturating_mul(disk.logical_sector_size.into());
+    let source = match info.source {
+        SourceKind::Disk => "disk",
+        SourceKind::Volume => "volume",
+        SourceKind::ImageFile => "image file",
+    };
+    let (id, time) = (manifest.backup_id(), utc(info.created));
+    let label = escape(&info.label);
+    format!("{id}  {time}  {source}  {size} bytes  {label}")
+}
+
 fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     let backups = repository.backups()?;
     for backup in backups.valid {
-        let disk = repository.manifest(&backup.id)?.content().disk.clone();
-        let size = disk
-            .total_sectors
-            .saturating_mul(disk.logical_sector_size.into());
-        let source = match backup.info.source {
-            SourceKind::Disk => "disk",
-            SourceKind::Volume => "volume",
-            SourceKind::ImageFile => "image file",
-        };
-        let (id, time) = (backup.id, utc(backup.info.created));
-        let label = escape(&backup.info.label);
-        writeln!(out, "{id}  {time}  {source}  {size} bytes  {label}")?;
+        writeln!(out, "{}", summary(&repository.manifest(&backup.id)?))?;
     }
     let mut causes = Vec::new();
     for damaged in backups.damaged {

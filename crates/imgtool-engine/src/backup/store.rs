@@ -19,6 +19,27 @@ struct State<'r> {
     session: Session<'r>,
     /// Chunks that a worker has claimed and the writer has not stored yet.
     in_flight: HashSet<BlobId>,
+    /// Why a claim failed, until the writer takes it. The session has ended then, and all that
+    /// other threads get from it is that.
+    failure: Option<Error>,
+}
+
+impl State<'_> {
+    fn claim(&mut self, id: BlobId) -> Result<Claim, imgtool_repo::Error> {
+        let claim = if self.session.stored_before(&id)? {
+            Claim::Reused
+        } else if !self.session.contains(&id)? && self.in_flight.insert(id) {
+            Claim::Store
+        } else {
+            Claim::Duplicate
+        };
+        Ok(claim)
+    }
+
+    /// The error to report instead of one that the writer got from the session.
+    fn first_failure(&mut self, error: imgtool_repo::Error) -> Error {
+        self.failure.take().unwrap_or_else(|| error.into())
+    }
 }
 
 impl<'r> ChunkStore<'r> {
@@ -26,6 +47,7 @@ impl<'r> ChunkStore<'r> {
         Self(Mutex::new(State {
             session,
             in_flight: HashSet::new(),
+            failure: None,
         }))
     }
 
@@ -37,25 +59,30 @@ impl<'r> ChunkStore<'r> {
     /// gets [`Claim::Store`].
     pub(super) fn claim(&self, id: BlobId) -> Claim {
         let mut state = self.lock();
-        if state.session.stored_before(&id) {
-            Claim::Reused
-        } else if !state.session.contains(&id) && state.in_flight.insert(id) {
-            Claim::Store
-        } else {
-            Claim::Duplicate
-        }
+        state.claim(id).unwrap_or_else(|error| {
+            state.failure.get_or_insert_with(|| error.into());
+            Claim::Failed
+        })
+    }
+
+    fn take_failure(&self) -> Error {
+        let ended = imgtool_repo::Error::SessionEnded;
+        self.lock().first_failure(ended)
     }
 
     fn put(&self, blob: CompressedBlob, cancel: &CancelToken) -> Result<(), Error> {
         let mut state = self.lock();
-        let id = state.session.put_record(blob, cancel)?;
+        let result = state.session.put_record(blob, cancel);
+        let id = result.map_err(|error| state.first_failure(error))?;
         state.in_flight.remove(&id);
         Ok(())
     }
 
     fn put_map(&self, map: &RegionMap, cancel: &CancelToken) -> Result<BlobId, Error> {
         let map = map.encode();
-        Ok(self.lock().session.put(BlobType::Map, &map, cancel)?)
+        let mut state = self.lock();
+        let result = state.session.put(BlobType::Map, &map, cancel);
+        result.map_err(|error| state.first_failure(error))
     }
 
     /// Size of all blobs that this run has stored, uncompressed.
@@ -79,6 +106,8 @@ pub(super) enum Claim {
     Reused,
     /// This run has stored it or is about to.
     Duplicate,
+    /// The session has ended. The writer has to be told, which knows why.
+    Failed,
 }
 
 /// What the writer has to do for a chunk besides entering it in the region map.
@@ -86,6 +115,8 @@ pub(super) enum Action {
     Store(CompressedBlob),
     CountReused,
     Nothing,
+    /// End with the error of the claim that failed.
+    Fail,
 }
 
 /// How one chunk is stored.
@@ -153,6 +184,7 @@ impl<'a, 'r> Writer<'a, 'r> {
             Action::Store(blob) => self.store.put(blob, self.cancel)?,
             Action::CountReused => self.stored.reused_chunks += 1,
             Action::Nothing => {}
+            Action::Fail => return Err(self.store.take_failure()),
         }
         self.enter(&region, slot, chunk)?;
         self.progress.update(len, self.store.new_bytes());

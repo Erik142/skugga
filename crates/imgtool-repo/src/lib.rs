@@ -8,7 +8,9 @@
 
 mod check;
 mod commit;
+mod forget;
 mod pack_writer;
+mod removal;
 mod tombstones;
 
 pub mod cancel;

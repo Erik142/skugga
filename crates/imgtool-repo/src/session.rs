@@ -6,10 +6,12 @@ use imgtool_format::header::FileHeader;
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
+use crate::mem_index::{EntryKey, EntrySet};
 use crate::pack_writer::PackWriter;
-use crate::reader::{BlobReader, DamagedIndex};
+use crate::reader::{BlobReader, DamagedIndex, blame_file};
 use crate::repository::Repository;
 use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
+pub use crate::tombstones::UnusableTombstone;
 
 /// Settings of one session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,24 +64,71 @@ pub struct Session<'r> {
     pub(crate) lock: Box<dyn LockHandle>,
     pub(crate) ended: bool,
     report: SessionReport,
+    checks: Checks,
+}
+
+/// Reading stored blobs before they are reused, which is needed while a tombstone is unusable:
+/// it may list packs with damaged blobs.
+struct Checks {
+    unusable: Vec<UnusableTombstone>,
+    /// Copies that were read, so that none is read again.
+    intact: EntrySet,
+    bad: EntrySet,
+}
+
+impl Checks {
+    /// Whether some copy that a new backup may use has the right content. Fails only if the whole
+    /// storage did.
+    fn find_intact(&mut self, blobs: &BlobReader<'_>, id: &BlobId) -> Result<bool, Error> {
+        let copies = blobs.index.reusable_copies(id);
+        if copies.iter().any(|&copy| self.intact.contains(copy)) {
+            return Ok(true);
+        }
+        let mut found = false;
+        for copy in copies {
+            found = found || self.check(blobs, copy)?;
+        }
+        Ok(found)
+    }
+
+    /// Whether a copy that was not found intact before is so. Reads it once.
+    fn check(&mut self, blobs: &BlobReader<'_>, copy: EntryKey) -> Result<bool, Error> {
+        if self.bad.contains(copy) {
+            return Ok(false);
+        }
+        let Err(error) = blobs.read_copy(&blobs.index.location(copy)) else {
+            self.intact.insert(copy);
+            return Ok(true);
+        };
+        blame_file(blobs.repository, error)?;
+        self.bad.insert(copy);
+        Ok(false)
+    }
 }
 
 impl Repository {
     /// Starts writing. Fails with [`Error::Locked`] while another session is open, and with
     /// [`Error::Unsupported`] if a newer program with a higher minor version of the format
-    /// created the repository.
+    /// created the repository or a tombstone.
     pub fn start_session(&self, options: &SessionOptions) -> Result<Session<'_>, Error> {
         let lock = self.lock_for_writing()?;
         // Without the lock, the files could belong to a session that is still running.
         self.storage()
             .clear_tmp()
             .map_err(|source| Error::storage(StorageOp::Remove, source))?;
+        let (blobs, unusable) = BlobReader::load_for_writing(self)?;
+        let checks = Checks {
+            unusable,
+            intact: EntrySet::new(&blobs.index),
+            bad: EntrySet::new(&blobs.index),
+        };
         Ok(Session {
-            blobs: BlobReader::load_for_writing(self)?,
+            blobs,
             packs: PackWriter::new(self, options.index_interval),
             lock,
             ended: false,
             report: SessionReport::default(),
+            checks,
         })
     }
 
@@ -101,22 +150,41 @@ impl Repository {
 }
 
 impl Session<'_> {
-    /// Whether the repository already has this blob, so that it need not be compressed. Blobs
-    /// stored by this session count.
-    pub fn contains(&self, id: &BlobId) -> bool {
-        self.blobs.index.is_stored(id)
+    /// Whether a new backup can use this blob without storing it again, so that it need not be
+    /// compressed. Blobs stored by this session count, but not those that are only in packs which
+    /// a tombstone lists.
+    ///
+    /// While there are [unusable tombstones](Self::unusable_tombstones), this reads the blob when
+    /// it is asked for the first time, and one that is damaged does not count. An error means that
+    /// the storage failed, and ends the session.
+    pub fn contains(&mut self, id: &BlobId) -> Result<bool, Error> {
+        Ok(self.blobs.index.is_in_started_pack(id) || self.stored_before(id)?)
     }
 
-    /// Whether the repository had this blob before the session started, so that it counts as
-    /// reused and not as stored by this session.
-    pub fn stored_before(&self, id: &BlobId) -> bool {
-        self.blobs.index.is_stored_in_loaded_pack(id)
+    /// Like [`contains`](Self::contains), but only if the repository had the blob before the
+    /// session started, so that it counts as reused and not as stored by this session.
+    pub fn stored_before(&mut self, id: &BlobId) -> Result<bool, Error> {
+        if self.checks.unusable.is_empty() {
+            return Ok(self.blobs.index.is_stored_in_loaded_pack(id));
+        }
+        if self.ended {
+            return Err(Error::SessionEnded);
+        }
+        let result = self.checks.find_intact(&self.blobs, id);
+        self.ended = result.is_err();
+        result
     }
 
     /// Index files that could not be used when the session started. What only they list is
     /// stored again.
     pub fn damaged_indexes(&self) -> &[DamagedIndex] {
         self.blobs.damaged_indexes()
+    }
+
+    /// Tombstones that could not be used when the session started. They may list packs with
+    /// damaged blobs, so every stored blob is read before it is reused.
+    pub fn unusable_tombstones(&self) -> &[UnusableTombstone] {
+        &self.checks.unusable
     }
 
     /// Stores a blob unless the repository already has it, and returns its id.
@@ -175,7 +243,7 @@ impl Session<'_> {
         id: &BlobId,
         record: impl FnOnce() -> BlobRecord<'a>,
     ) -> Result<(), Error> {
-        if !self.contains(id) {
+        if !self.contains(id)? {
             let record = record();
             self.packs.append(&record, &mut self.blobs.index)?;
             self.report.add_new(record.info());

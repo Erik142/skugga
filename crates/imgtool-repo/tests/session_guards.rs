@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
 use imgtool_format::Feature;
@@ -168,6 +168,10 @@ impl Storage for CancelAt {
         self.0.sync_published(name)
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.0.sync_names(names)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         if matches!(name, ObjectName::Pack(_)) {
             self.reached(Moment::MapRead);
@@ -181,6 +185,10 @@ impl Storage for CancelAt {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.0.len(name)
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.0.modified(name)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

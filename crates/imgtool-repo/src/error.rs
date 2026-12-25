@@ -46,6 +46,13 @@ pub enum Error {
     /// damaged, or be lost if the power fails.
     #[error("backup {backup} was created, but confirming it failed")]
     Unverified { backup: ObjectId, source: Box<Self> },
+    /// Forgetting backups failed after the manifests of these were deleted. If the power fails,
+    /// they may appear again.
+    #[error("the operation failed after {} backups were deleted", .forgotten.len())]
+    PartlyForgotten {
+        forgotten: Vec<ObjectId>,
+        source: Box<Self>,
+    },
 }
 
 impl Error {
@@ -90,6 +97,7 @@ pub enum StorageOp {
     Read,
     List,
     Len,
+    Modified,
     Remove,
     Lock,
     ConfirmLock,

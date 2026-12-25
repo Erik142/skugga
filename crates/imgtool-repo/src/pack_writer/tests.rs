@@ -1,5 +1,6 @@
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use imgtool_format::blob::{Blob, BlobType};
 use imgtool_format::pack::MAX_PACK_BLOBS;
@@ -54,6 +55,10 @@ impl LockHandle for () {
     fn confirm(&mut self) -> io::Result<()> {
         Ok(())
     }
+
+    fn modified(&self) -> io::Result<SystemTime> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl Storage for Lengths {
@@ -73,6 +78,10 @@ impl Storage for Lengths {
         Ok(())
     }
 
+    fn sync_names(&self, _: &[ObjectName]) -> io::Result<()> {
+        Ok(())
+    }
+
     fn open_read(&self, _: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         Err(io::ErrorKind::NotFound.into())
     }
@@ -82,6 +91,10 @@ impl Storage for Lengths {
     }
 
     fn len(&self, _: &ObjectName) -> io::Result<u64> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn modified(&self, _: &ObjectName) -> io::Result<SystemTime> {
         Err(io::ErrorKind::NotFound.into())
     }
 

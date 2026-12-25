@@ -1,4 +1,5 @@
 use std::fs;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -162,6 +163,31 @@ fn confirm_writes_to_the_lock_file() {
 
     let mut unwritable: Box<dyn LockHandle> = Box::new(HeldLock(File::open(&path).unwrap()));
     unwritable.confirm().unwrap_err();
+}
+
+/// The age of a tombstone is measured against this time.
+#[test]
+fn confirm_renews_the_time_of_the_lock_file() {
+    let (dir, storage) = storage();
+    let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
+    let mut lock = lock.unwrap().unwrap();
+    // The second time, the byte does not change.
+    for round in 0..2 {
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let file = File::options()
+            .write(true)
+            .open(dir.path().join("locks/writer"));
+        file.unwrap().set_modified(old).unwrap();
+        let before = lock.modified().unwrap();
+        assert!(before <= old, "{round}");
+
+        lock.confirm().unwrap();
+
+        let passed = lock.modified().unwrap().duration_since(before).unwrap();
+        assert!(passed > Duration::from_secs(3000), "{round}: {passed:?}");
+    }
+    let no_lock = NoLock.modified().unwrap_err();
+    assert_eq!(no_lock.kind(), ErrorKind::ReadOnlyFilesystem);
 }
 
 #[cfg(unix)]

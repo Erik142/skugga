@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use imgtool_format::blob::BlobType;
 use imgtool_format::header::{self, ObjectId, TRAILER_LEN};
@@ -338,6 +339,10 @@ impl Storage for Watching {
         self.inner.sync_published(name)
     }
 
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        self.inner.sync_names(names)
+    }
+
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
         if let (ObjectName::Pack(_), Some(token)) = (name, &self.cancel_on_pack) {
             token.cancel();
@@ -351,6 +356,10 @@ impl Storage for Watching {
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.inner.len(name)
+    }
+
+    fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
+        self.inner.modified(name)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {

@@ -13,6 +13,7 @@ use crate::error::{Error, MissingObject, StorageOp};
 use crate::mem_index::{BlobLocation, MemIndex};
 use crate::repository::{Repository, files};
 use crate::storage::{LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile};
+use crate::tombstones::{Tombstones, UnusableTombstone};
 
 /// An index file that cannot be used.
 #[derive(Debug)]
@@ -183,13 +184,20 @@ impl<'r> BlobReader<'r> {
         })
     }
 
-    /// Also checks which packs exist, so that the index knows what a backup can rely on.
-    pub(crate) fn load_for_writing(repository: &'r Repository) -> Result<Self, Error> {
+    /// Also checks which packs exist and which ones the tombstones list, so that the index knows
+    /// what a backup can rely on. Returns the tombstones that cannot be used too.
+    pub(crate) fn load_for_writing(
+        repository: &'r Repository,
+    ) -> Result<(Self, Vec<UnusableTombstone>), Error> {
         let mut reader = Self::load(repository)?;
         // After the index files, so that every pack they list was already published.
         let packs = files::list_files(repository.storage(), ObjectKind::Pack)?;
         reader.index.confirm_packs(packs);
-        Ok(reader)
+        let tombstones = Tombstones::read(repository)?;
+        reader.index.retire_packs(&tombstones.retired);
+        // An empty directory in place of the repository would have no tombstones.
+        repository.expect_present()?;
+        Ok((reader, tombstones.unusable))
     }
 
     /// Index files that were left out and that no other index supersedes. Blobs that only they
@@ -207,13 +215,15 @@ impl<'r> BlobReader<'r> {
             .map_err(|error| check_still_there(self.repository, error))
     }
 
-    fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {
+    pub(crate) fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {
         let name = ObjectName::Pack(location.pack);
         let mut pack = files::open_file(self.repository.storage(), &name)?;
         read_record(self.repository, pack.as_mut(), location)
     }
 
-    /// Checks that a blob of this type is in a pack that exists with the right length.
+    /// Checks that a blob of this type is in a pack that exists with the right length and that no
+    /// tombstone lists. For a reader that was not [loaded for writing](Self::load_for_writing),
+    /// neither is known.
     pub(crate) fn expect_stored(&self, id: &BlobId, blob_type: BlobType) -> Result<(), Error> {
         self.first_usable(id, |location| self.check_copy(location, blob_type))
             .map_err(|error| check_still_there(self.repository, error))
@@ -227,6 +237,9 @@ impl<'r> BlobReader<'r> {
         // Only asks the storage if the index says that something is wrong.
         if self.index.is_stored(&info.id) {
             return Ok(());
+        }
+        if location.is_retired {
+            return Err(missing_blob(&info.id));
         }
         self.expect_pack(location)
     }
