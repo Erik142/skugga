@@ -91,6 +91,19 @@ fn malformed_payloads_are_corrupt() {
     }
 }
 
+/// With an unknown tag, so that no later check refuses the flags.
+#[test]
+fn reserved_flags_of_an_unknown_section_are_corrupt() {
+    for flags in [2, 3] {
+        let mut bytes = payload(&[(UNKNOWN_OPTIONAL, b"")]);
+        bytes[2] = flags;
+        let expected = FormatError::Corrupt {
+            detail: "reserved section flag is set",
+        };
+        assert_eq!(parse(&bytes), Err(expected), "flags {flags}");
+    }
+}
+
 #[test]
 fn section_count_limit_is_inclusive() {
     assert_eq!(
