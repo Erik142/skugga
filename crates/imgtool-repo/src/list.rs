@@ -67,6 +67,8 @@ impl Repository {
             valid: Vec::new(),
             damaged: Vec::new(),
         };
+        // Listed first, so that the check in `manifest_ids` covers this listing too.
+        let linked = self.linked_damage()?;
         for id in self.manifest_ids()? {
             let file = ObjectName::Manifest(id);
             let result = self.manifest(&id).map_err(|error| blame_file(self, error));
@@ -78,7 +80,7 @@ impl Repository {
                 }),
             }
         }
-        list.damaged.extend(self.linked_damage()?);
+        list.damaged.extend(linked);
         list.valid
             .sort_by_key(|backup| (backup.info.created, backup.id));
         Ok(list)
@@ -118,8 +120,9 @@ impl Repository {
         }
         let prefix = prefix.to_ascii_lowercase();
         let _lock = self.lock_for_reading()?;
-        let mut ids = self.manifest_ids()?;
-        ids.extend(self.linked_manifest_ids()?);
+        // Listed first, so that the check in `manifest_ids` covers this listing too.
+        let mut ids = self.linked_manifest_ids()?;
+        ids.extend(self.manifest_ids()?);
         let ids = ids.into_iter();
         let mut found: Vec<_> = ids
             .filter(|id| id.to_string().starts_with(&prefix))
