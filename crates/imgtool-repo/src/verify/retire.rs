@@ -6,7 +6,7 @@ use imgtool_format::header::ObjectId;
 
 use super::{DamagedObject, EntryKey, Extent, Verifier, VerifyReport};
 use crate::cancel::CancelToken;
-use crate::error::Error;
+use crate::error::{Error, Interrupted};
 use crate::removal::{Undeleted, WriterLock, remove_tombstones};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
@@ -39,6 +39,15 @@ impl Repository {
     /// manifest, index file or tombstone has a higher minor version than this program writes.
     /// Cancelling has no effect once everything was read.
     pub fn retire_damaged(&self, cancel: &CancelToken) -> Result<RetireReport, Error> {
+        self.retire_damaged_reporting(cancel).map_err(|it| it.error)
+    }
+
+    /// Like [`retire_damaged`](Self::retire_damaged), but a failure after everything was read
+    /// comes with what was found and done.
+    pub fn retire_damaged_reporting(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<RetireReport, Interrupted<RetireReport>> {
         // From now on, no other process writes or deletes a tombstone.
         let mut writer = WriterLock::take(self)?;
         let _readers = self.lock_for_reading()?;
@@ -47,6 +56,30 @@ impl Repository {
         let verifier = self.check(&[], Extent::EveryCopy, cancel)?;
         cancel.check()?;
 
+        let mut done = Done::default();
+        let outcome = self.retire_and_delete(&mut writer, (&verifier, tombstones), &mut done);
+        let report = RetireReport {
+            verified: verifier.into_report(),
+            retired: done.retired,
+            deleted: done.deleted,
+            undeleted: done.undeleted,
+        };
+        match outcome {
+            Ok(()) => Ok(report),
+            Err(error) => {
+                let has_news = !report.verified.findings.is_empty() || !report.retired.is_empty();
+                let report = has_news.then(|| Box::new(report));
+                Err(Interrupted { error, report })
+            }
+        }
+    }
+
+    fn retire_and_delete(
+        &self,
+        writer: &mut WriterLock,
+        (verifier, tombstones): (&Verifier<'_>, Tombstones),
+        done: &mut Done,
+    ) -> Result<(), Error> {
         let damaged = match verifier.has_read_everything() {
             true => damaged_files(tombstones.unusable),
             false => Vec::new(),
@@ -59,17 +92,23 @@ impl Repository {
             retired.dedup();
         }
         retired.retain(|pack| !tombstones.retired.contains(pack));
-        publish_tombstones(self, &mut writer, &retired)?;
-        let mut deleted = damaged;
-        let undeleted = remove_tombstones(self, &mut writer, &deleted)?;
-        deleted.retain(|file| undeleted.iter().all(|it| it.file != *file));
-        Ok(RetireReport {
-            verified: verifier.into_report(),
-            retired,
-            deleted,
-            undeleted,
-        })
+        publish_tombstones(self, writer, &retired)?;
+        done.retired = retired;
+        done.undeleted = remove_tombstones(self, writer, &damaged)?;
+        done.deleted = damaged;
+        let left = &done.undeleted;
+        done.deleted
+            .retain(|file| left.iter().all(|it| it.file != *file));
+        Ok(())
     }
+}
+
+/// What `--retire-damaged` has changed.
+#[derive(Default)]
+struct Done {
+    retired: Vec<ObjectId>,
+    deleted: Vec<ObjectName>,
+    undeleted: Vec<Undeleted>,
 }
 
 /// The tombstones that are damaged. One that could not be read may be intact, and stays.

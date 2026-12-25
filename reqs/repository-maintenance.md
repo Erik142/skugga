@@ -113,6 +113,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 | Another writer is active | `Locked` within 1 s for forget, prune and `--retire-damaged`; plain verify runs |
 | A restore or verify is running | Forget: `Locked`. Prune: sweep skipped |
 | Storage full during prune | `StorageFull`; packs already swept stay deleted, nothing more is; backups intact |
+| Prune or `--retire-damaged` fails after it found or deleted something | The report up to then is printed, then the failure. Exit code 3 if damage was found, with the failure as a warning; otherwise that of the failure |
 | Tombstone damaged or unreadable | Verify: reported as damage. Prune: BR-03. Backup: FR-29 |
 | Live blob only in a missing or truncated pack | Prune stops (FR-15). The user forgets the backup, or backs up a source that still has the data |
 | Repository vanishes | `Storage`; nothing more is deleted |

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use imgtool_format::header::ObjectId;
 
 use crate::cancel::CancelToken;
-use crate::error::{Error, StorageOp};
+use crate::error::{Error, Interrupted, StorageOp};
 pub use crate::removal::Undeleted;
 use crate::removal::WriterLock;
 use crate::repository::{Repository, files};
@@ -55,6 +55,20 @@ pub struct PruneReport {
     pub damaged: Vec<DamagedPack>,
     /// Tombstones that could not be used. They stay, and nothing that only they list is deleted.
     pub unusable_tombstones: Vec<UnusableTombstone>,
+    /// Set if a run could not finish and could not tell which backups are incomplete, so that
+    /// those of the damaged packs are unknown.
+    pub is_affected_unknown: bool,
+}
+
+impl PruneReport {
+    fn has_something_to_tell(&self) -> bool {
+        !(self.deleted.is_empty()
+            && self.retired.is_empty()
+            && self.repacked.is_empty()
+            && self.damaged.is_empty()
+            && self.undeleted.is_empty()
+            && self.unusable_tombstones.is_empty())
+    }
 }
 
 /// A pack in which something is damaged. Only what had to be read was checked.
@@ -81,6 +95,14 @@ impl Repository {
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
     pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
+        self.prune_reporting(cancel).map_err(|it| it.error)
+    }
+
+    /// Like [`prune`](Self::prune), but a failure comes with what was found and deleted before it.
+    pub fn prune_reporting(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<PruneReport, Interrupted<PruneReport>> {
         self.prune_as(Mode::Real, cancel)
     }
 
@@ -88,10 +110,14 @@ impl Repository {
     /// locks. Takes the same locks, reads the same blobs and fails for the same reasons, except
     /// those that only writing has, such as a full storage.
     pub fn prune_dry_run(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
-        self.prune_as(Mode::Dry, cancel)
+        self.prune_as(Mode::Dry, cancel).map_err(|it| it.error)
     }
 
-    fn prune_as(&self, mode: Mode, cancel: &CancelToken) -> Result<PruneReport, Error> {
+    fn prune_as(
+        &self,
+        mode: Mode,
+        cancel: &CancelToken,
+    ) -> Result<PruneReport, Interrupted<PruneReport>> {
         let mut writer = WriterLock::take(self)?;
         let backups = self.manifest_ids()?;
         expect_regular_manifests(self)?;
@@ -104,12 +130,8 @@ impl Repository {
                 .map_err(|source| Error::storage(StorageOp::Remove, source))?;
         }
         let mut pruner = Pruner::mark(self, backups, (mode, cancel))?;
-        pruner.make_durable()?;
-        pruner.sweep(&mut writer)?;
-        let to_empty = pruner.check_packs_to_empty()?;
-        pruner.retire_useless_packs(&mut writer)?;
-        pruner.repack(&mut writer, to_empty)?;
-        pruner.into_report()
+        let outcome = pruner.run(&mut writer);
+        pruner.finish(outcome)
     }
 }
 
@@ -176,6 +198,15 @@ impl<'r> Pruner<'r> {
         })
     }
 
+    /// Everything after the mark.
+    fn run(&mut self, writer: &mut WriterLock) -> Result<(), Error> {
+        self.make_durable()?;
+        self.sweep(writer)?;
+        let to_empty = self.check_packs_to_empty()?;
+        self.retire_useless_packs(writer)?;
+        self.repack(writer, to_empty)
+    }
+
     /// Makes durable what others have done: a crash must neither bring back a backup after what
     /// it needs is gone, nor undo a file because of which others are deleted.
     fn make_durable(&self) -> Result<(), Error> {
@@ -226,9 +257,18 @@ impl<'r> Pruner<'r> {
         waiting.map(|(_, len)| len).sum()
     }
 
-    fn into_report(mut self) -> Result<PruneReport, Error> {
+    /// The report, or the failure of the run with it.
+    fn finish(
+        mut self,
+        outcome: Result<(), Error>,
+    ) -> Result<PruneReport, Interrupted<PruneReport>> {
         self.report.bytes_waiting = self.bytes_waiting();
-        let mut affected = self.affected_backups()?;
+        // Naming the backups needs the storage, which may be what failed.
+        let (mut affected, unnamed) = match self.affected_backups() {
+            Ok(affected) => (affected, None),
+            Err(error) => (BTreeMap::new(), Some(error)),
+        };
+        self.report.is_affected_unknown = unnamed.is_some();
         let damage = std::mem::take(&mut self.copies.damage).into_iter();
         let damaged = damage.map(|(pack, error)| DamagedPack {
             pack,
@@ -238,6 +278,13 @@ impl<'r> Pruner<'r> {
         self.report.damaged = damaged.collect();
         self.report.retired.sort_unstable();
         self.report.unusable_tombstones = self.tombstones.unusable;
-        Ok(self.report)
+        match outcome.err().or(unnamed) {
+            None => Ok(self.report),
+            Some(error) => {
+                let has_news = self.report.has_something_to_tell();
+                let report = has_news.then(|| Box::new(self.report));
+                Err(Interrupted { error, report })
+            }
+        }
     }
 }

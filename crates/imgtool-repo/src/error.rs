@@ -145,3 +145,20 @@ pub enum StorageOp {
     Lock,
     ConfirmLock,
 }
+
+/// A run that could not finish, with what it had found and done by then.
+#[derive(Debug)]
+pub struct Interrupted<R> {
+    pub error: Error,
+    /// `None` if there was nothing to tell.
+    pub report: Option<Box<R>>,
+}
+
+impl<R> From<Error> for Interrupted<R> {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            report: None,
+        }
+    }
+}

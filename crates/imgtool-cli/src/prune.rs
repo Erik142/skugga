@@ -9,7 +9,7 @@ use imgtool_repo::rebuild::RebuildReport;
 use imgtool_repo::storage::ObjectName;
 use imgtool_repo::{Error, Repository};
 
-use crate::failure::Failure;
+use crate::failure::{Failure, reported};
 use crate::output::{Results, settle};
 use crate::text::{escape, with_causes};
 use crate::verify::{print_damage, warn_of_damage};
@@ -29,7 +29,7 @@ pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(
         let written = out.finish().map_err(Failure::from);
         return settle(Failure::unless_intact(&causes), written);
     }
-    let report = repository.prune(&cancel)?;
+    let (report, failed) = reported(repository.prune_reporting(&cancel))?;
     let undeleted = report.undeleted.len();
     let mut out = Results::new(out);
     let causes = print_prune_report(&mut out, report)?;
@@ -37,7 +37,11 @@ pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(
         done: "the repository was pruned",
         source,
     });
-    settle(Failure::unless_done(&causes, undeleted), written)
+    let verdict = match failed {
+        None => Failure::unless_done(&causes, undeleted),
+        Some(error) => Failure::after(&causes, error),
+    };
+    settle(verdict, written)
 }
 
 /// Returns what makes the command fail.
@@ -58,7 +62,7 @@ fn print_prune_report(
     print_undeleted(out, &report.undeleted)?;
     for damaged in report.damaged {
         let object = ObjectName::Pack(damaged.pack);
-        if damaged.backups.is_empty() {
+        if damaged.backups.is_empty() && !report.is_affected_unknown {
             warn_of_damage(&object, &damaged.error);
             continue;
         }

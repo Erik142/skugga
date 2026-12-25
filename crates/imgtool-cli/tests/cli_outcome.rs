@@ -106,3 +106,77 @@ fn newer_backup_is_not_called_damaged() {
         assert!(!run.stderr.contains("damaged"), "{run:?}");
     }
 }
+
+/// Runs a command while nothing can be published in `tombstones/`.
+#[cfg(unix)]
+fn without_tombstones(workspace: &Workspace, args: &[&str]) -> Run {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = workspace.repo().join("tombstones");
+    fs::create_dir_all(&directory).unwrap();
+    let mode = |mode| fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let run = match args {
+        [command] => workspace.run([command]),
+        [command, flag] => workspace.run([command, flag]),
+        _ => unreachable!(),
+    };
+    mode(0o700);
+    run
+}
+
+/// The only pack with data of the only backup.
+#[cfg(unix)]
+fn largest_pack(workspace: &Workspace) -> std::path::PathBuf {
+    let directories = fs::read_dir(workspace.repo().join("packs")).unwrap();
+    let packs = directories.flat_map(|it| fs::read_dir(it.unwrap().path()).unwrap());
+    let packs = packs.map(|it| it.unwrap().path());
+    packs
+        .max_by_key(|it| fs::metadata(it).unwrap().len())
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn late_failure_does_not_hide_damage() {
+    let (workspace, backup) = one_backup();
+    let pack = largest_pack(&workspace);
+    let mut bytes = fs::read(&pack).unwrap();
+    bytes[1000] ^= 1;
+    fs::write(&pack, bytes).unwrap();
+
+    let run = without_tombstones(&workspace, &["verify", "--retire-damaged"]);
+
+    assert_eq!(run.code, Some(3), "{run:?}");
+    let affected = format!("affected backup: {backup}");
+    assert!(run.stdout.contains(&affected), "{run:?}");
+    assert!(run.stderr.contains("Publish failed"), "{run:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn late_failure_of_prune_says_what_was_deleted() {
+    use std::time::{Duration, SystemTime};
+
+    let (workspace, first) = one_backup();
+    let other = images::Image::new(&[images::noise(2, 3 * support::CHUNK)]).bytes;
+    let other = workspace.file("other.img", &other);
+    workspace.run([&"backup", &other]).succeeded();
+    workspace.run([&"forget", &first, &"--yes"]).succeeded();
+    workspace.run([&"prune"]).succeeded();
+    let long_ago = SystemTime::now() - Duration::from_secs(73 * 3600);
+    for file in fs::read_dir(workspace.repo().join("tombstones")).unwrap() {
+        let file = fs::File::options().write(true).open(file.unwrap().path());
+        file.unwrap().set_modified(long_ago).unwrap();
+    }
+    // A leftover pack, which needs a new tombstone after the sweep.
+    let leftover = workspace.repo().join("packs/00");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join(format!("{}.pack", "00".repeat(16))), b"x").unwrap();
+
+    let run = without_tombstones(&workspace, &["prune"]);
+
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("deleted packs: 1"), "{run:?}");
+    assert!(run.stderr.contains("Publish failed"), "{run:?}");
+}

@@ -10,7 +10,7 @@ use imgtool_repo::verify::{RetireReport, VerifyOptions, VerifyReport};
 use imgtool_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
-use crate::failure::Failure;
+use crate::failure::{Failure, reported};
 use crate::output::{Results, settle};
 use crate::prune::print_undeleted;
 use crate::text::{escape, with_causes};
@@ -47,7 +47,7 @@ pub(crate) fn verify(
 pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     // Ctrl-C ends the process. Damaged tombstones are only deleted after new ones are written.
-    let report = repository.retire_damaged(&CancelToken::default())?;
+    let (report, failed) = reported(repository.retire_damaged_reporting(&CancelToken::default()))?;
     let undeleted = report.undeleted.len();
     let has_written = !report.retired.is_empty() || !report.deleted.is_empty();
     let mut out = Results::new(out);
@@ -59,7 +59,11 @@ pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
         },
         false => source.into(),
     });
-    settle(Failure::unless_done(&causes, undeleted), written)
+    let verdict = match failed {
+        None => Failure::unless_done(&causes, undeleted),
+        Some(error) => Failure::after(&causes, error),
+    };
+    settle(verdict, written)
 }
 
 /// Returns what makes the command fail.
