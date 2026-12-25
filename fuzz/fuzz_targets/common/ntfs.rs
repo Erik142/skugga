@@ -2,8 +2,10 @@
 
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 
-use imgtool_engine::source::BlockSource;
+use imgtool_engine::Error;
+use imgtool_engine::source::{BlockSource, Provenance};
 
 /// Bytes at a position of the source.
 pub struct Piece<'a> {
@@ -47,6 +49,19 @@ impl BlockSource for Sparse<'_> {
             .for_each(|(place, _)| buf[place].fill(self.fill));
         let pieces = self.pieces.iter();
         pieces.for_each(|piece| piece.copy_to(read.clone(), buf));
+        Ok(())
+    }
+
+    /// Nothing else can reach the pieces.
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance::IMAGE_FILE
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
     }
 }
