@@ -84,7 +84,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
   1. Mark, with all checks of FR-15.
   2. Sweep: delete the packs that BR-01 allows; publish an index without them; delete superseded index files and used-up tombstones.
   3. Write tombstones for dead packs that have none, and for packs in which this run read a bad copy of a blob that has an intact one (FR-18). The latter are marked before anything is copied, so an interrupted prune does not forget the bad copy.
-  4. Repack: publish the new packs, then an index that lists them, then tombstones for the emptied packs.
+  4. Repack, in batches of about one new pack each: publish the new packs, then an index that lists them, then tombstones for the packs that the batch emptied, then the next batch. A storage that fills up keeps what was emptied by then, so that later prunes can delete it.
 
   Packs are deleted before the new index is written, so that a full repository can be freed. That is safe because an index that lists every kept copy is durable already, and readers skip copies in packs that are gone.
 - BR-09: Verify lists manifests first, then loads indexes, then lists packs. A backup publishes in the opposite order, so everything a listed manifest needs is found. Backups that finish later are not covered. Packs without an index are not damage.

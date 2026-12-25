@@ -1,6 +1,6 @@
 //! Copying what is needed out of packs that are to be deleted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use imgtool_format::blob::BlobRecord;
 use imgtool_format::header::ObjectId;
@@ -14,19 +14,59 @@ use crate::removal::WriterLock;
 use crate::session::SessionOptions;
 use crate::storage::ObjectName;
 
+/// Packs that are emptied together, and the kept copies in them.
+#[derive(Default)]
+struct Batch {
+    packs: Vec<ObjectId>,
+    keys: Vec<EntryKey>,
+    /// The stored bytes of the kept copies.
+    len: u64,
+}
+
 impl Pruner<'_> {
-    /// Copies the kept copies out of these packs, and then lists the packs in a tombstone.
+    /// Copies the kept copies out of these packs, and then lists the packs in a tombstone. That
+    /// is done for one new pack's worth of copies at a time, so that a storage that fills up
+    /// keeps what was emptied by then, and later prunes can delete it.
     pub(super) fn repack(
         &mut self,
         writer: &mut WriterLock,
         packs: BTreeSet<ObjectId>,
     ) -> Result<(), Error> {
-        if self.mode == Mode::Real {
-            self.copy_kept(&packs)?;
+        for Batch { packs, keys, .. } in self.batches(packs) {
+            self.copy(&keys)?;
+            self.retire(writer, packs.clone())?;
+            self.report.repacked.extend(packs);
         }
-        self.retire(writer, packs.iter().copied().collect())?;
-        self.report.repacked.extend(packs);
         Ok(())
+    }
+
+    /// Splits the packs so that the kept copies of each part fill about one new pack. Decided
+    /// before anything is copied, because copying adds to the index.
+    fn batches(&self, packs: BTreeSet<ObjectId>) -> Vec<Batch> {
+        let target = u64::from(self.repository.config().target_pack_size());
+        let mut kept = BTreeMap::<_, Vec<_>>::new();
+        for key in self.copies.kept_in(&packs) {
+            kept.entry(self.copies.index.location(key).pack)
+                .or_default()
+                .push(key);
+        }
+        let mut batches = Vec::<Batch>::new();
+        for pack in packs {
+            let is_full = batches.last().is_none_or(|batch| batch.len >= target);
+            batches.extend(is_full.then(Batch::default));
+            let of_pack = kept.remove(&pack).unwrap_or_default();
+            let batch = batches
+                .last_mut()
+                .expect("one was just added if there was none");
+            batch.len += of_pack.iter().map(|&key| self.stored_len(key)).sum::<u64>();
+            batch.packs.push(pack);
+            batch.keys.extend(of_pack);
+        }
+        batches
+    }
+
+    fn stored_len(&self, key: EntryKey) -> u64 {
+        self.copies.index.location(key).entry.info.stored_len.into()
     }
 
     /// Finds the packs to be emptied, and reads all kept copies in them. A bad copy is replaced by
@@ -63,12 +103,16 @@ impl Pruner<'_> {
         usage.has_kept && !usage.has_lost && is_unwanted
     }
 
-    /// Records are copied as they are stored, in the order in which they are stored.
-    fn copy_kept(&mut self, packs: &BTreeSet<ObjectId>) -> Result<(), Error> {
+    /// Records are copied as they are stored, in the order in which they are stored. The new
+    /// packs and the index that lists them are durable when this returns.
+    fn copy(&mut self, keys: &[EntryKey]) -> Result<(), Error> {
+        if self.mode == Mode::Dry {
+            return Ok(());
+        }
         let interval = SessionOptions::default().index_interval;
         let mut writer = PackWriter::new(self.repository, interval).durable();
         let chunk_size = self.repository.config().chunk_size();
-        for key in self.copies.kept_in(packs) {
+        for &key in keys {
             self.cancel.check()?;
             let record = self.copies.checked_record(key)?;
             let name = ObjectName::Pack(self.copies.index.location(key).pack);

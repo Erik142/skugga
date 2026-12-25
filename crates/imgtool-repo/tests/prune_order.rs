@@ -24,7 +24,8 @@ enum Step {
 }
 use Step::*;
 
-/// Dead packs get their tombstones before the repack, and the emptied ones after it.
+/// Dead packs get their tombstones before the repack, and the emptied ones after it. The repack
+/// works in batches of new packs, each with its index; see [`is_in_order`].
 const ORDER: [Step; 8] = [
     DeletePacks,
     PublishIndex,
@@ -104,12 +105,27 @@ impl Follower {
     }
 }
 
+/// Whether these are the steps of [`ORDER`], with its last three once for each batch of the repack.
+/// A batch whose packs all had a tombstone already writes none.
+fn is_in_order(steps: &[Step]) -> bool {
+    let Some(mut rest) = steps.strip_prefix(&ORDER[..5]) else {
+        return false;
+    };
+    let mut marks = 0;
+    while let Some(next) = rest.strip_prefix(&ORDER[5..7]) {
+        let marked = next.strip_prefix(&ORDER[7..]);
+        marks += usize::from(marked.is_some());
+        rest = marked.unwrap_or(next);
+    }
+    rest.is_empty() && marks > 0
+}
+
 /// Checks the order of the steps, and that each is durable before the next one starts.
 fn check_order(log: &[Op]) -> Result<(), String> {
     let mut follower = Follower::default();
     log.iter().try_for_each(|op| follower.follow(op))?;
     follower.expect_durable()?;
-    match follower.steps == ORDER {
+    match is_in_order(&follower.steps) {
         true => Ok(()),
         false => Err(format!("{:?}", follower.steps)),
     }

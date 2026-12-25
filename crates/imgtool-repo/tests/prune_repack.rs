@@ -230,6 +230,37 @@ fn full_storage_during_repack_keeps_backups() {
     }
 }
 
+/// The packs whose needed blobs fit into one new pack are dealt with before the next are copied,
+/// so that a repository with little room gets smaller, run by run.
+#[test]
+fn full_storage_during_repack_keeps_what_was_repacked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repository = create(root, 3 * CHUNK_SIZE);
+    let chunks = noise_chunks(0..12);
+    let first = back_up(&repository, "", &chunks).unwrap();
+    // One chunk of each pack is still needed.
+    let needed: Vec<_> = chunks.iter().step_by(3).cloned().collect();
+    let second = back_up(&repository, "", &needed).unwrap();
+    repository.forget(&[first]).unwrap();
+    let sources = sorted([0, 3, 6, 9].map(|seed| packs_of_chunk(root, seed)).concat());
+    let (repository, faults) = open_logged(root);
+    // Room for one new pack, but not for two.
+    faults.full_at(ObjectKind::Pack, u64::from(3 * CHUNK_SIZE) + 30_000);
+
+    let result = prune(&repository);
+
+    assert!(matches!(result, Err(Error::StorageFull)), "{result:?}");
+    let listed = tombstones(root, &repository).concat();
+    let emptied = sources.iter().filter(|pack| listed.contains(pack)).count();
+    assert_eq!(emptied, 3, "{listed:?}");
+    let repository = Repository::open(root).unwrap();
+    assert!(read_chunks(&repository, &second).unwrap() == needed);
+    prune_until_quiet(root);
+    assert!(sources.iter().all(|pack| !pack_ids(root).contains(pack)));
+    assert!(read_chunks(&repository, &second).unwrap() == needed);
+}
+
 /// Prunes a repository with a lost chunk, whose map is copied to a new pack. The old copy of the
 /// map is damaged before call `damage_at` of the storage. Returns the number of calls.
 fn prune_while_the_map_decays(damage_at: usize) -> usize {
