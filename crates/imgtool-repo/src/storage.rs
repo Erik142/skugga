@@ -14,6 +14,20 @@ use imgtool_format::header::ObjectId;
 
 pub use local::LocalStorage;
 
+/// Accepts that a leftover in `tmp/` stays because somebody holds it open or may not remove it.
+/// Its name is random, so it is in nobody's way.
+fn leave_if_held(removed: io::Result<()>) -> io::Result<()> {
+    /// `ERROR_SHARING_VIOLATION` on Windows.
+    const SHARING_VIOLATION: i32 = 32;
+    removed.or_else(|error| {
+        let is_held = matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy
+        ) || cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION);
+        if is_held { Ok(()) } else { Err(error) }
+    })
+}
+
 /// A kind of file that a repository can hold many of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -130,7 +144,8 @@ pub trait Storage: fmt::Debug + Send + Sync {
     /// also hold files with other names must remove them as well.
     fn clear_tmp(&self) -> io::Result<()> {
         let files = self.list(ObjectKind::Tmp)?;
-        files.iter().try_for_each(|file| self.remove(&file.name))
+        let mut files = files.iter();
+        files.try_for_each(|file| leave_if_held(self.remove(&file.name)))
     }
 
     /// Takes a lock without waiting. Returns `None` if another holder prevents it.

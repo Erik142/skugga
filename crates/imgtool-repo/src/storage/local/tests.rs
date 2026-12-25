@@ -223,3 +223,52 @@ fn modification_time_is_that_of_the_last_write() {
     let missing = storage.modified(&name).unwrap_err();
     assert_eq!(missing.kind(), ErrorKind::NotFound);
 }
+
+/// Readers hold no lock against whoever deletes tombstones.
+#[test]
+fn file_deleted_while_listing_is_left_out() {
+    let (dir, storage) = storage();
+    put(&dir, &format!("tombstones/{HEX}.tomb"));
+    let candidates = storage.candidates(ObjectKind::Tombstone).unwrap();
+    fs::remove_file(dir.path().join(format!("tombstones/{HEX}.tomb"))).unwrap();
+
+    let listed = storage.described(candidates, ObjectKind::Tombstone);
+
+    assert!(listed.unwrap().is_empty());
+}
+
+/// Fails if a change drops or misroutes a flush, which nothing else would notice.
+#[cfg(unix)]
+#[test]
+fn every_step_that_promises_durability_flushes() {
+    use super::flush::log;
+    let (dir, storage) = storage();
+    let name = ObjectName::Index(ID);
+    let path = dir.path().join(name.to_string());
+
+    let mut tmp = storage.create_tmp(&ID).unwrap();
+    log::clear();
+    tmp.sync().unwrap();
+    assert!(log::contains(
+        &dir.path().join(ObjectName::Tmp(ID).to_string())
+    ));
+    drop(tmp);
+    storage.publish(&ID, &name).unwrap();
+
+    log::clear();
+    storage.sync_published(&name).unwrap();
+    assert!(log::contains(&path));
+
+    log::clear();
+    storage.sync_names(&[name]).unwrap();
+    assert!(log::contains(&dir.path().join("index")));
+    assert!(log::contains(dir.path()));
+
+    log::clear();
+    let mut lock = storage
+        .lock(LockName::Writer, LockMode::Exclusive)
+        .unwrap()
+        .unwrap();
+    lock.confirm().unwrap();
+    assert!(log::contains(&dir.path().join("locks/writer")));
+}

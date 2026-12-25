@@ -46,7 +46,7 @@ mod unix {
 
     /// Makes the names of the entries durable.
     pub(in super::super) fn sync_directory(path: &Path) -> io::Result<()> {
-        File::open(path)?.sync_all()
+        super::super::flush::flush(&File::open(path)?)
     }
 }
 

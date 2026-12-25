@@ -142,7 +142,7 @@ impl LockHandle for HeldLock {
         expect_lock_file(file, MAX_WRITER_LOCK_LEN)?;
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&[0])?;
-        file.sync_all()
+        super::flush::flush(file)
     }
 
     fn modified(&self) -> io::Result<SystemTime> {

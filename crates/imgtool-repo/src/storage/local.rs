@@ -1,5 +1,6 @@
 //! Storage in a directory: a local disk, a mounted share or a UNC path.
 
+mod flush;
 mod lock;
 mod platform;
 
@@ -11,9 +12,11 @@ use std::time::SystemTime;
 
 use imgtool_format::header::ObjectId;
 
+use flush::{flush, name_path};
+
 use super::{
     ListedObject, LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile, Storage,
-    TmpFile,
+    TmpFile, leave_if_held,
 };
 use crate::error::{Error, StorageOp};
 
@@ -150,11 +153,23 @@ impl LocalStorage {
     fn named(&self, kind: ObjectKind) -> io::Result<Vec<(ObjectName, Metadata)>> {
         // A share that disappeared must not look like a repository without files.
         fs::metadata(&self.root)?;
-        let candidates = self.candidates(kind)?.into_iter();
+        self.described(self.candidates(kind)?, kind)
+    }
+
+    /// Those of the entries that are still there and whose names match.
+    fn described(
+        &self,
+        candidates: Vec<DirEntry>,
+        kind: ObjectKind,
+    ) -> io::Result<Vec<(ObjectName, Metadata)>> {
+        let candidates = candidates.into_iter();
         let named = candidates.filter_map(|entry| Some((self.identify(&entry, kind)?, entry)));
-        named
-            .map(|(name, entry)| Ok((name, entry.metadata()?)))
-            .collect()
+        let described = named.filter_map(|(name, entry)| match entry.metadata() {
+            // Deleted after the directory was read, which readers cannot prevent.
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            metadata => Some(name_path(metadata, &entry.path()).map(|metadata| (name, metadata))),
+        });
+        described.collect()
     }
 
     /// Returns `None` if the name of the entry does not match.
@@ -182,15 +197,20 @@ fn entries(directory: &Path) -> io::Result<Vec<DirEntry>> {
     }
     match fs::read_dir(directory) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        result => result?.collect(),
+        result => name_path(result.and_then(Iterator::collect), directory),
     }
 }
 
-/// The entries of the directories below `packs/`.
+/// The entries of the directories below `packs/`. Others that are there, such as what a NAS
+/// keeps about its files, are not opened.
 fn pack_entries(packs: &Path) -> io::Result<Vec<DirEntry>> {
     let mut found = Vec::new();
     for directory in entries(packs)? {
-        if directory.file_type()?.is_dir() {
+        let is_ours = directory.file_name().to_str().is_some_and(|name| {
+            let is_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            name.len() == 2 && name.bytes().all(is_hex)
+        });
+        if is_ours && directory.file_type()?.is_dir() {
             found.extend(entries(&directory.path())?);
         }
     }
@@ -234,8 +254,8 @@ impl Storage for LocalStorage {
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         let path = self.path(&ObjectName::Tmp(*id));
         self.create_parents(&path)?;
-        let file = self.write_options().create_new(true).open(path)?;
-        Ok(Box::new(file))
+        let file = self.write_options().create_new(true).open(&path);
+        Ok(Box::new(name_path(file, &path)?))
     }
 
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
@@ -246,15 +266,17 @@ impl Storage for LocalStorage {
         match fs::symlink_metadata(&target) {
             Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return name_path(Err(error), &target),
         }
-        fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target)
+        let renamed = fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target);
+        name_path(renamed, &target)
     }
 
     fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
         // Flushing needs write access on Windows; the content is not modified.
-        let file = OpenOptions::new().write(true).open(self.path(name))?;
-        file.sync_all()
+        let path = self.path(name);
+        let file = OpenOptions::new().write(true).open(&path);
+        name_path(file.and_then(|file| flush(&file)), &path)
     }
 
     fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
@@ -263,11 +285,12 @@ impl Storage for LocalStorage {
         let mut inside = directories.iter().filter(|dir| **dir != self.root);
         inside.try_for_each(|dir| is_directory(dir).map(drop))?;
         let mut directories = directories.iter();
-        directories.try_for_each(|dir| platform::sync_directory(dir))
+        directories.try_for_each(|dir| name_path(platform::sync_directory(dir), dir))
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
-        Ok(Box::new(File::open(self.path(name))?))
+        let path = self.path(name);
+        Ok(Box::new(name_path(File::open(&path), &path)?))
     }
 
     fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>> {
@@ -292,37 +315,41 @@ impl Storage for LocalStorage {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 // The file is not gone if only the place that a link leads to is.
                 self.refuse_links_above(&path)?;
-                Err(error)
+                name_path(Err(error), &path)
             }
-            result => Ok(result?.len()),
+            result => Ok(name_path(result, &path)?.len()),
         }
     }
 
     fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
-        fs::metadata(self.path(name))?.modified()
+        let path = self.path(name);
+        name_path(fs::metadata(&path).and_then(|it| it.modified()), &path)
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {
         let path = self.path(name);
         self.refuse_links_above(&path)?;
-        fs::remove_file(path)
+        name_path(fs::remove_file(&path), &path)
     }
 
     fn clear_tmp(&self) -> io::Result<()> {
         // A share that disappeared must not look like a repository without leftovers.
         fs::metadata(&self.root)?;
         let leftovers = entries(&self.root.join("tmp"))?;
-        leftovers.iter().try_for_each(remove_unless_directory)
+        leftovers.iter().try_for_each(|entry| {
+            let removed = leave_if_held(remove_unless_directory(entry));
+            name_path(removed, &entry.path())
+        })
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
-        self.take_lock(name, mode)
+        name_path(self.take_lock(name, mode), &self.root.join("locks"))
     }
 }
 
 impl TmpFile for File {
     fn sync(&mut self) -> io::Result<()> {
-        self.sync_all()
+        flush(self)
     }
 }
 
