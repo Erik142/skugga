@@ -210,6 +210,11 @@ const EXTENT_ROWS: &[Row] = &[
     ("backup twice", NOT_ONE_OF_EACH, |c| {
         c.raw_extents[0] = c.raw_extents[1].clone()
     }),
+    (
+        "backup points elsewhere",
+        "the backup header does not point to the primary",
+        |c| set_in_header(c, 1, ALTERNATE_LBA, 0xDEAD_BEEF),
+    ),
     ("third extent", NOT_ONE_OF_EACH, |c| {
         c.raw_extents.push(c.raw_extents[1].clone())
     }),

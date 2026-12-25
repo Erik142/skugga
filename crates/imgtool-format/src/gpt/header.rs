@@ -55,17 +55,18 @@ impl Header {
     /// Parses the bytes of [`Self::backup_range`], which must agree with this primary header.
     pub fn parse_backup(&self, disk: DiskSize, sector: &[u8]) -> Result<Self, GptError> {
         let backup = Self::parse(disk, TableCopy::Backup, self.alternate_lba, sector)?;
+        let mut table = TableCopy::Both;
         let detail = if backup.common != self.common {
             "the headers disagree"
+        } else if backup.alternate_lba != PRIMARY_LBA {
+            table = TableCopy::Backup;
+            "the backup header does not point to the primary"
         } else if backup.extent.start < self.extent.end {
             "the tables overlap"
         } else {
             return Ok(backup);
         };
-        Err(GptError::Invalid {
-            table: TableCopy::Both,
-            detail,
-        })
+        Err(GptError::Invalid { table, detail })
     }
 
     /// The bytes to keep as a raw extent, in whole sectors: from the start of the disk to the
