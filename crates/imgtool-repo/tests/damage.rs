@@ -212,7 +212,10 @@ fn list_is_sorted_by_creation_time_and_ignores_foreign_names() {
 
     let list = repository.backups().unwrap();
 
-    assert!(list.damaged.is_empty(), "{:?}", list.damaged);
+    // A directory with the name of a manifest is reported, as prune stops at it.
+    let directory = ObjectName::Manifest(ObjectId::from_bytes([0xcd; 16]));
+    let damaged: Vec<_> = list.damaged.iter().map(|damaged| damaged.file).collect();
+    assert_eq!(damaged, [directory], "{:?}", list.damaged);
     let listed: Vec<_> = list.valid.iter().map(|b| (b.info.created, b.id)).collect();
     let expected = [1, 3, 0, 4, 2].map(|i| (times[i], ids[i]));
     assert_eq!(listed, expected);
