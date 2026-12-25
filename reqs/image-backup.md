@@ -29,7 +29,7 @@ Terms: *chunk*, *region*, *blob*, *session* as in [repository-core](repository-c
 - FR-05 [Must]: The system shall replace unused units with zeros before hashing.
 - FR-06 [Must]: When a chunk is already stored, the system shall reference it instead of storing it again.
 - FR-07 [Must]: The system shall produce the same map ids whatever the number of worker threads.
-- FR-08 [Must]: If the size or modification time of the source changes during the run, then the system shall fail without creating a backup.
+- FR-08 [Must]: If the size or modification time of the source changes during the run, or on Unix its change time, then the system shall fail without creating a backup.
 - FR-09 [Must]: If a partition is BitLocker-encrypted, then the system shall fail with `EncryptedVolume` before storing anything.
 - FR-10 [Must]: When cancelled, the system shall return `Cancelled` without creating a backup.
 - FR-11 [Must]: The system shall report progress as phase, bytes done, bytes total and new bytes stored, at most 10 times per second.
@@ -42,7 +42,7 @@ Terms: *chunk*, *region*, *blob*, *session* as in [repository-core](repository-c
 - FR-16 [Must]: When a backup reused chunks, the CLI shall state their number, that they were **not** read again, and the `verify` command that does so.
 - FR-17 [Must]: `imgtool list` shall print each backup's id, creation time in UTC, label, source kind and disk size, and each damaged one with its file name and cause.
 - FR-18 [Must]: The CLI shall use the exit codes of BR-03.
-- FR-19 [Must]: The CLI shall print control characters from images or repositories only in escaped form.
+- FR-19 [Must]: The CLI shall print control characters, invisible characters and bidirectional formatting characters from images or repositories only in escaped form.
 - FR-20 [Should]: The project shall record measurements for chunk sizes of 64 KiB, 256 KiB and 1 MiB (NFR-03).
 
 ### Business Rules

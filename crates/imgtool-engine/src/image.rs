@@ -24,6 +24,9 @@ pub struct ImageFile {
 struct FileState {
     len: u64,
     modified: SystemTime,
+    /// Device, inode and change time. The latter cannot be set back.
+    #[cfg(unix)]
+    status: (u64, u64, i64, i64),
 }
 
 impl ImageFile {
@@ -106,6 +109,12 @@ impl FileState {
         Ok(Self {
             len: metadata.len(),
             modified: metadata.modified()?,
+            #[cfg(unix)]
+            status: {
+                use std::os::unix::fs::MetadataExt;
+                let changed = (metadata.ctime(), metadata.ctime_nsec());
+                (metadata.dev(), metadata.ino(), changed.0, changed.1)
+            },
         })
     }
 }
@@ -176,7 +185,28 @@ mod tests {
         image.check_unchanged().unwrap_err();
         write(&[1, 2, 3], long_ago);
         image.check_unchanged().unwrap_err();
-        write(&[1, 2, 3, 4], long_ago);
+    }
+
+    /// Sync and restore tools can put the modification time back after writing.
+    #[cfg(unix)]
+    #[test]
+    fn detects_a_change_that_keeps_the_modification_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.img");
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let write = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(long_ago).unwrap();
+        };
+        write(&[1, 2, 3, 4]);
+        let image = ImageFile::open(&path).unwrap();
         image.check_unchanged().unwrap();
+        // The change time can have a granularity of some milliseconds.
+        std::thread::sleep(Duration::from_millis(50));
+
+        write(&[4, 3, 2, 1]);
+
+        image.check_unchanged().unwrap_err();
     }
 }
