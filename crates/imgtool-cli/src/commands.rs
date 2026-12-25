@@ -6,9 +6,12 @@ use std::path::Path;
 
 use imgtool_engine::backup::{BackupOptions, Control, backup};
 use imgtool_engine::image::ImageFile;
-use imgtool_engine::progress::Progress;
-use imgtool_engine::report::{Report, Warning};
+use imgtool_engine::progress::{Phase, Progress};
+use imgtool_engine::report::{Report, RestoreReport, Warning};
+use imgtool_engine::restore::restore;
+use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::config::ChunkSize;
+use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::SourceKind;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::{CreateOptions, Repository};
@@ -30,6 +33,19 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
             let label = label.unwrap_or_else(|| file_name(&image));
             let options = BackupOptions { label, sector_size };
             back_up(out, &image, &repo, &options)
+        }
+        Command::Restore {
+            backup,
+            target,
+            repo,
+            overwrite,
+        } => {
+            let existing = if overwrite {
+                Existing::Overwrite
+            } else {
+                Existing::Refuse
+            };
+            restore_file(out, &repo, &backup, (&target, existing))
         }
         Command::List { repo } => list(out, &repo),
     }
@@ -76,6 +92,36 @@ fn back_up(
     })
 }
 
+fn restore_file(
+    out: &mut dyn Write,
+    repo: &Path,
+    prefix: &str,
+    (target, existing): (&Path, Existing),
+) -> Result<(), Failure> {
+    let repository = Repository::open(repo)?;
+    let backup = find_backup(&repository, prefix)?;
+    let mut target = TargetFile::open(target, repo, existing)?;
+    let shown = Cell::new(None);
+    let control = Control {
+        progress: &|progress| show(&progress, &shown),
+        // Ctrl-C ends the process. What that leaves of the target has no valid partition table.
+        cancel: &CancelToken::default(),
+    };
+    let report = restore(&repository, &backup, &mut target, &control)?;
+    print_restore_report(out, &backup, &report)
+        .map_err(|source| Failure::RestoreUnreported { source })
+}
+
+/// The only backup whose id starts with `prefix`.
+fn find_backup(repository: &Repository, prefix: &str) -> Result<ObjectId, Failure> {
+    let matches = repository.backups_with_prefix(prefix)?;
+    match matches[..] {
+        [] => Err(Failure::UnknownBackup),
+        [backup] => Ok(backup),
+        _ => Err(Failure::AmbiguousBackup { matches }),
+    }
+}
+
 /// What a command was doing, for its error message. It names the paths.
 pub(crate) fn context(command: &Command) -> String {
     match command {
@@ -84,29 +130,41 @@ pub(crate) fn context(command: &Command) -> String {
             let (image, repo) = (image.display(), repo.display());
             format!("cannot back up {image} into {repo}")
         }
+        Command::Restore {
+            backup,
+            target,
+            repo,
+            ..
+        } => {
+            let (target, repo) = (target.display(), repo.display());
+            format!("cannot restore backup {backup} from {repo} to {target}")
+        }
         Command::List { repo } => format!("cannot list {}", repo.display()),
     }
 }
 
-/// One line for each new percentage, which keeps logs short.
-fn show(progress: &Progress, shown: &Cell<Option<u128>>) {
+/// One line for each new percentage of a phase, which keeps logs short.
+fn show(progress: &Progress, shown: &Cell<Option<(Phase, u128)>>) {
     let Progress {
+        phase,
         done,
         total,
         new_bytes,
-        ..
     } = *progress;
     let percent = (u128::from(done) * 100)
         .checked_div(u128::from(total))
         .unwrap_or(100);
-    if shown.replace(Some(percent)) == Some(percent) {
+    if shown.replace(Some((phase, percent))) == Some((phase, percent)) {
         return;
     }
-    // Progress that cannot be shown must not stop the backup.
-    let _ = writeln!(
-        io::stderr(),
-        "progress: {percent}% ({done} of {total} bytes), {new_bytes} new bytes"
-    );
+    let reached = format!("{percent}% ({done} of {total} bytes)");
+    let line = match phase {
+        Phase::Store => format!("{reached}, {new_bytes} new bytes"),
+        Phase::Check => format!("checking {reached}"),
+        Phase::Write => format!("writing {reached}"),
+    };
+    // Progress that cannot be shown must not stop the operation.
+    let _ = writeln!(io::stderr(), "progress: {line}");
 }
 
 fn describe(warning: &Warning) -> String {
@@ -136,6 +194,25 @@ fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
         writeln!(
             out,
             "reused chunks were not read again: {reused}; `imgtool verify` checks them"
+        )?;
+    }
+    Ok(())
+}
+
+fn print_restore_report(
+    out: &mut dyn Write,
+    backup: &ObjectId,
+    report: &RestoreReport,
+) -> io::Result<()> {
+    writeln!(out, "restored: {backup}")?;
+    writeln!(out, "bytes written: {}", report.written_bytes)?;
+    writeln!(out, "duration: {:.3} s", report.duration.as_secs_f64())?;
+    for partition in &report.unstored {
+        // The name comes last because it may contain anything.
+        let (number, name) = (partition.number, escape(&partition.name));
+        writeln!(
+            out,
+            "partition {number} was recorded without content and reads as zeros: {name}"
         )?;
     }
     Ok(())

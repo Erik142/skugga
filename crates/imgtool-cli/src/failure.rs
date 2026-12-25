@@ -24,9 +24,21 @@ pub(crate) enum Failure {
         backup: ObjectId,
         source: std::io::Error,
     },
+    #[error("the backup was restored, but reporting it failed")]
+    RestoreUnreported { source: std::io::Error },
+    #[error("no backup has an id that starts like this")]
+    UnknownBackup,
+    #[error("several backups have an id that starts like this: {}", listed(.matches))]
+    AmbiguousBackup { matches: Vec<ObjectId> },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
+}
+
+/// On one line, because line breaks are escaped.
+fn listed(ids: &[ObjectId]) -> String {
+    let ids: Vec<_> = ids.iter().map(ObjectId::to_string).collect();
+    ids.join(", ")
 }
 
 impl From<imgtool_repo::Error> for Failure {
@@ -49,22 +61,31 @@ impl Failure {
         })
     }
 
-    /// The whole message. `context` says what could not be done, so it is left out if the backup
-    /// was created nevertheless.
+    /// The whole message. `context` says what could not be done, so it is left out if it was done
+    /// nevertheless.
     pub(crate) fn message(&self, context: &str) -> String {
         let causes = with_causes(self);
         match self {
-            Self::Unreported { .. } | Self::Engine(Error::Unverified { .. }) => causes,
-            Self::Engine(_) | Self::Output(_) | Self::UnusableBackups { .. } => {
-                format!("{context}: {causes}")
+            Self::Unreported { .. }
+            | Self::RestoreUnreported { .. }
+            | Self::Engine(Error::Unverified { .. }) => causes,
+            Self::Engine(Error::IncompleteTarget { source }) => {
+                let causes = with_causes(source);
+                format!("{context}: the target is incomplete and not usable: {causes}")
             }
+            Self::Engine(_)
+            | Self::Output(_)
+            | Self::UnknownBackup
+            | Self::AmbiguousBackup { .. }
+            | Self::UnusableBackups { .. } => format!("{context}: {causes}"),
         }
     }
 
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Engine(error) => code(error),
-            Self::Output(_) | Self::Unreported { .. } => OTHER,
+            Self::Output(_) | Self::Unreported { .. } | Self::RestoreUnreported { .. } => OTHER,
+            Self::UnknownBackup | Self::AmbiguousBackup { .. } => USAGE,
             Self::UnusableBackups { code, .. } => *code,
         }
     }

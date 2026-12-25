@@ -1115,7 +1115,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_cancel --test restore_progress --test restore_kill --test backup_progress`
 - Gate: host    Risk/notes: an image with many partitions gives many regions to check at a small size.
 
-#### T-42 — Round trips: random images, incremental backups, sparse files          [ ] todo
+#### T-42 — Round trips: random images, incremental backups, sparse files          [x] done
 - Type: slice
 - Requirements: FR-01, FR-02, FR-05
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -1130,7 +1130,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_random --test restore_incremental --test restore_sparse`
 - Gate: host    Risk/notes: for AC-05 use an NTFS volume with free space, or the unoptimised test spends its time on zeros.
 
-#### T-43 — Memory of a restore is bounded          [ ] todo
+#### T-43 — Memory of a restore is bounded          [x] done
 - Type: slice
 - Requirements: NFR-01
 - Agent: implementer    Priority: P1    Size: S    Parallel group: -
@@ -1144,7 +1144,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_memory --test backup_memory -- --nocapture`
 - Gate: host    Risk/notes: zstd's own allocations are not counted. The files are removed afterwards.
 
-#### T-44 — CLI: restore          [ ] todo
+#### T-44 — CLI: restore          [x] done
 - Type: slice
 - Requirements: FR-15, FR-18, FR-19, FR-20
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1162,7 +1162,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Verification: GATE; `cargo test --locked -p imgtool-cli`; `cargo test --locked -p imgtool-repo --test backup_prefix`
 - Gate: host    Risk/notes: ids are random, so the ambiguous case needs a second manifest with a chosen id.
 
-#### T-45 — Documents, inspection and close          [ ] todo
+#### T-45 — Documents, inspection and close          [x] done
 - Type: docs
 - Requirements: NFR-02, NFR-03, spec "Required document changes"
 - Agent: implementer    Priority: P1    Size: S    Parallel group: -

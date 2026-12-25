@@ -1,4 +1,6 @@
-//! Listing valid and damaged backups.
+//! Listing valid and damaged backups, and finding them by the start of their id.
+
+use std::ops::RangeInclusive;
 
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
@@ -7,6 +9,9 @@ use crate::error::Error;
 use crate::reader::{blame_file, check_still_there};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
+
+/// Digits that the start of an id must have to choose a backup, and digits of a whole id.
+const PREFIX_DIGITS: RangeInclusive<usize> = 4..=32;
 
 /// The backups of a repository.
 #[derive(Debug)]
@@ -66,6 +71,29 @@ impl Repository {
         list.valid
             .sort_by_key(|backup| (backup.info.created, backup.id));
         Ok(list)
+    }
+
+    /// The ids of all backups that start with `prefix`, in ascending order. Only the names of the
+    /// manifests are read, so a backup may turn out to be damaged.
+    ///
+    /// Refuses anything but 4 to 32 hex digits, of either case, with [`Error::InvalidArgument`].
+    /// Fails with [`Error::Locked`] while something is being removed.
+    pub fn backups_with_prefix(&self, prefix: &str) -> Result<Vec<ObjectId>, Error> {
+        let is_hex = prefix.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !is_hex || !PREFIX_DIGITS.contains(&prefix.len()) {
+            return Err(Error::InvalidArgument {
+                detail: "a backup is given by 4 to 32 hex digits",
+            });
+        }
+        let prefix = prefix.to_ascii_lowercase();
+        let _lock = self.lock_for_reading()?;
+        let files = files::list_files(self.storage(), ObjectKind::Manifest)?;
+        let ids = files.into_iter().map(|(id, _)| id);
+        let mut found: Vec<_> = ids
+            .filter(|id| id.to_string().starts_with(&prefix))
+            .collect();
+        found.sort_unstable();
+        Ok(found)
     }
 
     /// Reads the manifest of one backup.

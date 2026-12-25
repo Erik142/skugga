@@ -19,7 +19,7 @@ use clap::{Parser, Subcommand};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::gpt::SectorSize;
 
-/// Backs up disk images into a repository.
+/// Backs up disk images into a repository and restores them.
 #[derive(Debug, Parser)]
 #[command(name = "imgtool", bin_name = "imgtool")]
 struct Cli {
@@ -50,6 +50,19 @@ enum Command {
         /// 512 or 4096; only needed if it cannot be detected.
         #[arg(long, value_parser = sector_size)]
         sector_size: Option<u32>,
+    },
+    /// Restore a backup to an image file.
+    Restore {
+        /// The id of the backup, or the first digits of it: at least 4, and no other id may start
+        /// with them.
+        backup: String,
+        /// The image file to create.
+        target: PathBuf,
+        #[arg(long)]
+        repo: PathBuf,
+        /// Replace the target if it exists. Its content is lost even if the restore fails.
+        #[arg(long)]
+        overwrite: bool,
     },
     /// List the backups in a repository.
     List {

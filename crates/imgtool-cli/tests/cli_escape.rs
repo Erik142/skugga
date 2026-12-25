@@ -1,4 +1,5 @@
-//! Control characters are only printed in escaped form (image-backup FR-19).
+//! Control characters are only printed in escaped form (image-backup FR-19), also by
+//! `restore`.
 
 #[path = "../../imgtool-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
@@ -8,6 +9,7 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
+use gpt_builder::{Entry, GptImage, name};
 use support::{Run, Workspace};
 
 /// Escape sequences, line breaks, DEL and a C1 control sequence introducer.
@@ -60,6 +62,41 @@ fn cli_escapes_control_characters() {
         assert_clean(&run);
         assert!(run.stderr.contains("\\u{1b}"), "{run:?}");
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_escapes_partition_names_and_arguments() {
+    let workspace = Workspace::new();
+    let entry = Entry {
+        // Microsoft reserved, which is recorded without content.
+        type_guid: *b"\x16\xE3\xC9\xE3\x5C\x0B\xB8\x4D\x81\x7D\xF9\x2D\xF0\x02\x15\xAE",
+        guid: [2; 16],
+        first_lba: 40,
+        last_lba: 47,
+        attributes: 0,
+        name: name(HOSTILE),
+    };
+    let image = GptImage::new(512, 100, vec![Some(entry)]).build();
+    let image = workspace.file("disk.img", &image);
+    workspace.run([&"init"]).succeeded();
+    let backup = workspace.run([&"backup", &image]).succeeded();
+    let id = backup.field("backup");
+    let target = workspace.repo().with_file_name(HOSTILE);
+
+    let restore = workspace.run([&"restore", &id, &target]).succeeded();
+    assert_clean(&restore);
+    assert_eq!(restore.stdout.lines().count(), 4, "{restore:?}");
+    assert!(restore.stdout.contains(ESCAPED), "{restore:?}");
+
+    // The target exists now, and no id contains such characters.
+    for id in [id, HOSTILE] {
+        let refused = workspace.run([&"restore", &id, &target]);
+        assert_eq!(refused.code, Some(2), "{refused:?}");
+        assert_clean(&refused);
+        assert!(refused.stderr.contains(ESCAPED), "{refused:?}");
+        assert_eq!(refused.stderr.lines().count(), 1, "{refused:?}");
     }
 }
 

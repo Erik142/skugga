@@ -48,10 +48,12 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | Trait | Operations | Implementations |
 |---|---|---|
 | `BlockSource` | `size()`, `read_at(offset, buf)` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
-| `BlockTarget` | `BlockSource` + `write_at`, `flush` | memory, raw image file (M2, regular files only); guarded disk (M3, section 9) |
+| `BlockTarget` | `discard`, `set_len`, `write_at`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
 | `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+
+`BlockTarget` is written from scratch and never read. `discard` empties or creates the target, and an error from it means that the target is as it was. After `set_len`, everything not yet written reads as zeros, so unused and zero chunks are skipped and take no space where the file system supports sparse files.
 
 `Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
 
@@ -80,7 +82,17 @@ Details that are easy to miss:
 - NTFS keeps a backup boot sector in the last sector of the partition, outside the cluster range **[U]**. Everything after the last whole cluster is always treated as used.
 - `pagefile.sys`, `hiberfil.sys`, `swapfile.sys` and VSS diff-area files are allocated clusters but worthless. Their extents are omitted (restored as zeros) and listed in the manifest. A zero-filled `hiberfil.sys` must not trigger a resume attempt **[U]** (M4 boot test). M2 and M3 store them; omission arrives in M4.
 
-**Restore.** To a raw image (M2), the target is a regular file (section 9). To a disk (M3 onwards): check the target (guard, logical sector size equal, size at least the end of the last partition) -> take it offline -> erase the GPT -> write used extents while verifying every chunk hash -> flush -> write the GPT **last** -> flush -> optional read-back verify. An interrupted restore therefore leaves a disk with no partition table, never one that looks complete. On a larger target the backup GPT is moved to the new end; partitions are not resized. A smaller target or a different logical sector size (512 vs 4096) is refused.
+**Restore to a raw image (M2).** The target is a regular file (section 9). The steps, in this order:
+
+1. Open the target without changing it, and take the shared readers lock, which keeps packs from being removed until the end.
+2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`.
+3. Discard the old content or create the file, then set its length.
+4. Write the data chunks, each only after its content matched its id. Flush.
+5. Write the backup table, then the primary table. Flush. Only then report success.
+
+Up to the end of step 2, any failure or cancel leaves the target as it was, so a damaged backup never costs an existing file. After that, a failure is reported as `IncompleteTarget` (section 6), and the file stays: the tool never deletes a target. Until step 5 it has no valid table. An interruption between the two table writes can leave a valid backup table, but no primary one. Once step 5 has begun, a cancel has no effect. Repeating the restore with overwriting completes it.
+
+**Restore to a disk (M3 onwards).** The checks of step 2 come first here too. Then: check the target (guard, logical sector size equal, size at least the end of the last partition) -> take it offline -> erase the GPT -> write used extents while verifying every chunk hash -> flush -> write the GPT **last** -> flush -> optional read-back verify. An interrupted restore therefore leaves a disk with no partition table, never one that looks complete. On a larger target the backup GPT is moved to the new end; partitions are not resized. A smaller target or a different logical sector size (512 vs 4096) is refused.
 
 **Clone.** The same source side, writing straight to the target with no repository.
 
@@ -104,7 +116,8 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
+- `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
 - CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
@@ -163,7 +176,18 @@ The grace period protects against the one case locks cannot: a writer whose SMB 
 
 ## 9. Physical-disk write guard
 
-In M2 there is no disk writing at all: the raw-image writer only creates or writes regular files and refuses anything else, including device nodes. The guard below arrives in M3 with the Windows backend.
+In M2 there is no disk writing at all: the raw-image writer only creates or writes regular files and refuses anything else, including device nodes. It is the only module that opens a file for writing outside the repository, and it refuses with `InvalidArgument`:
+
+- a target that is a link, a device, a FIFO, a socket or a directory. The type is checked before opening, because opening a device can have effects. The file is then opened without following links, and checked again on the open handle that is written;
+- an existing file, unless overwriting was requested. A new file is created with `create_new`, so one that appeared in the meantime is not touched, and on Unix with mode 0600;
+- an existing file with several hard links, checked on the handle, and again right before its content is discarded;
+- a target inside the repository. This is decided by file identity (device and inode), not by spelling: the target's directory and each one above it are compared with the repository directory and each of its subdirectories, and an existing file is compared with every file in the repository. This also covers links, mounts and other letter case. The directories are checked again right before a new file is created. If an identity cannot be read, the target is refused with the cause.
+
+Known gaps: the same share mounted a second time under another device number is not recognised. `std` cannot create a file relative to an open directory, so someone who swaps the parent directory at the last moment can move a *new* file elsewhere, but can never make the tool overwrite one.
+
+File identity and link counts need Unix. On other systems, restoring to a file returns `Unsupported` until M3, instead of running with weaker checks.
+
+The guard below arrives in M3 with the Windows backend.
 
 The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
 
