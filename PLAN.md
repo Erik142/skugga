@@ -1702,3 +1702,18 @@ Open, not fixed:
 - A linked `index/` or `manifests/` now also stops listing and restore.
 
 Not verified: Windows, Linux x86_64, SMB, real power loss, dependency advisories (no scanner installed).
+
+## Whole-codebase review (2026-12-25)
+
+Eight reviewers over `5a66d63`: 1 critical, 4 high, about 20 medium. No path was found in which prune, forget or retire deletes data that a surviving backup needs. Fixed on this branch; this supersedes the items above on the `tmp/` leftover, the linked index, the tombstone presence check, BR-04 and the parent directory flush after a commit.
+
+Still open:
+- `forget` goes ahead beside a manifest of a newer major version; AC-10 requires deleting a damaged one then, so this needs a spec decision.
+- A damaged repository id in an own file makes it look foreign.
+- RESTORE-2: an inherited macOS ACL defeats owner-only access (needs a dependency or a documented limit).
+- STORE-4: no `fsync` fallback where `F_FULLFSYNC` is unsupported, as on some SMB mounts (needs `libc`); backups fail there. STORE-7: a half-failed `init` cannot be repeated (FR-02).
+- No CI, and the VSS and bitmap spike has not run (both before M3).
+- M3: rename retry on a Windows sharing violation; directory flush on Windows, without which prune and forget lack their ordering there.
+- Later: read-back after restore; empty-file identity on FAT and exFAT; repeated blob ids cost quadratic time.
+
+Not verified: Windows, Linux (after these fixes), SMB, real power loss.

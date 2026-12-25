@@ -152,7 +152,7 @@ One criterion = one test. "Content of a backup" is read by a test helper that us
 - Catching Ctrl-C - see A-02. Machine-readable output - when a caller needs it.
 
 ### Risks
-- Prerequisite, not a requirement: the one-day throwaway VSS and bitmap-on-snapshot spike in the Windows x86_64 KVM VM. It checks whether `BlockSource` and `AllocationMap` fit Windows. If it runs after these traits are built, they may change in M3. It needs approval for the tools in the VM.
+- Prerequisite, not a requirement: the one-day throwaway VSS and bitmap-on-snapshot spike in the Windows x86_64 KVM VM. It checks whether `BlockSource` and `Allocation` fit Windows. If it runs after these traits are built, they may change in M3. It needs approval for the tools in the VM.
 - A mounted image can change without a new modification time until it is flushed. FR-08 then misses it.
 - NFR-01 can fail at 4 MiB chunks if the buffer pool is counted in chunks and not in bytes.
 
