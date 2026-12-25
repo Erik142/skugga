@@ -25,6 +25,14 @@ pub enum Error {
     /// `offset` is where the failed read started, in bytes from the start of the source.
     #[error("reading the source at offset {offset} failed")]
     Source { offset: u64, source: io::Error },
+    /// `offset` is where the failed write started, in bytes from the start of the target, or 0 if
+    /// something else than a write failed.
+    #[error("writing the target at offset {offset} failed")]
+    Target { offset: u64, source: io::Error },
+    /// A restore stopped after it began to change the target, which is not usable now. After any
+    /// other error of a restore, the target is as it was.
+    #[error("the target is incomplete")]
+    IncompleteTarget { source: Box<Self> },
     /// `partition` is its number in the partition table.
     #[error("partition {partition} is encrypted with BitLocker")]
     EncryptedVolume { partition: u32 },

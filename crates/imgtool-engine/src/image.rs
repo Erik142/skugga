@@ -1,4 +1,4 @@
-//! Disk images in regular files. No other module of this crate opens files.
+//! Disk images in regular files, read side. Restore targets are opened in `target_file`.
 
 use std::cell::RefCell;
 use std::fs::{self, File, Metadata};

@@ -1,4 +1,4 @@
-//! The result of a backup.
+//! The results of a backup and of a restore.
 
 use std::time::Duration;
 
@@ -37,4 +37,24 @@ pub enum Warning {
     },
     /// An index file of the repository cannot be used. What only it lists was stored again.
     DamagedIndex { file: ObjectName },
+}
+
+/// What a finished restore did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreReport {
+    /// Bytes of the data chunks and of both partition tables. All else reads as zeros without
+    /// having been written.
+    pub written_bytes: u64,
+    /// Partitions whose content the backup does not hold. They read as zeros.
+    pub unstored: Vec<UnstoredPartition>,
+    pub duration: Duration,
+}
+
+/// A partition that a backup records without its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnstoredPartition {
+    /// Its number in the partition table.
+    pub number: u32,
+    /// Untrusted text, which can contain control characters.
+    pub name: String,
 }

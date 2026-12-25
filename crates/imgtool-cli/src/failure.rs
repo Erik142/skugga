@@ -76,10 +76,11 @@ const fn code(error: &Error) -> u8 {
         Error::InvalidArgument { .. } | Error::NotEmpty => USAGE,
         Error::NotARepository | Error::Corrupt { .. } | Error::Missing { .. } => DAMAGED,
         Error::Locked => LOCKED,
-        Error::Unverified { source, .. } => code(source),
+        Error::Unverified { source, .. } | Error::IncompleteTarget { source } => code(source),
         Error::Unsupported { .. }
         | Error::InvalidTable { .. }
         | Error::Source { .. }
+        | Error::Target { .. }
         | Error::EncryptedVolume { .. }
         | Error::Cancelled
         | Error::UnsupportedFormat { .. }
@@ -121,6 +122,19 @@ mod tests {
         }
     }
 
+    fn incomplete(cause: Error) -> Error {
+        Error::IncompleteTarget {
+            source: Box::new(cause),
+        }
+    }
+
+    fn target_full() -> Error {
+        Error::Target {
+            offset: 0,
+            source: io::ErrorKind::StorageFull.into(),
+        }
+    }
+
     fn unreadable() -> Error {
         Error::Storage {
             op: StorageOp::Read,
@@ -144,6 +158,7 @@ mod tests {
                 },
                 1,
             ),
+            (target_full(), 1),
             (Error::EncryptedVolume { partition: 1 }, 1),
             (Error::Cancelled, 1),
             (Error::NotEmpty, 2),
@@ -158,6 +173,8 @@ mod tests {
             (Error::RandomSource { source: io() }, 1),
             (unverified(corrupt()), 3),
             (unverified(unreadable()), 1),
+            (incomplete(corrupt()), 3),
+            (incomplete(target_full()), 1),
         ];
         for (error, expected) in cases {
             let name = format!("{error:?}");

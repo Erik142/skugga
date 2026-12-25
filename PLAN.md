@@ -1000,7 +1000,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 
 ### Tasks
 
-#### T-36 — Walking skeleton: restore a backup to a new file          [ ] todo
+#### T-36 — Walking skeleton: restore a backup to a new file          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-02, FR-03, FR-14 (order), BR-02, BR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
