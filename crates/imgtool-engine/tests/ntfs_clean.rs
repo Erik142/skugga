@@ -109,7 +109,7 @@ fn unclean_ntfs_volume_means_all_used() {
         ("newer second, no client", &old_open, &without_client, ""),
         ("newer first, open", &open, &old_clean, OPEN),
         ("newer second, open", &old_clean, &open, OPEN),
-        ("equal, first clean", &clean, &open, ""),
+        ("equal, first clean", &clean, &open, OPEN),
         ("equal, first open", &open, &clean, OPEN),
         ("fast startup, first", &version(2, 0), &old_clean, VERSION),
         ("fast startup, second", &old_clean, &version(2, 0), VERSION),
@@ -124,6 +124,22 @@ fn unclean_ntfs_volume_means_all_used() {
         let log = log(first, second);
         assert_result(volume(&log, &[]), expected, what);
         assert_result(volume(&log, &[(VOLUME_RECORD + 162, &[1])]), DIRTY, what);
+    }
+}
+
+#[test]
+fn restart_pages_with_the_same_number_must_both_be_clean() {
+    let clean = RestartPage::CLEAN;
+    let without_client = RestartPage {
+        in_use: false,
+        ..clean.clone()
+    };
+    for (what, second, expected) in [
+        ("both clean", &without_client, ""),
+        ("second other version", &version(2, 0), VERSION),
+    ] {
+        let log = log(&clean, second);
+        assert_result(volume(&log, &[]), expected, what);
     }
 }
 

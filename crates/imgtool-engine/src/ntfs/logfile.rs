@@ -60,20 +60,12 @@ pub(crate) fn check_closed(source: &dyn BlockSource, log: &Content) -> Result<()
          $LogFile is not empty and has no two valid restart pages",
     )?;
 
-    let newer = if second.lsn > first.lsn {
-        second
-    } else {
-        first
-    };
-    if newer.version != (1, 1) {
-        return Err(
-            "the volume was not closed cleanly: $LogFile has another version, \
-                    as after hibernation or a fast startup"
-                .into(),
-        );
+    // With the same number, neither page is known to be the newer one.
+    if second.lsn >= first.lsn {
+        second.expect_clean()?;
     }
-    if newer.in_use && !newer.marked_clean {
-        return Err("the volume was not closed cleanly: $LogFile is still open".into());
+    if first.lsn >= second.lsn {
+        first.expect_clean()?;
     }
     Ok(())
 }
@@ -125,6 +117,21 @@ struct RestartPage {
 }
 
 impl RestartPage {
+    /// Fails unless the page says that the volume was closed cleanly.
+    fn expect_clean(&self) -> Result<(), Failure> {
+        if self.version != (1, 1) {
+            return Err(
+                "the volume was not closed cleanly: $LogFile has another version, \
+                    as after hibernation or a fast startup"
+                    .into(),
+            );
+        }
+        if self.in_use && !self.marked_clean {
+            return Err("the volume was not closed cleanly: $LogFile is still open".into());
+        }
+        Ok(())
+    }
+
     /// Returns `None` if the page is damaged, or something in it lies outside of it.
     fn parse(mut page: Vec<u8>) -> Option<Self> {
         if !page.starts_with(SIGNATURE) {
