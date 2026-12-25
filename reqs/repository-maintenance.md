@@ -24,13 +24,13 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 ### Functional Requirements
 **Verify**
 - FR-01 [Must]: When asked to verify, the system shall read every copy of every blob that the chosen backups reference, once, and check it against its id. Without a choice, that means all backups.
-- FR-02 [Must]: The system shall check every manifest, region map, index, tombstone and pack length against the format, and that the raw length of each data blob equals the length of its chunk.
+- FR-02 [Must]: The system shall check every manifest, region map, index, tombstone and pack length against the format, the header, directory and footer of each indexed pack, which must agree with the index, and that the raw length of each data blob equals the length of its chunk.
 - FR-03 [Must]: When it finds damage, the system shall continue and report every damaged or missing object.
 - FR-04 [Must]: The system shall name every backup affected by each damaged object.
 - FR-05 [Must]: If a damaged copy of a blob has an intact second copy, then the system shall report the copy but not count the backup as damaged.
 - FR-06 [Should]: Where a quick check is requested, the system shall do all of FR-02 without reading data blobs, and say that content was not checked.
 - FR-07 [Must]: Without `--retire-damaged`, verify shall not write, replace or delete any repository file other than lock files.
-- FR-08 [Should]: Where `--retire-damaged` is given, the system shall read every copy of every indexed blob, referenced or not, and write a tombstone for each pack with a copy that is damaged or cannot be read.
+- FR-08 [Should]: Where `--retire-damaged` is given, the system shall read every copy of every indexed blob, referenced or not, and write a tombstone for each pack with a copy, or with a header, directory or footer, that is damaged or cannot be read.
 - FR-30 [Should]: When `--retire-damaged` has read everything and written its tombstones, the system shall delete damaged tombstones.
 
 **Backups after a tombstone**

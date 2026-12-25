@@ -19,7 +19,7 @@ use imgtool_repo::{Error, Repository};
 use common::fault_storage::Op;
 use common::fixture::{
     CHUNK_SIZE, back_up, back_up_without_reuse, content_of, copies_of, create, damage_copy,
-    data_id, forge_backup, map_ids, noise, noise_chunks, pack_files, region_map_of,
+    data_id, forge_backup, map_ids, noise, noise_chunks, pack_files, record_reads, region_map_of,
 };
 use common::hooked::open_hooked;
 use common::verified::{damage, open_logged, sorted, verify};
@@ -67,12 +67,12 @@ fn verify_reads_every_referenced_copy_once() {
 
     assert_eq!(damage(&report), []);
     let is_pack = |name: &ObjectName| matches!(name, ObjectName::Pack(_));
-    let reads = faults.reads().into_iter();
-    let mut reads: Vec<_> = reads.filter(|(name, ..)| is_pack(name)).collect();
+    let mut reads = record_reads(root, faults.reads());
     let opened = faults.log().into_iter();
     let opened = opened.filter(|op| matches!(op, Op::OpenRead(name) if is_pack(name)));
-    // Once for each map, and then once for each pack with data. One pack has only a map.
-    assert_eq!((pack_files(root).len(), opened.count()), (4, 3 + 3));
+    // Once for each pack's directory, once for each map, and then once for each pack with data.
+    // One pack has only a map.
+    assert_eq!((pack_files(root).len(), opened.count()), (4, 4 + 3 + 3));
     // The data comes last, in the order of the offsets.
     for pair in reads[3..].windows(2) {
         assert!(pair[0].0 != pair[1].0 || pair[0].1 < pair[1].1, "{reads:?}");

@@ -104,6 +104,7 @@ impl Repository {
         verifier.check_tombstones(tombstones);
         verifier.report_linked(&linked);
         verifier.check_packs(&packs.into_iter().collect())?;
+        verifier.check_directories()?;
         for backup in &others {
             verifier.read_manifest(backup)?;
         }
@@ -173,6 +174,8 @@ struct Verifier<'a> {
     referenced: EntrySet,
     /// Copies that were found to be unusable.
     bad: EntrySet,
+    /// Packs of which the header, directory or footer is damaged or cannot be read.
+    bad_metadata: Vec<ObjectId>,
     /// Maps that were walked.
     walked: HashSet<MapUse>,
     /// Whether some backup may be incomplete.
@@ -214,6 +217,7 @@ impl<'a> Verifier<'a> {
             referenced: EntrySet::new(&index),
             bad: EntrySet::new(&index),
             index,
+            bad_metadata: Vec::new(),
             walked: HashSet::new(),
             is_affected: false,
             findings: Findings::new(damaged),

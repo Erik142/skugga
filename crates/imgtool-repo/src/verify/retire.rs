@@ -67,11 +67,12 @@ impl Repository {
 }
 
 impl Verifier<'_> {
-    /// The packs with a bad copy, in ascending order, without those that are gone.
+    /// The packs with a bad copy or bad metadata, in ascending order, without those that are gone.
     fn bad_packs(&self) -> Vec<ObjectId> {
         let bad = self.index.keys().filter(|&key| self.bad.contains(key));
         let pack = |key: EntryKey| self.index.location(key).pack;
-        let packs: BTreeSet<_> = bad.map(pack).collect();
+        let mut packs: BTreeSet<_> = bad.map(pack).collect();
+        packs.extend(&self.bad_metadata);
         let is_there = |pack: &ObjectId| {
             let finding = self.findings.file(ObjectName::Pack(*pack));
             finding.is_none_or(|it| !matches!(self.findings.list[it].error, Error::Missing { .. }))

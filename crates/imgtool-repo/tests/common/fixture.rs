@@ -314,3 +314,20 @@ pub fn pack_files(root: &Path) -> Vec<(ObjectName, u64, Vec<PackEntry>)> {
         })
         .collect()
 }
+
+/// Leaves out the reads of the headers, directories and footers of packs.
+pub fn record_reads(
+    root: &Path,
+    reads: Vec<(ObjectName, u64, u64)>,
+) -> Vec<(ObjectName, u64, u64)> {
+    let records: Vec<_> = pack_files(root)
+        .into_iter()
+        .flat_map(|(name, _, entries)| entries.into_iter().map(move |it| (name, it.offset)))
+        .collect();
+    let is_record = |(name, start, _): &(ObjectName, u64, u64)| {
+        records
+            .iter()
+            .any(|(pack, at)| pack == name && u64::from(*at) == *start)
+    };
+    reads.into_iter().filter(is_record).collect()
+}

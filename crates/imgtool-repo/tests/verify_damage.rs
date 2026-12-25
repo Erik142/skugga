@@ -20,7 +20,7 @@ use tempfile::TempDir;
 
 use common::fixture::{
     CHUNK_SIZE, back_up, back_up_without_reuse, content, copies_of, create, damage_copy, data_id,
-    flip, forge_backup, map_ids, names, noise, noise_chunks, region_map, write_file,
+    flip, forge_backup, map_ids, names, noise, noise_chunks, record_reads, region_map, write_file,
 };
 use common::verified::{QUICK, damage, open_logged, sorted, verify, verify_with};
 
@@ -182,8 +182,7 @@ fn quick_verify_reads_no_data_blobs() {
 
     let missing = DamagedObject::File(missing);
     assert_eq!(damage(&report), [(missing, vec![backup])]);
-    let mut reads = faults.reads();
-    reads.retain(|(name, ..)| matches!(name, ObjectName::Pack(_)));
+    let reads = record_reads(root, faults.reads());
     // Once to follow it, and once more to name the backup.
     let start = u64::from(map.offset);
     let read = (map_pack, start, start + map.info.record_len());
@@ -361,4 +360,30 @@ fn damaged_index_does_not_matter_once_superseded() {
     repository.rebuild_index(&CancelToken::default()).unwrap();
 
     assert_eq!(damage(&verify(&repository)), []);
+}
+
+/// `rebuild-index` needs the directory and footer of a pack, so damage to them is found while it
+/// can still be repaired, although every blob can still be read.
+#[test]
+fn damaged_pack_metadata_is_reported_and_retired() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repository = create(root, 0);
+    let chunks = noise_chunks(0..2);
+    back_up(&repository, "", &chunks).unwrap();
+    let pack = pack_of(root, &chunks[0]);
+    let ObjectName::Pack(id) = pack else {
+        unreachable!()
+    };
+    // The last byte but the footer marker.
+    let len = fs::metadata(path(root, pack)).unwrap().len();
+    flip(root, pack, usize::try_from(len).unwrap() - 9);
+
+    for options in [VerifyOptions::default(), QUICK] {
+        let report = verify_with(&repository, &options);
+
+        assert_eq!(damage(&report), [(DamagedObject::File(pack), vec![])]);
+    }
+    let report = repository.retire_damaged(&CancelToken::default()).unwrap();
+    assert_eq!(report.retired, [id]);
 }
