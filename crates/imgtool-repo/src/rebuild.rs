@@ -6,7 +6,7 @@
 
 mod index_writer;
 
-use imgtool_format::header::{HEADER_LEN, ObjectId};
+use imgtool_format::header::{FileHeader, FileKind, HEADER_LEN, ObjectId};
 use imgtool_format::index::IndexedPack;
 use imgtool_format::pack::{FOOTER_LEN, PackOutline};
 
@@ -26,7 +26,8 @@ pub struct RebuildReport {
     pub unreadable_packs: Vec<UnreadablePack>,
     /// Damaged index files that readers ignore from now on.
     pub superseded_indexes: Vec<ObjectName>,
-    /// Index files that could not be read. They stay in force, because they may be intact.
+    /// Index files that could not be read or belong to another repository. They stay in force,
+    /// because they may be intact.
     pub unreadable_indexes: Vec<DamagedIndex>,
 }
 
@@ -118,6 +119,11 @@ pub(crate) fn read_pack(repository: &Repository, id: ObjectId) -> Result<Indexed
 
     let mut header = [0; HEADER_LEN];
     read_at(file.as_mut(), name, 0, &mut header)?;
+    // Judged first, because a damaged pack counts as empty.
+    let owner = FileHeader::parse(&header, FileKind::Pack).map(|it| it.repository_id);
+    if owner.is_ok_and(|owner| owner != repository.id()) {
+        return Err(Error::Foreign { object: name });
+    }
     let mut footer = [0; FOOTER_LEN];
     read_at(file.as_mut(), name, footer_offset, &mut footer)?;
     let outline = PackOutline::parse(&header, &footer, len).map_err(invalid)?;

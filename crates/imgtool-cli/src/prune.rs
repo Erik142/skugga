@@ -4,12 +4,13 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use imgtool_repo::cancel::CancelToken;
-use imgtool_repo::prune::PruneReport;
+use imgtool_repo::prune::{PruneReport, Undeleted};
 use imgtool_repo::rebuild::RebuildReport;
 use imgtool_repo::storage::ObjectName;
 use imgtool_repo::{Error, Repository};
 
 use crate::failure::Failure;
+use crate::text::{escape, with_causes};
 use crate::verify::{print_damage, warn_of_damage};
 
 pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(), Failure> {
@@ -26,11 +27,12 @@ pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(
         return Failure::unless_intact(&causes);
     }
     let report = repository.prune(&cancel)?;
+    let undeleted = report.undeleted.len();
     let causes = print_prune_report(out, report).map_err(|source| Failure::DoneUnreported {
         done: "the repository was pruned",
         source,
     })?;
-    Failure::unless_intact(&causes)
+    Failure::unless_done(&causes, undeleted)
 }
 
 /// Returns what makes the command fail.
@@ -48,6 +50,7 @@ fn print_prune_report(
         return Ok(causes);
     }
     print_counts(out, &report)?;
+    print_undeleted(out, &report.undeleted)?;
     for damaged in report.damaged {
         let object = ObjectName::Pack(damaged.pack);
         if damaged.backups.is_empty() {
@@ -70,6 +73,13 @@ fn print_prune_report(
     }
     causes.extend(unusable.into_iter().map(|it| it.error.into()));
     Ok(causes)
+}
+
+pub(crate) fn print_undeleted(out: &mut dyn Write, undeleted: &[Undeleted]) -> io::Result<()> {
+    for Undeleted { file, error } in undeleted {
+        writeln!(out, "not deleted: {file}  {}", escape(&with_causes(error)))?;
+    }
+    Ok(())
 }
 
 fn print_counts(out: &mut dyn Write, report: &PruneReport) -> io::Result<()> {

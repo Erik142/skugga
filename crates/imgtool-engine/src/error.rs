@@ -54,6 +54,9 @@ pub enum Error {
         object: ObjectName,
         detail: &'static str,
     },
+    /// Another repository may need the file, so it is never deleted.
+    #[error("{object} belongs to another repository")]
+    Foreign { object: ObjectName },
     #[error("missing: {object}")]
     Missing { object: MissingObject },
     #[error("the storage is full")]
@@ -139,6 +142,7 @@ impl From<imgtool_repo::Error> for Error {
             Repo::Locked => Self::Locked,
             Repo::Unsupported { what } => Self::UnsupportedFormat { what },
             Repo::Corrupt { object, detail } => Self::Corrupt { object, detail },
+            Repo::Foreign { object } => Self::Foreign { object },
             Repo::Missing { object } => Self::Missing { object },
             Repo::StorageFull => Self::StorageFull,
             Repo::Storage { op, source } => Self::Storage { op, source },

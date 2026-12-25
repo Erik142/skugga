@@ -1,8 +1,6 @@
 //! Write sessions.
 
-use imgtool_format::Feature;
 use imgtool_format::blob::{Blob, BlobId, BlobInfo, BlobRecord, BlobType, CompressedBlob};
-use imgtool_format::header::FileHeader;
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
@@ -12,6 +10,7 @@ use crate::reader::{BlobReader, DamagedIndex, blame_file};
 use crate::repository::Repository;
 use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 pub use crate::tombstones::UnusableTombstone;
+use crate::versions::expect_known;
 
 /// Settings of one session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,11 +134,7 @@ impl Repository {
     /// Takes the writer lock, unless this version must not write to the repository because it
     /// could drop information it does not know (format.md section 10).
     pub(crate) fn lock_for_writing(&self) -> Result<Box<dyn LockHandle>, Error> {
-        let minor_version = self.config().minor_version();
-        if minor_version > FileHeader::new(self.id(), self.id()).minor_version {
-            let what = Feature::MinorVersion(minor_version);
-            return Err(Error::Unsupported { what });
-        }
+        expect_known(self.config().minor_version())?;
         // Taking the lock creates its file.
         self.expect_present()?;
         self.storage()

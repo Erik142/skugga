@@ -15,6 +15,7 @@ use crate::mem_index::{EntryKey, MemIndex};
 use crate::reader::{blame_file, expect_pack, missing_blob, read_index};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
+use crate::versions::expect_known;
 
 /// Loads all index files in force, of which none may be unusable: blobs that only it lists would
 /// count as missing, and packs that it lists as leftovers. Also returns what the files
@@ -26,12 +27,18 @@ pub(super) fn load_index(repository: &Repository) -> Result<(MemIndex, IndexFile
     let mut index_files = IndexFiles::default();
     let index = MemIndex::load(&ids, |id| {
         let index = read_index(repository, id)?;
+        if let Ok(index) = &index {
+            expect_known(index.minor_version())?;
+        }
         let index = index.inspect(|index| index_files.add(id, index));
         Ok(index.map_err(|error| unusable.insert(id, error)).ok())
     })?;
-    let first = index.damaged().iter().min();
-    match first.and_then(|id| Some((*id, unusable.remove(id)?))) {
-        Some((id, error)) => Err(stopped(file(ObjectName::Index(id)), None, error)),
+    // One of another repository must not be deleted either because this one supersedes it.
+    let is_foreign = |(_, error): &(_, &Error)| matches!(error, Error::Foreign { .. });
+    let foreign = unusable.iter().filter(is_foreign).map(|(id, _)| id).min();
+    let first = foreign.or(index.damaged().iter().min()).copied();
+    match first.and_then(|id| Some((id, unusable.remove(&id)?))) {
+        Some((id, error)) => Err(Obstacle::new(file(ObjectName::Index(id)), error).stop(None)),
         None => {
             index_files.ids = ids;
             Ok((index, index_files))
@@ -43,22 +50,58 @@ const fn file(name: ObjectName) -> MissingObject {
     MissingObject::File(name)
 }
 
-/// Names the object because of which nothing can be pruned, and what to do about it.
-fn stopped(object: MissingObject, backup: Option<ObjectId>, error: Error) -> Error {
-    let remedy = match (&error, object) {
-        (Error::Unsupported { .. }, _) => Remedy::UseNewerVersion,
-        (Error::Storage { .. }, _) => Remedy::RestoreAccess,
-        (_, MissingObject::Blob(_) | MissingObject::File(ObjectName::Index(_))) => {
-            Remedy::RebuildIndex
+/// The object because of which nothing can be pruned, and what to do about it.
+struct Obstacle {
+    object: MissingObject,
+    error: Error,
+    remedy: Remedy,
+}
+
+impl Obstacle {
+    fn new(object: MissingObject, error: Error) -> Self {
+        let remedy = match (&error, object) {
+            (Error::Unsupported { .. }, _) => Remedy::UseNewerVersion,
+            (Error::Storage { .. }, _) => Remedy::RestoreAccess,
+            (Error::Foreign { .. }, _) => Remedy::MoveForeignFile,
+            (_, MissingObject::Blob(_) | MissingObject::File(ObjectName::Index(_))) => {
+                Remedy::RebuildIndex
+            }
+            _ => Remedy::ForgetBackup,
+        };
+        Self {
+            object,
+            error,
+            remedy,
         }
-        _ => Remedy::ForgetBackup,
-    };
-    Error::PruneStopped {
-        object,
-        backup,
-        remedy,
-        source: Box::new(error),
     }
+
+    fn stop(self, backup: Option<ObjectId>) -> Error {
+        Error::PruneStopped {
+            object: self.object,
+            backup,
+            remedy: self.remedy,
+            source: Box::new(self.error),
+        }
+    }
+}
+
+/// Fails if something has the name of a manifest but is no file. What such a backup needs would
+/// count as dead.
+pub(super) fn expect_regular_manifests(repository: &Repository) -> Result<(), Error> {
+    let found = files::list_irregular(repository.storage(), ObjectKind::Manifest)?;
+    let Some(name) = found.into_iter().min() else {
+        return Ok(());
+    };
+    let backup = match name {
+        ObjectName::Manifest(id) => Some(id),
+        _ => None,
+    };
+    let obstacle = Obstacle {
+        object: file(name),
+        error: files::not_regular(),
+        remedy: Remedy::ReplaceLink,
+    };
+    Err(obstacle.stop(backup))
 }
 
 /// Maps that were walked: the copy, and what it had to describe. Backups share maps, and one that
@@ -82,9 +125,10 @@ impl Marker<'_, '_> {
             Err(error) => {
                 let error = blame_file(self.repository, error)?;
                 let object = file(ObjectName::Manifest(backup));
-                return Err(stopped(object, Some(backup), error));
+                return Err(Obstacle::new(object, error).stop(Some(backup)));
             }
         };
+        expect_known(manifest.minor_version())?;
         let chunk_size = self.repository.config().chunk_size();
         Region::all_of(&manifest, chunk_size).try_for_each(|region| self.mark_region(&region))
     }
@@ -100,7 +144,7 @@ impl Marker<'_, '_> {
         let raw = self.read_map(region.backup, map)?;
         let map = region.parse_map(&raw).map_err(|error| {
             let object = file(ObjectName::Manifest(region.backup));
-            stopped(object, Some(region.backup), error)
+            Obstacle::new(object, error).stop(Some(region.backup))
         })?;
         for (id, len) in region.data(&map) {
             self.keep(region.backup, id, Some(len))?;
@@ -117,7 +161,7 @@ impl Marker<'_, '_> {
         let error = self.copies.damage.remove(&location.pack);
         let error = error.unwrap_or_else(|| missing_blob(&location.entry.info.id));
         let object = file(ObjectName::Pack(location.pack));
-        Err(stopped(object, Some(backup), error))
+        Err(Obstacle::new(object, error).stop(Some(backup)))
     }
 
     /// A chunk has a length, a map has none that is known.
@@ -126,32 +170,42 @@ impl Marker<'_, '_> {
         match self.copies.keep(id, blob_type, len) {
             Some(kept) => Ok(kept),
             None => {
-                let (object, error) = self.why_unusable(id, blob_type);
-                let error = blame_file(self.repository, error)?;
-                Err(stopped(object, Some(backup), error))
+                let mut obstacle = self.why_unusable(id, blob_type);
+                obstacle.error = blame_file(self.repository, obstacle.error)?;
+                Err(obstacle.stop(Some(backup)))
             }
         }
     }
 
     /// Why no copy of a blob can be kept.
-    fn why_unusable(&self, id: &BlobId, blob_type: BlobType) -> (MissingObject, Error) {
+    fn why_unusable(&self, id: &BlobId, blob_type: BlobType) -> Obstacle {
         let index = &self.copies.index;
         let copies = index.candidates(id, blob_type);
         if let Some(&copy) = copies.first() {
             let object = ObjectName::Pack(index.location(copy).pack);
             let detail = WRONG_CHUNK_LEN;
-            return (file(object), Error::Corrupt { object, detail });
+            return Obstacle::new(file(object), Error::Corrupt { object, detail });
         }
         let copies = index.copies(id, blob_type).into_iter();
         let first = copies
             .map(|key| index.location(key))
             .min_by_key(|it| it.pack);
         let Some(copy) = first else {
-            return (MissingObject::Blob(*id), missing_blob(id));
+            return Obstacle::new(MissingObject::Blob(*id), missing_blob(id));
         };
         let object = file(ObjectName::Pack(copy.pack));
-        // A pack that a link leads to is not listed, and nothing may rely on it.
-        let error = expect_pack(self.repository, copy.pack, copy.pack_len).err();
-        (object, error.unwrap_or(Error::Missing { object }))
+        let (error, remedy) = match expect_pack(self.repository, copy.pack, copy.pack_len) {
+            // A pack that a link leads to is not listed, and nothing may rely on it.
+            Ok(()) => (files::not_regular(), Remedy::ReplaceLink),
+            Err(error @ (Error::Missing { .. } | Error::Corrupt { .. })) => {
+                (error, Remedy::BackUpAgain)
+            }
+            Err(error) => return Obstacle::new(object, error),
+        };
+        Obstacle {
+            object,
+            error,
+            remedy,
+        }
     }
 }

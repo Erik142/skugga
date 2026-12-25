@@ -43,6 +43,9 @@ pub(crate) enum Failure {
         done: &'static str,
         source: std::io::Error,
     },
+    /// The command has printed them.
+    #[error("files that could not be deleted: {count}; everything else was done")]
+    Undeleted { count: usize },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
@@ -86,6 +89,15 @@ impl Failure {
         }
     }
 
+    /// Fails if there is damage, or else if files could not be deleted.
+    pub(crate) fn unless_done(causes: &[Error], undeleted: usize) -> Result<(), Self> {
+        Self::unless_intact(causes)?;
+        match undeleted {
+            0 => Ok(()),
+            count => Err(Self::Undeleted { count }),
+        }
+    }
+
     /// The whole message. `context` says what could not be done, so it is left out if it was done
     /// nevertheless.
     pub(crate) fn message(&self, context: &str) -> String {
@@ -95,6 +107,7 @@ impl Failure {
             | Self::RestoreUnreported { .. }
             | Self::ForgetUnreported { .. }
             | Self::DoneUnreported { .. }
+            | Self::Undeleted { .. }
             | Self::Damage { .. }
             | Self::Engine(Error::Unverified { .. }) => causes,
             Self::Engine(Error::IncompleteTarget { source }) => {
@@ -124,6 +137,7 @@ impl Failure {
             | Self::RestoreUnreported { .. }
             | Self::ForgetUnreported { .. }
             | Self::DoneUnreported { .. }
+            | Self::Undeleted { .. }
             | Self::NotConfirmed => OTHER,
             Self::UnknownBackup
             | Self::AmbiguousBackup { .. }
@@ -149,7 +163,10 @@ const fn code(error: &Error) -> u8 {
     match error {
         // Only `init` creates a repository, so a directory that is not empty was a wrong choice.
         Error::InvalidArgument { .. } | Error::NotEmpty => USAGE,
-        Error::NotARepository | Error::Corrupt { .. } | Error::Missing { .. } => DAMAGED,
+        Error::NotARepository
+        | Error::Corrupt { .. }
+        | Error::Foreign { .. }
+        | Error::Missing { .. } => DAMAGED,
         Error::Locked => LOCKED,
         Error::Unverified { source, .. }
         | Error::IncompleteTarget { source }
@@ -192,6 +209,11 @@ mod tests {
             object: ObjectName::Config,
             detail: "",
         }
+    }
+
+    fn foreign() -> Error {
+        let object = ObjectName::Config;
+        Error::Foreign { object }
     }
 
     fn unverified(cause: Error) -> Error {
@@ -309,6 +331,19 @@ mod tests {
     }
 
     #[test]
+    fn damage_outweighs_files_that_were_not_deleted() {
+        Failure::unless_done(&[], 0).unwrap();
+        let failure = Failure::unless_done(&[], 2).unwrap_err();
+        assert_eq!(
+            failure.message("cannot prune"),
+            "files that could not be deleted: 2; everything else was done"
+        );
+        assert_eq!(failure.exit_code(), 1);
+        let failure = Failure::unless_done(&[corrupt()], 2).unwrap_err();
+        assert_eq!(failure.exit_code(), 3);
+    }
+
+    #[test]
     fn message_names_the_backups_that_are_already_deleted() {
         let failure = Failure::from(partly_forgotten(unreadable()));
         assert_eq!(
@@ -345,6 +380,7 @@ mod tests {
             (vec![corrupt()], 3),
             (vec![newer(), corrupt(), unreadable()], 3),
             (vec![newer(), unreadable()], 1),
+            (vec![foreign()], 3),
         ];
         for (causes, expected) in cases {
             let failure = Failure::unless_all_usable(&causes).unwrap_err();

@@ -50,6 +50,7 @@ pub enum Op {
     Size(ObjectName),
     Read(ObjectName),
     List(ObjectKind),
+    ListIrregular(ObjectKind),
     Len(ObjectName),
     Modified(ObjectName),
     Remove(ObjectName),
@@ -93,6 +94,7 @@ struct State {
     room: Option<(Option<ObjectKind>, u64)>,
     damage: Option<(ObjectKind, Damage)>,
     unreadable: Option<ObjectName>,
+    undeletable: Option<ObjectName>,
     files: HashMap<ObjectName, Written>,
     /// Changes of names that are not durable, in order.
     changes: Vec<Change>,
@@ -173,6 +175,11 @@ impl Faults {
     /// Fails every read of the content of one file, like a bad sector.
     pub fn fail_reads_of(&self, name: ObjectName) {
         self.state().unreadable = Some(name);
+    }
+
+    /// Fails every removal of one file, as if somebody had it open on Windows.
+    pub fn fail_removal_of(&self, name: ObjectName) {
+        self.state().undeletable = Some(name);
     }
 
     /// Takes away what was written but not flushed. A rename that happened stays, unless
@@ -343,6 +350,11 @@ impl Storage for FaultStorage {
         Ok(found)
     }
 
+    fn list_irregular(&self, kind: ObjectKind) -> io::Result<Vec<ObjectName>> {
+        self.faults.begin(Op::ListIrregular(kind))?;
+        self.inner.list_irregular(kind)
+    }
+
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.faults.begin(Op::Len(*name))?;
         self.inner.len(name)
@@ -356,6 +368,9 @@ impl Storage for FaultStorage {
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {
         self.faults.begin(Op::Remove(*name))?;
+        if self.faults.state().undeletable == Some(*name) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         self.faults.removing(*name, || self.inner.remove(name))
     }
 

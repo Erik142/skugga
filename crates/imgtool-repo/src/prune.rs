@@ -17,14 +17,15 @@ use imgtool_format::header::ObjectId;
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
+pub use crate::removal::Undeleted;
 use crate::removal::WriterLock;
 use crate::repository::{Repository, files};
-use crate::storage::{ObjectKind, ObjectName};
+use crate::storage::ObjectKind;
 use crate::tombstones::{Tombstones, UnusableTombstone, publish_tombstones};
 
 use cleanup::IndexFiles;
 use copies::Copies;
-use mark::{Marker, load_index};
+use mark::{Marker, expect_regular_manifests, load_index};
 pub(crate) use permit::Permit;
 
 /// What [`Repository::prune`] did.
@@ -46,6 +47,9 @@ pub struct PruneReport {
     /// The size of the packs that a usable tombstone lists and a later call can delete. One without
     /// which a backup is incomplete does not count.
     pub bytes_waiting: u64,
+    /// Files that should have been deleted, but could not be. All others were, and what followed was
+    /// done as well. The next call tries these again.
+    pub undeleted: Vec<Undeleted>,
     /// Packs that have a bad blob or cannot be read, in ascending order. One without which a backup
     /// is incomplete was not deleted.
     pub damaged: Vec<DamagedPack>,
@@ -72,7 +76,8 @@ impl Repository {
     ///
     /// Everything that the backups need must be there. Otherwise this fails with
     /// [`Error::PruneStopped`] and changes nothing. The content of chunks is not read for that.
-    /// A repository without backups is left as it is.
+    /// A repository without backups is left as it is. One with a manifest, index file or tombstone
+    /// of a higher minor version than this program writes is refused with [`Error::Unsupported`].
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
     pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
@@ -89,6 +94,7 @@ impl Repository {
     fn prune_as(&self, mode: Mode, cancel: &CancelToken) -> Result<PruneReport, Error> {
         let mut writer = WriterLock::take(self)?;
         let backups = self.manifest_ids()?;
+        expect_regular_manifests(self)?;
         if backups.is_empty() {
             return Ok(PruneReport::default());
         }
@@ -141,6 +147,7 @@ impl<'r> Pruner<'r> {
         let packs = files::list_files(repository.storage(), ObjectKind::Pack)?;
         let packs: BTreeMap<_, _> = packs.into_iter().collect();
         let tombstones = Tombstones::read(repository)?;
+        tombstones.expect_known_versions()?;
         // An empty directory in place of the repository would have no tombstones.
         repository.expect_present()?;
         index.confirm_packs(packs.iter().map(|(&id, &len)| (id, len)));
@@ -175,12 +182,12 @@ impl<'r> Pruner<'r> {
         if self.mode == Mode::Dry {
             return Ok(());
         }
-        let storage = self.repository.storage();
-        let manifests = self.backups.iter().copied().map(ObjectName::Manifest);
-        let indexes = self.index_files.ids.iter().copied().map(ObjectName::Index);
-        let packs = self.packs.keys().copied().map(ObjectName::Pack);
-        let names: Vec<_> = manifests.chain(indexes).chain(packs).collect();
-        files::sync_names(storage, &names)
+        files::sync_backups(
+            self.repository.storage(),
+            self.backups.iter().copied(),
+            self.index_files.ids.iter().copied(),
+            self.packs.keys().copied(),
+        )
     }
 
     /// Lists dead packs in a tombstone, also those that no index lists, and packs with a bad copy

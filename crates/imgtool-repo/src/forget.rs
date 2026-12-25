@@ -4,17 +4,21 @@ use imgtool_format::header::ObjectId;
 
 use crate::error::Error;
 use crate::removal::{NoReaders, WriterLock, remove_manifests};
-use crate::repository::Repository;
+use crate::repository::{Repository, files};
+use crate::storage::ObjectKind;
 
 impl Repository {
     /// Deletes the manifests of these backups, which cannot be undone. Everything else stays, so
     /// this frees no space.
     ///
-    /// A damaged manifest is deleted too. One that a newer version wrote or that cannot be read
-    /// is refused with [`Error::Unsupported`] or [`Error::Storage`], because the backup may be
-    /// intact, and an id that no backup has with [`Error::InvalidArgument`]. All of them are
-    /// checked before the first one is deleted. If deleting fails later, the error is
-    /// [`Error::PartlyForgotten`].
+    /// A damaged manifest is deleted too. One that a newer version wrote, that belongs to another
+    /// repository or that cannot be read is refused with [`Error::Unsupported`],
+    /// [`Error::Foreign`] or [`Error::Storage`], because the backup may be intact, and an id that
+    /// no backup has with [`Error::InvalidArgument`]. All of them are checked before the first one
+    /// is deleted. If deleting fails later, the error is [`Error::PartlyForgotten`].
+    ///
+    /// Nothing is deleted either, and the error is [`Error::Unsupported`], if any manifest, index
+    /// file or tombstone has a higher minor version than this program writes.
     ///
     /// Fails like [`start_session`](Self::start_session), and also with [`Error::Locked`] while
     /// somebody reads from the repository.
@@ -32,7 +36,20 @@ impl Repository {
         chosen
             .iter()
             .try_for_each(|id| self.expect_useless_or_valid(id))?;
+        self.expect_known_versions(&known)?;
+        let mut others = known;
+        others.retain(|id| !chosen.contains(id));
+        self.make_durable(others)?;
         remove_manifests(self, (&mut writer, &readers), &chosen)
+    }
+
+    /// Makes durable what these backups need.
+    fn make_durable(&self, backups: Vec<ObjectId>) -> Result<(), Error> {
+        let list = |kind| files::list_files(self.storage(), kind);
+        let ids = |files: Vec<(ObjectId, u64)>| files.into_iter().map(|(id, _)| id);
+        let indexes = ids(list(ObjectKind::Index)?);
+        let packs = ids(list(ObjectKind::Pack)?);
+        files::sync_backups(self.storage(), backups.into_iter(), indexes, packs)
     }
 
     /// Refuses a manifest of which it is not known what it is.

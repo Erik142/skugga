@@ -151,7 +151,7 @@ const CASES: [(&str, Break, IsExpected, Remedy); 9] = [
             (MissingObject::File(pack), true)
         },
         IS_MISSING,
-        Remedy::ForgetBackup,
+        Remedy::BackUpAgain,
     ),
     (
         "live blob only in a truncated pack",
@@ -162,7 +162,7 @@ const CASES: [(&str, Break, IsExpected, Remedy); 9] = [
             (MissingObject::File(pack), true)
         },
         IS_CORRUPT,
-        Remedy::ForgetBackup,
+        Remedy::BackUpAgain,
     ),
 ];
 

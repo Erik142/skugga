@@ -4,6 +4,8 @@
 mod common;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use imgtool_format::blob::BlobId;
 use imgtool_format::header::ObjectId;
@@ -14,11 +16,12 @@ use common::fixture::{
     CHUNK_SIZE, back_up, back_up_without_reuse, copies_of, create, damage_copy, data_id, map_ids,
     names, noise_chunks, read_chunks,
 };
+use common::hooked::open_hooked;
 use common::indexes::assert_tidy;
 use common::pruned::{
     age_tombstones, copy_repository, pack_ids, packs_of_chunk, prune, prune_until_quiet,
 };
-use common::tombstoned::{tombstones, write_tombstone};
+use common::tombstoned::{damage, pack_of, tombstones, write_tombstone};
 use common::verified::{open_logged, sorted, verify};
 
 /// Two chunks to a pack.
@@ -224,5 +227,48 @@ fn full_storage_during_repack_keeps_backups() {
         assert_tidy(root, &repository);
         assert_eq!(names(root, ObjectKind::Tombstone), []);
         assert!(read_chunks(&repository, &second).unwrap() == noise_chunks(4..8));
+    }
+}
+
+/// Prunes a repository with a lost chunk, whose map is copied to a new pack. The old copy of the
+/// map is damaged before call `damage_at` of the storage. Returns the number of calls.
+fn prune_while_the_map_decays(damage_at: usize) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let repository = create(&root, 0);
+    // With their map, as many blobs as the smallest set of entries has room for.
+    let chunks = noise_chunks(0..63);
+    let backup = back_up(&repository, "", &chunks).unwrap();
+    let map = map_ids(&repository, &backup)[0];
+    let lost = data_id(&chunks[1]);
+    damage(&root, lost);
+    let retired = [map, lost].map(|blob| pack_of(&root, blob));
+    write_tombstone(&root, &repository, retired.to_vec());
+    let copy = copies_of(&root, map)[0];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (counter, place) = (Arc::clone(&calls), root.clone());
+    let repository = open_hooked(&root, move |call| {
+        counter.store(call + 1, Ordering::Relaxed);
+        if call == damage_at {
+            damage_copy(&place, &copy);
+        }
+    });
+
+    let result = prune(&repository);
+
+    let is_expected = matches!(
+        result,
+        Ok(_) | Err(Error::Corrupt { .. } | Error::PruneStopped { .. })
+    );
+    assert!(is_expected, "{damage_at}: {result:?}");
+    calls.load(Ordering::Relaxed)
+}
+
+/// At the end, the maps are read again to name the backups, and the copy in the new pack counts.
+#[test]
+fn new_copy_of_a_map_is_used_to_name_the_backups() {
+    let calls = prune_while_the_map_decays(usize::MAX);
+    for damage_at in calls - 6..calls {
+        prune_while_the_map_decays(damage_at);
     }
 }

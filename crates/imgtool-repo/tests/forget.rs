@@ -12,7 +12,7 @@ use imgtool_repo::storage::{LockMode, LockName, ObjectKind, ObjectName};
 use imgtool_repo::{Error, Repository};
 use tempfile::TempDir;
 
-use common::fault_storage::{NameLoss, Op};
+use common::fault_storage::{Loss, NameLoss, Op};
 use common::fixture::{
     back_up, backup_ids, create, files, flip, names, noise_chunks, raise_version, read_chunks,
 };
@@ -242,4 +242,26 @@ fn interrupted_forget_deletes_only_chosen_manifests() {
     }
     // Before the second removal and before the flush.
     assert_eq!(partly, 2 * losses.len());
+}
+
+/// The commit of the second backup made no names durable but that of its manifest.
+#[test]
+fn power_loss_after_forget_keeps_the_newest_backup() {
+    for loss in [NameLoss::All, NameLoss::Publications] {
+        let dir = tempfile::tempdir().unwrap();
+        create(dir.path(), 0);
+        let (repository, faults) = open_logged(dir.path());
+        let first = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
+        faults.settle();
+        let second = back_up(&repository, "", &noise_chunks(2..6)).unwrap();
+        repository.forget(&[first]).unwrap();
+
+        faults.lose_names(loss);
+        faults.lose_unflushed(Loss::Drop);
+
+        let repository = Repository::open(dir.path()).unwrap();
+        assert_eq!(backup_ids(&repository), [second], "{loss:?}");
+        let chunks = read_chunks(&repository, &second);
+        assert!(chunks.unwrap() == noise_chunks(2..6), "{loss:?}");
+    }
 }

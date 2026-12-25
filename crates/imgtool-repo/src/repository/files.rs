@@ -1,10 +1,12 @@
 //! Reading and publishing whole files, with errors that name the file.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 
-use imgtool_format::header::ObjectId;
+use imgtool_format::FormatError;
+use imgtool_format::header::{FileHeader, FileKind, ObjectId};
 
 use crate::error::{Error, MissingObject, StorageOp};
+use crate::repository::Repository;
 use crate::storage::{ObjectKind, ObjectName, ReadFile, Storage, TmpFile};
 
 pub(crate) fn open_file(
@@ -63,6 +65,39 @@ pub(crate) fn list_files(
     Ok(with_id.collect())
 }
 
+/// See [`Storage::list_irregular`].
+pub(crate) fn list_irregular(
+    storage: &dyn Storage,
+    kind: ObjectKind,
+) -> Result<Vec<ObjectName>, Error> {
+    storage
+        .list_irregular(kind)
+        .map_err(|source| Error::storage(StorageOp::List, source))
+}
+
+/// The error for what [`list_irregular`] finds. It may stand for an intact file.
+pub(crate) fn not_regular() -> Error {
+    let detail = "not a regular file, but a link or a directory";
+    let source = io::Error::new(ErrorKind::InvalidData, detail);
+    Error::storage(StorageOp::OpenRead, source)
+}
+
+/// What an error from parsing a file means. If its header can be read and names another
+/// repository, the file is not damaged, because somebody else may need it.
+pub(crate) fn parse_error(
+    repository: &Repository,
+    (object, kind): (ObjectName, FileKind),
+    file: &[u8],
+    error: FormatError,
+) -> Error {
+    let is_corrupt = matches!(error, FormatError::Corrupt { .. });
+    let header = FileHeader::parse(file, kind);
+    if is_corrupt && header.is_ok_and(|header| header.repository_id != repository.id()) {
+        return Error::Foreign { object };
+    }
+    Error::format(object, error)
+}
+
 pub(crate) fn create_tmp(storage: &dyn Storage, id: &ObjectId) -> Result<Box<dyn TmpFile>, Error> {
     storage
         .create_tmp(id)
@@ -101,6 +136,21 @@ pub(crate) fn sync_names(storage: &dyn Storage, names: &[ObjectName]) -> Result<
     storage
         .sync_names(names)
         .map_err(|source| Error::storage(StorageOp::Flush, source))
+}
+
+/// Makes the names of these manifests, index files and packs durable, whoever published them. A
+/// backup does that for its manifest only, so without this, a crash could take away what it needs
+/// after another backup was deleted.
+pub(crate) fn sync_backups(
+    storage: &dyn Storage,
+    manifests: impl Iterator<Item = ObjectId>,
+    indexes: impl Iterator<Item = ObjectId>,
+    packs: impl Iterator<Item = ObjectId>,
+) -> Result<(), Error> {
+    let names = manifests.map(ObjectName::Manifest);
+    let names = names.chain(indexes.map(ObjectName::Index));
+    let names: Vec<_> = names.chain(packs.map(ObjectName::Pack)).collect();
+    sync_names(storage, &names)
 }
 
 /// Writes and publishes a complete file. The caller holds the writer lock.

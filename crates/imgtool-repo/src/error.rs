@@ -33,6 +33,9 @@ pub enum Error {
         object: ObjectName,
         detail: &'static str,
     },
+    /// The header of the file names another repository, which may need it. It is never deleted.
+    #[error("{object} belongs to another repository")]
+    Foreign { object: ObjectName },
     #[error("missing: {object}")]
     Missing { object: MissingObject },
     #[error("the storage is full")]
@@ -106,6 +109,9 @@ pub enum MissingObject {
 pub enum Remedy {
     #[error("forget that backup")]
     ForgetBackup,
+    /// A backup stores again what is in packs that are gone or too short.
+    #[error("back up the source again if it still has the data, otherwise forget that backup")]
+    BackUpAgain,
     #[error("rebuild the index, and forget the backup only if that does not help")]
     RebuildIndex,
     /// The object may be intact, so nothing should be forgotten.
@@ -114,6 +120,12 @@ pub enum Remedy {
     /// The object may be intact, so nothing should be forgotten.
     #[error("make sure that the file can be read")]
     RestoreAccess,
+    /// The object may be intact, so nothing should be forgotten.
+    #[error("replace links in the repository by the files or directories that they lead to")]
+    ReplaceLink,
+    /// Another repository may need the object.
+    #[error("move that file out of this repository")]
+    MoveForeignFile,
 }
 
 /// The step at which the storage failed.

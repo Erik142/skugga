@@ -7,8 +7,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use imgtool_format::blob::{BlobId, BlobType, RECORD_HEADER_LEN};
 use imgtool_format::header::ObjectId;
 use imgtool_format::index::IndexedPack;
+use imgtool_format::pack::PackEntry;
 use imgtool_format::tombstone::Tombstone;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::storage::{ObjectKind, ObjectName};
@@ -22,7 +24,7 @@ use common::indexes::{
     assert_tidy, existing_packs, indexes, indexes_in_force, listed_packs, write_index,
 };
 use common::pruned::{Duplicated, age_tombstones, copy_repository, pack_ids, prune};
-use common::tombstoned::{TOMBSTONE, path};
+use common::tombstoned::{TOMBSTONE, path, write_tombstone};
 use common::verified::{open_logged, verify};
 
 fn remove_indexes(root: &Path) {
@@ -292,4 +294,42 @@ fn superseded_files_are_deleted_last() {
         packs_gone, published, flushed, durable, superseded, tombstone,
     ];
     assert!(steps.is_sorted(), "{steps:?}");
+}
+
+/// An index lists other blobs for a pack than it has, and a damaged copy of the pack in its place.
+#[test]
+fn directory_of_a_pack_is_believed_and_not_only_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repository = create(root, 1 << 20);
+    let backup = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
+    let real = existing_packs(root).remove(0);
+    let invented = real.entries().iter().map(|entry| {
+        let mut id = *entry.info.id.as_bytes();
+        id[0] ^= 0xff;
+        let mut entry: PackEntry = *entry;
+        entry.info.id = BlobId::from_bytes(id);
+        entry
+    });
+    let invented = IndexedPack::new(real.id(), invented.collect(), chunk_size()).unwrap();
+    let copy = ObjectId::from_bytes([0x33; 16]);
+    let file = fs::read(path(root, ObjectName::Pack(real.id()))).unwrap();
+    write_file(root, ObjectName::Pack(copy), &file);
+    let is_data = |entry: &&PackEntry| entry.info.blob_type == BlobType::Data;
+    let damaged = real.entries().iter().find(is_data).unwrap();
+    let position = damaged.offset as usize + RECORD_HEADER_LEN;
+    flip(root, ObjectName::Pack(copy), position);
+    let claimed = IndexedPack::new(copy, real.entries().to_vec(), chunk_size()).unwrap();
+    remove_indexes(root);
+    write_index(root, &repository, (1, &[]), vec![invented, claimed]);
+    write_tombstone(root, &repository, vec![real.id()]);
+    age_tombstones(root);
+
+    let report = prune(&repository).unwrap();
+
+    assert_eq!(report.deleted, []);
+    remove_indexes(root);
+    let cancel = CancelToken::default();
+    repository.rebuild_index(&cancel).unwrap();
+    assert!(read_chunks(&repository, &backup).unwrap() == noise_chunks(0..3));
 }

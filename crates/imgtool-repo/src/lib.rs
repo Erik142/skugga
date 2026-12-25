@@ -12,6 +12,7 @@ mod forget;
 mod pack_writer;
 mod removal;
 mod tombstones;
+mod versions;
 
 pub mod cancel;
 pub mod error;

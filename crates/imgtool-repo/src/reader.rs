@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::sync::Mutex;
 
 use imgtool_format::blob::{BlobId, BlobType};
-use imgtool_format::header::ObjectId;
+use imgtool_format::header::{FileKind, ObjectId};
 use imgtool_format::index::{Index, MAX_INDEX_LEN};
 
 use crate::error::{Error, MissingObject, StorageOp};
@@ -19,7 +19,7 @@ use crate::tombstones::{Tombstones, UnusableTombstone};
 #[derive(Debug)]
 pub struct DamagedIndex {
     pub file: ObjectName,
-    /// [`Error::Corrupt`], or the reason why the file could not be read.
+    /// [`Error::Corrupt`], [`Error::Foreign`], or the reason why the file could not be read.
     pub error: Error,
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn read_index(
     let chunk_size = repository.config().chunk_size();
     let index = files::read_file(repository.storage(), &name, MAX_INDEX_LEN).and_then(|file| {
         Index::parse(&file, repository.id(), id, chunk_size)
-            .map_err(|error| Error::format(name, error))
+            .map_err(|error| files::parse_error(repository, (name, FileKind::Index), &file, error))
     });
     match index {
         Ok(index) => Ok(Ok(index)),

@@ -4,7 +4,7 @@ mod lock;
 mod platform;
 
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions};
+use std::fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -94,17 +94,27 @@ impl LocalStorage {
         options
     }
 
+    /// The directories between the repository and `path`, from the outer to the inner one.
+    fn parents<'p>(&self, path: &'p Path) -> impl Iterator<Item = &'p Path> {
+        let above = path.ancestors().skip(1);
+        let parents: Vec<_> = above.take_while(|dir| *dir != self.root).collect();
+        parents.into_iter().rev()
+    }
+
     /// Creates the directories between the repository and `path`, but never the repository
     /// directory itself: if a share disappears, nothing may be created in its place.
     fn create_parents(&self, path: &Path) -> io::Result<()> {
-        let parents: Vec<_> = path
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| *dir != self.root)
-            .collect();
         let owner_only = self.is_owner_only();
-        let mut parents = parents.into_iter().rev();
-        parents.try_for_each(|dir| create_dir_if_absent(dir, owner_only))
+        self.parents(path).try_for_each(|dir| {
+            create_dir_if_absent(dir, owner_only)?;
+            is_directory(dir).map(drop)
+        })
+    }
+
+    /// Fails if a link leads to `path`, which can then lie in another repository.
+    fn refuse_links_above(&self, path: &Path) -> io::Result<()> {
+        self.parents(path)
+            .try_for_each(|dir| is_directory(dir).map(drop))
     }
 
     /// The directories that lead to these files, from the repository directory on.
@@ -130,14 +140,23 @@ impl LocalStorage {
         entries(&self.root.join(directory))
     }
 
-    /// Recognises a file of the given kind, or returns `None` if its name does not match.
-    fn identify(&self, entry: &DirEntry, kind: ObjectKind) -> io::Result<Option<ListedObject>> {
+    /// The entries whose names match the pattern for this kind.
+    fn named(&self, kind: ObjectKind) -> io::Result<Vec<(ObjectName, Metadata)>> {
+        // A share that disappeared must not look like a repository without files.
+        fs::metadata(&self.root)?;
+        let candidates = self.candidates(kind)?.into_iter();
+        let named = candidates.filter_map(|entry| Some((self.identify(&entry, kind)?, entry)));
+        named
+            .map(|(name, entry)| Ok((name, entry.metadata()?)))
+            .collect()
+    }
+
+    /// Returns `None` if the name of the entry does not match.
+    fn identify(&self, entry: &DirEntry, kind: ObjectKind) -> Option<ObjectName> {
         let path = entry.path();
         // The comparison below decides; this only has to find the id.
         let stem = path.file_stem().and_then(|stem| stem.to_str());
-        let Some(id) = stem.and_then(ObjectId::from_hex) else {
-            return Ok(None);
-        };
+        let id = stem.and_then(ObjectId::from_hex)?;
         let name = match kind {
             ObjectKind::Pack => ObjectName::Pack(id),
             ObjectKind::Index => ObjectName::Index(id),
@@ -145,17 +164,16 @@ impl LocalStorage {
             ObjectKind::Tombstone => ObjectName::Tombstone(id),
             ObjectKind::Tmp => ObjectName::Tmp(id),
         };
-        let metadata = entry.metadata()?;
-        if self.path(&name) != path || !metadata.is_file() {
-            return Ok(None);
-        }
-        let len = metadata.len();
-        Ok(Some(ListedObject { name, len }))
+        (self.path(&name) == path).then_some(name)
     }
 }
 
-/// The entries of a directory; none if it does not exist.
+/// The entries of a directory; none if it does not exist. A link to one is refused, because what
+/// is found can be deleted.
 fn entries(directory: &Path) -> io::Result<Vec<DirEntry>> {
+    if !is_directory(directory)? {
+        return Ok(Vec::new());
+    }
     match fs::read_dir(directory) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         result => result?.collect(),
@@ -178,7 +196,10 @@ fn pack_entries(packs: &Path) -> io::Result<Vec<DirEntry>> {
 fn is_directory(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(true),
-        Ok(_) => Err(ErrorKind::NotADirectory.into()),
+        Ok(_) => {
+            let detail = format!("{} is a link or a file, not a directory", path.display());
+            Err(io::Error::new(ErrorKind::NotADirectory, detail))
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
@@ -232,6 +253,9 @@ impl Storage for LocalStorage {
 
     fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
         let directories = self.directories_above(names);
+        // The repository directory itself may be a link.
+        let mut inside = directories.iter().filter(|dir| **dir != self.root);
+        inside.try_for_each(|dir| is_directory(dir).map(drop))?;
         let mut directories = directories.iter();
         directories.try_for_each(|dir| platform::sync_directory(dir))
     }
@@ -241,17 +265,31 @@ impl Storage for LocalStorage {
     }
 
     fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>> {
-        // A share that disappeared must not look like a repository without files.
-        fs::metadata(&self.root)?;
-        let mut found = Vec::new();
-        for entry in self.candidates(kind)? {
-            found.extend(self.identify(&entry, kind)?);
-        }
-        Ok(found)
+        let named = self.named(kind)?.into_iter();
+        let files = named.filter(|(_, metadata)| metadata.is_file());
+        let files = files.map(|(name, metadata)| ListedObject {
+            name,
+            len: metadata.len(),
+        });
+        Ok(files.collect())
+    }
+
+    fn list_irregular(&self, kind: ObjectKind) -> io::Result<Vec<ObjectName>> {
+        let named = self.named(kind)?.into_iter();
+        let others = named.filter(|(_, metadata)| !metadata.is_file());
+        Ok(others.map(|(name, _)| name).collect())
     }
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
-        Ok(fs::metadata(self.path(name))?.len())
+        let path = self.path(name);
+        match fs::metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // The file is not gone if only the place that a link leads to is.
+                self.refuse_links_above(&path)?;
+                Err(error)
+            }
+            result => Ok(result?.len()),
+        }
     }
 
     fn modified(&self, name: &ObjectName) -> io::Result<SystemTime> {
@@ -259,18 +297,16 @@ impl Storage for LocalStorage {
     }
 
     fn remove(&self, name: &ObjectName) -> io::Result<()> {
-        fs::remove_file(self.path(name))
+        let path = self.path(name);
+        self.refuse_links_above(&path)?;
+        fs::remove_file(path)
     }
 
     fn clear_tmp(&self) -> io::Result<()> {
         // A share that disappeared must not look like a repository without leftovers.
         fs::metadata(&self.root)?;
-        let tmp = self.root.join("tmp");
-        // Files of any name are removed, so a link must not lead out of the repository.
-        if !is_directory(&tmp)? {
-            return Ok(());
-        }
-        entries(&tmp)?.iter().try_for_each(remove_unless_directory)
+        let leftovers = entries(&self.root.join("tmp"))?;
+        leftovers.iter().try_for_each(remove_unless_directory)
     }
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {

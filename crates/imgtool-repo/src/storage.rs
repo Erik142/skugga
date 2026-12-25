@@ -75,6 +75,10 @@ pub enum LockMode {
 ///
 /// Missing directories inside the repository are not an error: listing them gives nothing,
 /// writing creates them. If the repository directory itself is missing, every method fails.
+///
+/// A link in place of a directory inside the repository can lead into another one. Methods that
+/// list, publish, remove or flush names must refuse it with `ErrorKind::NotADirectory`. Reading
+/// a file may follow it.
 pub trait Storage: fmt::Debug + Send + Sync {
     /// Creates `tmp/<id>` for writing. Fails if it exists.
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>>;
@@ -103,6 +107,14 @@ pub trait Storage: fmt::Debug + Send + Sync {
     /// Lists the files of one kind in no particular order, ignoring names that do not match
     /// the format's pattern for that kind.
     fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>>;
+
+    /// Lists what has the name of a file of this kind but is something else, such as a link or a
+    /// directory. [`list`](Self::list) leaves it out, so what it stands for would go unnoticed.
+    ///
+    /// The default says that there is none. Storage that can hold such entries must find them.
+    fn list_irregular(&self, _: ObjectKind) -> io::Result<Vec<ObjectName>> {
+        Ok(Vec::new())
+    }
 
     /// The length of a file in bytes.
     fn len(&self, name: &ObjectName) -> io::Result<u64>;

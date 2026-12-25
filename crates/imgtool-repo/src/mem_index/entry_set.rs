@@ -18,18 +18,24 @@ impl EntrySet {
         }
     }
 
-    /// Returns whether the entry was not in the set before.
+    /// Returns whether the entry was not in the set before. It may have been added to the index
+    /// after the set was created.
     pub(crate) fn insert(&mut self, key: EntryKey) -> bool {
         let is_new = !self.contains(key);
-        self.words[(key.0 / WORD_BITS) as usize] |= 1 << (key.0 % WORD_BITS);
+        let word = (key.0 / WORD_BITS) as usize;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (key.0 % WORD_BITS);
         is_new
     }
 
     pub(crate) fn remove(&mut self, key: EntryKey) {
-        self.words[(key.0 / WORD_BITS) as usize] &= !(1 << (key.0 % WORD_BITS));
+        if let Some(word) = self.words.get_mut((key.0 / WORD_BITS) as usize) {
+            *word &= !(1 << (key.0 % WORD_BITS));
+        }
     }
 
-    /// False for entries that were added to the index after the set was created.
     pub(crate) fn contains(&self, key: EntryKey) -> bool {
         let word = self.words.get((key.0 / WORD_BITS) as usize);
         word.is_some_and(|word| word & 1 << (key.0 % WORD_BITS) != 0)

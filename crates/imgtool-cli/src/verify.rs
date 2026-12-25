@@ -6,11 +6,12 @@ use std::path::Path;
 
 use imgtool_format::header::ObjectId;
 use imgtool_repo::cancel::CancelToken;
-use imgtool_repo::verify::{VerifyOptions, VerifyReport};
+use imgtool_repo::verify::{RetireReport, VerifyOptions, VerifyReport};
 use imgtool_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
 use crate::failure::Failure;
+use crate::prune::print_undeleted;
 use crate::text::{escape, with_causes};
 
 /// `backups` are the starts of ids; without any, all backups are read.
@@ -28,14 +29,14 @@ pub(crate) fn verify(
     };
     // Ctrl-C ends the process. Nothing was written.
     let report = repository.verify(&options, &CancelToken::default())?;
-    let result = print_report(out, report);
+    let causes = print_report(out, report)?;
     if quick {
         writeln!(
             out,
             "content was not checked: --quick does not read the chunks"
         )?;
     }
-    result
+    Failure::unless_intact(&causes)
 }
 
 /// `verify --retire-damaged`. Fails if there is damage, although it is dealt with now, because
@@ -44,10 +45,28 @@ pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     // Ctrl-C ends the process. Damaged tombstones are only deleted after new ones are written.
     let report = repository.retire_damaged(&CancelToken::default())?;
-    let result = print_report(out, report.verified);
+    let undeleted = report.undeleted.len();
+    let has_written = !report.retired.is_empty() || !report.deleted.is_empty();
+    let causes = print_retire_report(out, report).map_err(|source| match has_written {
+        true => Failure::DoneUnreported {
+            done: "damaged packs were retired or damaged tombstones deleted",
+            source,
+        },
+        false => source.into(),
+    })?;
+    Failure::unless_done(&causes, undeleted)
+}
+
+/// Returns what makes the command fail.
+fn print_retire_report(
+    out: &mut dyn Write,
+    report: RetireReport,
+) -> io::Result<Vec<imgtool_engine::Error>> {
+    let causes = print_report(out, report.verified)?;
     for file in &report.deleted {
         writeln!(out, "deleted damaged file: {file}")?;
     }
+    print_undeleted(out, &report.undeleted)?;
     for pack in &report.retired {
         writeln!(out, "retired pack: {pack}")?;
     }
@@ -57,11 +76,14 @@ pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
             "back up again to store what is in the retired packs once more"
         )?;
     }
-    result
+    Ok(causes)
 }
 
-/// Fails if there is damage.
-fn print_report(out: &mut dyn Write, report: VerifyReport) -> Result<(), Failure> {
+/// Returns the damage.
+fn print_report(
+    out: &mut dyn Write,
+    report: VerifyReport,
+) -> io::Result<Vec<imgtool_engine::Error>> {
     let mut causes = Vec::new();
     for finding in report.findings {
         if !finding.is_damage {
@@ -74,7 +96,7 @@ fn print_report(out: &mut dyn Write, report: VerifyReport) -> Result<(), Failure
     writeln!(out, "backups checked: {}", report.backups)?;
     writeln!(out, "blobs read: {}", report.blobs_read)?;
     writeln!(out, "bytes read: {}", report.bytes_read)?;
-    Failure::unless_intact(&causes)
+    Ok(causes)
 }
 
 /// Damage because of which no checked backup is incomplete.

@@ -9,6 +9,7 @@ use imgtool_format::header::ObjectId;
 
 use crate::error::{Error, StorageOp};
 use crate::prune::Permit;
+use crate::reader::blame_file;
 use crate::repository::{Repository, files};
 use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 
@@ -77,54 +78,71 @@ pub(crate) fn remove_manifests(
     })
 }
 
-/// Deletes packs and makes that durable.
+/// A file that was to be deleted and is still there. Others may have been deleted.
+#[derive(Debug)]
+pub struct Undeleted {
+    pub file: ObjectName,
+    pub error: Error,
+}
+
+/// Deletes packs and makes that durable. Returns those that could not be deleted.
 pub(crate) fn remove_packs(
     repository: &Repository,
     (writer, _): (&mut WriterLock, &NoReaders),
     permits: &[Permit],
-) -> Result<(), Error> {
+) -> Result<Vec<Undeleted>, Error> {
     let names = permits.iter().map(|it| ObjectName::Pack(it.pack()));
     remove(repository, writer, &names.collect::<Vec<_>>())
 }
 
-/// Deletes index files and makes that durable. Each must be superseded by one that is durable and
+/// Deletes index files like [`remove_packs`]. Each must be superseded by one that is durable and
 /// stays.
 pub(crate) fn remove_indexes(
     repository: &Repository,
     (writer, _): (&mut WriterLock, &NoReaders),
     ids: &[ObjectId],
-) -> Result<(), Error> {
+) -> Result<Vec<Undeleted>, Error> {
     let names: Vec<_> = ids.iter().copied().map(ObjectName::Index).collect();
     remove(repository, writer, &names)
 }
 
-/// Deletes tombstones and makes that durable. Those that replace damaged ones must be durable, and
+/// Deletes tombstones like [`remove_packs`]. Those that replace damaged ones must be durable, and
 /// the packs of a readable one must be gone.
 /// Needs no exclusive readers lock, because readers can do without tombstones.
 pub(crate) fn remove_tombstones(
     repository: &Repository,
     writer: &mut WriterLock,
     names: &[ObjectName],
-) -> Result<(), Error> {
+) -> Result<Vec<Undeleted>, Error> {
     remove(repository, writer, names)
 }
 
+/// Goes on after a file that cannot be deleted, because otherwise it would keep all others. Fails
+/// if the whole storage did.
 fn remove(
     repository: &Repository,
     writer: &mut WriterLock,
     names: &[ObjectName],
-) -> Result<(), Error> {
+) -> Result<Vec<Undeleted>, Error> {
+    let mut undeleted = Vec::new();
     if names.is_empty() {
-        return Ok(());
+        return Ok(undeleted);
     }
     writer.confirm()?;
     // The lock says nothing about the path, and much time may have passed.
     repository.expect_present()?;
     let storage = repository.storage();
-    for name in names {
-        storage
-            .remove(name)
-            .map_err(|source| Error::storage(StorageOp::Remove, source))?;
+    let mut removed = Vec::new();
+    for &file in names {
+        match storage.remove(&file) {
+            Ok(()) => removed.push(file),
+            Err(source) => {
+                let error = Error::storage(StorageOp::Remove, source);
+                let error = blame_file(repository, error)?;
+                undeleted.push(Undeleted { file, error });
+            }
+        }
     }
-    files::sync_names(storage, names)
+    files::sync_names(storage, &removed)?;
+    Ok(undeleted)
 }

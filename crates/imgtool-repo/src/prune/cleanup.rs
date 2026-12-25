@@ -105,7 +105,8 @@ impl Pruner<'_> {
         if is_needed {
             self.replace_indexes(writer, &stale, superseded.clone())?;
         }
-        remove_indexes(self.repository, (writer, readers), &superseded)?;
+        let undeleted = remove_indexes(self.repository, (writer, readers), &superseded)?;
+        self.report.undeleted.extend(undeleted);
 
         let unusable = &self.tombstones.unusable;
         let unusable: BTreeSet<_> = unusable.iter().map(|it| it.file).collect();
@@ -114,7 +115,9 @@ impl Pruner<'_> {
         let used_up = usable.filter(|(_, it)| it.packs().iter().all(is_gone));
         let mut used_up: Vec<_> = used_up.map(|(file, _)| *file).collect();
         used_up.retain(|file| !unusable.contains(file));
-        remove_tombstones(self.repository, writer, &used_up)
+        let undeleted = remove_tombstones(self.repository, writer, &used_up)?;
+        self.report.undeleted.extend(undeleted);
+        Ok(())
     }
 
     /// Lists the packs of the stale files that still exist again.

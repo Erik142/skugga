@@ -13,6 +13,7 @@ use crate::error::{Error, StorageOp};
 use crate::reader::blame_file;
 use crate::rebuild::read_pack;
 use crate::removal::{NoReaders, WriterLock, remove_packs};
+use crate::storage::ObjectName;
 use crate::tombstones::UnusableTombstone;
 
 /// The oldest tombstone counts. One from the future is new.
@@ -46,11 +47,14 @@ impl Pruner<'_> {
         let permits = self.permits(writer)?;
         self.cancel.check()?;
         if self.mode == Mode::Dry {
-            self.forget_packs(&permits);
+            self.forget_packs(permits.iter().map(Permit::pack));
             return Ok(());
         }
-        remove_packs(self.repository, (writer, &readers), &permits)?;
-        self.forget_packs(&permits);
+        let undeleted = remove_packs(self.repository, (writer, &readers), &permits)?;
+        let left: HashSet<_> = undeleted.iter().map(|it| it.file).collect();
+        let packs = permits.iter().map(Permit::pack);
+        self.forget_packs(packs.filter(|&pack| !left.contains(&ObjectName::Pack(pack))));
+        self.report.undeleted.extend(undeleted);
         self.clean_up((writer, &readers))
     }
 
@@ -106,8 +110,9 @@ impl Pruner<'_> {
         due: &BTreeSet<ObjectId>,
     ) -> Result<BTreeSet<ObjectId>, Error> {
         let mut in_doubt = BTreeSet::new();
-        for pack in self.unindexed(due) {
-            in_doubt.extend(self.doubt_unindexed(pack)?);
+        // An index may be wrong about a pack, so what the pack itself says counts as well.
+        for pack in due {
+            in_doubt.extend(self.doubt_directory(*pack)?);
         }
         for key in self.copies.index.keys() {
             let copy = self.copies.index.location(key);
@@ -127,21 +132,10 @@ impl Pruner<'_> {
         Ok((!is_replaced).then_some(pack))
     }
 
-    /// The packs that no index lists with the length that they have.
-    fn unindexed(&self, packs: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
-        let listed = self.copies.index.packs();
-        let listed = listed.filter(|(pack, len)| self.packs.get(pack).copied() == *len);
-        let listed: HashSet<_> = listed.map(|(pack, _)| pack).collect();
-        packs
-            .iter()
-            .copied()
-            .filter(|pack| !listed.contains(pack))
-            .collect()
-    }
-
-    /// Like [`doubt`](Self::doubt) for a pack whose directory says what is in it. Without one,
-    /// nothing in it could ever be used. That is not known if it cannot be read.
-    fn doubt_unindexed(&mut self, pack: ObjectId) -> Result<Option<ObjectId>, Error> {
+    /// Like [`doubt`](Self::doubt) for everything that the directory of a pack lists. Without one,
+    /// nothing in it could ever be used but what an index lists. That is not known if it cannot be
+    /// read, and a pack of another repository is not ours to delete.
+    fn doubt_directory(&mut self, pack: ObjectId) -> Result<Option<ObjectId>, Error> {
         let content = read_pack(self.repository, pack);
         let content = match content.map_err(|error| blame_file(self.repository, error)) {
             Ok(content) => content,
@@ -159,8 +153,8 @@ impl Pruner<'_> {
     }
 
     /// Records that packs are gone.
-    fn forget_packs(&mut self, deleted: &[Permit]) {
-        for pack in deleted.iter().map(Permit::pack) {
+    fn forget_packs(&mut self, deleted: impl Iterator<Item = ObjectId>) {
+        for pack in deleted {
             self.report.bytes_freed += self.packs.remove(&pack).unwrap_or(0);
             self.report.deleted.push(pack);
         }

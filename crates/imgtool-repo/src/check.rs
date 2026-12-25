@@ -1,6 +1,7 @@
 //! Checking that everything a backup refers to is stored.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 
 use imgtool_format::blob::{BlobId, BlobType};
 use imgtool_format::config::ChunkSize;
@@ -55,8 +56,14 @@ impl BlobReader<'_> {
         on_region: impl FnMut(u64),
     ) -> Result<(), Error> {
         // The index was loaded before, so every pack it lists was already published.
-        let packs = files::list_files(self.repository.storage(), ObjectKind::Pack)?;
-        let packs: Packs = packs.into_iter().collect();
+        let packs = match files::list_files(self.repository.storage(), ObjectKind::Pack) {
+            // A link in place of `packs/` is not listed, but reading may follow it. Each pack is
+            // looked up then.
+            Err(Error::Storage { source, .. }) if source.kind() == ErrorKind::NotADirectory => {
+                Packs::new()
+            }
+            packs => packs?.into_iter().collect(),
+        };
         let expect_blob = |id: &BlobId, expected| {
             self.first_usable(id, |copy| self.expect_copy(copy, expected, &packs))
                 .map_err(|error| check_still_there(self.repository, error))

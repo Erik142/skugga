@@ -93,6 +93,10 @@ impl Storage for HookedStorage {
         self.call().list(kind)
     }
 
+    fn list_irregular(&self, kind: ObjectKind) -> io::Result<Vec<ObjectName>> {
+        self.call().list_irregular(kind)
+    }
+
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.call().len(name)
     }

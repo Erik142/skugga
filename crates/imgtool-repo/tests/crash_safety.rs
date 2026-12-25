@@ -179,7 +179,7 @@ fn reported_as(op: &Op) -> StorageOp {
         Op::Read(_) => StorageOp::Read,
         // Only listed in order to remove what is there.
         Op::List(ObjectKind::Tmp) => StorageOp::Remove,
-        Op::List(_) => StorageOp::List,
+        Op::List(_) | Op::ListIrregular(_) => StorageOp::List,
         Op::Size(_) | Op::Len(_) => StorageOp::Len,
         Op::Modified(_) | Op::LockModified => StorageOp::Modified,
         Op::Remove(_) => StorageOp::Remove,

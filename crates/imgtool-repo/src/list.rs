@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use imgtool_format::header::ObjectId;
+use imgtool_format::header::{FileKind, ObjectId};
 use imgtool_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
 
 use crate::error::Error;
@@ -41,8 +41,8 @@ impl Backup {
 #[derive(Debug)]
 pub struct DamagedBackup {
     pub file: ObjectName,
-    /// [`Error::Corrupt`], [`Error::Unsupported`] if a newer version wrote it, or the reason why
-    /// the file could not be read.
+    /// [`Error::Corrupt`], [`Error::Foreign`], [`Error::Unsupported`] if a newer version wrote it,
+    /// or the reason why the file could not be read.
     pub error: Error,
 }
 
@@ -109,6 +109,6 @@ impl Repository {
         let file = files::read_file(self.storage(), &name, MAX_MANIFEST_LEN)
             .map_err(|error| check_still_there(self, error))?;
         Manifest::parse(&file, self.id(), *id, self.config().chunk_size())
-            .map_err(|error| Error::format(name, error))
+            .map_err(|error| files::parse_error(self, (name, FileKind::Manifest), &file, error))
     }
 }

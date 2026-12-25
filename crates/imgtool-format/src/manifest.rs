@@ -182,6 +182,11 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Higher than this version writes if the file comes from a newer program.
+    pub const fn minor_version(&self) -> u16 {
+        self.header.minor_version
+    }
+
     pub const fn backup_id(&self) -> ObjectId {
         self.header.object_id
     }

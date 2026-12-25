@@ -48,6 +48,7 @@ const fn only_reads(op: &Op) -> bool {
         | Op::Size(_)
         | Op::Read(_)
         | Op::List(_)
+        | Op::ListIrregular(_)
         | Op::Len(_)
         | Op::Modified(_) => true,
         Op::CreateTmp(_)

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use imgtool_format::header::ObjectId;
+use imgtool_format::header::{FileKind, ObjectId};
 use imgtool_format::tombstone::{MAX_TOMBSTONE_LEN, Tombstone};
 
 use crate::error::Error;
@@ -10,6 +10,7 @@ use crate::reader::blame_file;
 use crate::removal::WriterLock;
 use crate::repository::{Repository, files, random_id};
 use crate::storage::{ObjectKind, ObjectName};
+use crate::versions::expect_known;
 
 /// How many packs are listed in one file. The format allows almost twice as many.
 const MAX_PACKS: usize = 1 << 19;
@@ -51,6 +52,12 @@ impl Tombstones {
         tombstones.retired = packs.copied().collect();
         Ok(tombstones)
     }
+
+    /// For those who delete files, see [`expect_known`].
+    pub(crate) fn expect_known_versions(&self) -> Result<(), Error> {
+        let mut usable = self.usable.iter();
+        usable.try_for_each(|(_, it)| expect_known(it.minor_version()))
+    }
 }
 
 /// Lists these packs in new tombstones, and makes them durable. Each pack may be given once.
@@ -83,10 +90,7 @@ pub(crate) fn read_tombstones(repository: &Repository) -> Result<Vec<TombstoneFi
     let mut tombstones = Vec::new();
     for (id, _) in files::list_files(storage, ObjectKind::Tombstone)? {
         let name = ObjectName::Tombstone(id);
-        let tombstone = files::read_file(storage, &name, MAX_TOMBSTONE_LEN).and_then(|file| {
-            Tombstone::parse(&file, repository.id(), id).map_err(|error| Error::format(name, error))
-        });
-        let tombstone = match tombstone {
+        let tombstone = match read_tombstone(repository, id) {
             Ok(tombstone) => Ok(tombstone),
             Err(error) => Err(blame_file(repository, error)?),
         };
@@ -96,7 +100,17 @@ pub(crate) fn read_tombstones(repository: &Repository) -> Result<Vec<TombstoneFi
         }
         tombstones.push((name, tombstone));
     }
+    // One that a link leads to may be all that marks a bad pack.
+    let others = files::list_irregular(storage, ObjectKind::Tombstone)?.into_iter();
+    tombstones.extend(others.map(|name| (name, Err(files::not_regular()))));
     Ok(tombstones)
+}
+
+fn read_tombstone(repository: &Repository, id: ObjectId) -> Result<Tombstone, Error> {
+    let name = ObjectName::Tombstone(id);
+    let file = files::read_file(repository.storage(), &name, MAX_TOMBSTONE_LEN)?;
+    Tombstone::parse(&file, repository.id(), id)
+        .map_err(|error| files::parse_error(repository, (name, FileKind::Tombstone), &file, error))
 }
 
 #[cfg(test)]

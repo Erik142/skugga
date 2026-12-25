@@ -263,10 +263,12 @@ Rules, all checked on read:
 - A tombstone may list a pack that still has live blobs: writers do not reuse it, and prune empties it before deletion.
 - A damaged tombstone is kept until bad packs are known again.
 
+**Links.** All directories of a repository are real directories and all files regular files. Programs that list, publish or delete files refuse a link in place of a directory, because it can lead into another repository. Only the path of the repository itself may be a link.
+
 ## 10. Compatibility rules
 
 - Unknown **major** version or incompatible flag: refuse to open. Never guess.
-- Higher **minor** version: readable. Writing is refused, so an old program cannot drop information.
+- Higher **minor** version: readable. Writing is refused, so an old program cannot drop information. For deleting, this applies to the version of every manifest, index and tombstone, not only of `repo.cfg`.
 - New optional data uses a non-critical section or a compatible flag. Anything that changes how data must be restored uses a critical section, an incompatible flag or a new major version.
 - Enum values not listed here are rejected.
 - After the freeze, golden repositories for each released version stay in the test suite and must remain readable.

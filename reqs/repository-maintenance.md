@@ -48,7 +48,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 - FR-15 [Must]: If any manifest, live map or index is unusable, or any live blob has no copy in an indexed pack that exists with the right length, then prune shall stop without changing the repository, and name the object and the backup.
 - FR-16 [Must]: When a pack is dead, prune shall write a tombstone for it. Packs that no index lists count as dead.
 - FR-17 [Must]: Prune shall delete a pack only if all conditions of BR-01 hold.
-- FR-18 [Must]: When more than 50 % of a pack's stored blob bytes are not kept copies, or it has a tombstone and a kept copy, prune shall write its kept copies to new packs.
+- FR-18 [Must]: When more than 50 % of a pack's stored blob bytes are not kept copies, or it has a tombstone and a kept copy, or prune read a bad copy in it of a blob that has an intact one, prune shall write its kept copies to new packs.
 - FR-19 [Must]: After a completed sweep, no index in force shall list a deleted pack.
 - FR-20 [Should]: The sweep shall also delete index files that a readable index supersedes, and tombstones whose packs are all gone.
 - FR-21 [Must]: If prune is interrupted at any point, then every remaining backup shall keep its full content and a repeated prune shall succeed.
@@ -83,7 +83,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 - BR-08: Order of prune:
   1. Mark, with all checks of FR-15.
   2. Sweep: delete the packs that BR-01 allows; publish an index without them; delete superseded index files and used-up tombstones.
-  3. Write tombstones for dead packs that have none.
+  3. Write tombstones for dead packs that have none, and for packs in which this run read a bad copy of a blob that has an intact one (FR-18). The latter are marked before anything is copied, so an interrupted prune does not forget the bad copy.
   4. Repack: publish the new packs, then an index that lists them, then tombstones for the emptied packs.
 
   Packs are deleted before the new index is written, so that a full repository can be freed. That is safe because an index that lists every kept copy is durable already, and readers skip copies in packs that are gone.
@@ -152,6 +152,7 @@ One criterion = one test. "Aged" = the tombstone's file time was set back by 72 
 - AC-34 `sweep_works_on_full_storage` (FR-28): Given an aged dead pack and no room for any new pack, index or tombstone, When pruned, Then the pack is deleted, `StorageFull` is returned And every backup has its full content.
 - AC-35 `removals_wait_for_durable_replacements` (FR-28): Given a storage that records operations, When pruned with a sweep and a repack, Then the steps of BR-08 appear in order, each durable before the next And no superseded index is deleted before the index that supersedes it is durable.
 - AC-18 `mostly_dead_pack_is_repacked` (FR-18): Given packs with exactly 50 % and with more than 50 % dead bytes, When pruned, Then only the second is repacked and gets a tombstone And all live blobs are readable.
+- AC-36 `bad_pack_is_marked_before_anything_is_copied` (FR-18, FR-28): Given a pack that is less than 50 % dead and holds a bad copy of a blob that is intact elsewhere, When prune is interrupted while repacking, Then the pack already has a tombstone And every backup has its full content.
 - AC-19 `orphaned_packs_are_reclaimed` (FR-16): Given packs of a backup killed before its first index, When pruned, aged and pruned, Then they are gone And the next backup succeeds.
 - AC-20 `no_index_lists_deleted_packs` (FR-19, FR-20): Given a completed sweep, When the repository is opened, Then all listed packs exist, superseded index files and used-up tombstones are gone And a full verify is clean.
 - AC-21 `prune_crash_at_every_step_keeps_backups` (FR-21): Given a prune that repacks, writes tombstones and sweeps with N storage operations, When storage stops after operation n, for every n from 0 to N, with and without loss of everything that was not durable (unflushed bytes, renames, removals), Then every remaining backup has its full content And a repeated prune succeeds.

@@ -8,8 +8,9 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{fs, io};
 
 use imgtool_repo::storage::{LocalStorage, LockMode, LockName, Storage};
 use support::{Run, Workspace};
@@ -250,4 +251,28 @@ fn retiring_needs_everything_to_be_read_and_the_writer_lock() {
     let run = workspace.run([&"verify", &"--retire-damaged"]);
     assert_eq!(run.code, Some(4), "{run:?}");
     assert!(!tombstones.exists());
+}
+
+#[test]
+fn retired_packs_that_cannot_be_reported_are_not_denied() {
+    for is_damaged in [true, false] {
+        let (workspace, _) = workspace_with_two_backups();
+        if is_damaged {
+            damage(&packs(&workspace)[0]);
+        }
+        let (reader, closed) = io::pipe().unwrap();
+        drop(reader);
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imgtool"));
+        command.args(["verify", "--retire-damaged"]).stdout(closed);
+        let output = command.arg("--repo").arg(workspace.repo()).output();
+
+        let output = output.unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert_eq!(workspace.repo().join("tombstones").exists(), is_damaged);
+        let says_so = stderr.contains("damaged packs were retired");
+        assert_eq!(says_so, is_damaged, "{stderr}");
+        assert_eq!(stderr.contains("cannot verify"), !is_damaged, "{stderr}");
+    }
 }

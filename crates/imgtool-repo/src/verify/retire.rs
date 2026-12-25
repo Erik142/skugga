@@ -7,7 +7,7 @@ use imgtool_format::header::ObjectId;
 use super::{DamagedObject, EntryKey, Extent, Verifier, VerifyReport};
 use crate::cancel::CancelToken;
 use crate::error::Error;
-use crate::removal::{WriterLock, remove_tombstones};
+use crate::removal::{Undeleted, WriterLock, remove_tombstones};
 use crate::repository::Repository;
 use crate::storage::ObjectName;
 use crate::tombstones::{Tombstones, publish_tombstones};
@@ -21,6 +21,8 @@ pub struct RetireReport {
     pub retired: Vec<ObjectId>,
     /// Damaged tombstones that were deleted.
     pub deleted: Vec<ObjectName>,
+    /// Damaged tombstones that could not be deleted.
+    pub undeleted: Vec<Undeleted>,
 }
 
 impl Repository {
@@ -32,12 +34,14 @@ impl Repository {
     /// not be used, because then not every blob was read. A tombstone that could not be read may
     /// be intact, and stays.
     ///
-    /// Fails like [`start_session`](Self::start_session). Cancelling has no effect once everything
-    /// was read.
+    /// Fails like [`start_session`](Self::start_session), and with [`Error::Unsupported`] if any
+    /// manifest, index file or tombstone has a higher minor version than this program writes.
+    /// Cancelling has no effect once everything was read.
     pub fn retire_damaged(&self, cancel: &CancelToken) -> Result<RetireReport, Error> {
         // From now on, no other process writes or deletes a tombstone.
         let mut writer = WriterLock::take(self)?;
         let _readers = self.lock_for_reading()?;
+        self.expect_known_versions(&self.manifest_ids()?)?;
         let tombstones = Tombstones::read(self)?;
         let verifier = self.check(&[], Extent::EveryCopy, cancel)?;
         cancel.check()?;
@@ -51,11 +55,13 @@ impl Repository {
             let damaged = unusable.filter(|it| matches!(it.error, Error::Corrupt { .. }));
             deleted.extend(damaged.map(|it| it.file));
         }
-        remove_tombstones(self, &mut writer, &deleted)?;
+        let undeleted = remove_tombstones(self, &mut writer, &deleted)?;
+        deleted.retain(|file| undeleted.iter().all(|it| it.file != *file));
         Ok(RetireReport {
             verified: verifier.into_report(),
             retired,
             deleted,
+            undeleted,
         })
     }
 }

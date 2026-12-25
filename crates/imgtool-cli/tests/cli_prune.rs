@@ -190,6 +190,10 @@ fn stopped_prune_names_object_backup_and_remedy() {
     let newer = |path: &Path| raise_major_version(path);
     stop(manifest, &newer, 1, &[&backup, "use a newer version"]);
     stop(index, &damage, 3, &["rebuild the index"]);
+    let pack = &files(&workspace, "packs")[0];
+    let truncate = |path: &Path| fs::write(path, "too short").unwrap();
+    let advice = ["back up the source again", "otherwise forget that backup"];
+    stop(pack, &truncate, 3, &advice);
     fs::remove_file(index).unwrap();
     let run = workspace.run([&"prune"]);
     assert_code(&run, 3);
@@ -319,4 +323,36 @@ fn rebuild_index_reports_what_it_left_out() {
     let name = pack.file_name().unwrap().to_str().unwrap();
     assert_says(&run.stdout, &["damaged  packs/", name]);
     assert_eq!(run.field("indexed packs"), "1");
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_names_what_it_could_not_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let (workspace, [first, second, _]) = workspace_with([1, 2, 3]);
+    forget(&workspace, &first);
+    forget(&workspace, &second);
+    let marked = workspace.run([&"prune"]).succeeded();
+    assert_eq!(marked.field("retired packs"), "2");
+    age_tombstones(&workspace);
+    let packs = files(&workspace, "packs");
+    let allow = |mode: u32| {
+        for directory in packs.iter().filter_map(|pack| pack.parent()) {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    allow(0o500);
+
+    let run = workspace.run([&"prune"]);
+
+    allow(0o700);
+    assert_code(&run, 1);
+    assert_eq!(run.field("deleted packs"), "0");
+    let lines = run.stdout.lines();
+    let undeleted = lines.filter(|line| line.starts_with("not deleted: packs/"));
+    assert_eq!(undeleted.count(), 2, "{run:?}");
+    let expected = "files that could not be deleted: 2; everything else was done";
+    assert_says(&run.stderr, &[expected]);
+    let again = workspace.run([&"prune"]).succeeded();
+    assert_eq!(again.field("deleted packs"), "2");
 }
