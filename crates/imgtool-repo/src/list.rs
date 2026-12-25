@@ -26,15 +26,25 @@ pub struct BackupList {
 pub struct Backup {
     pub id: ObjectId,
     pub info: BackupInfo,
+    /// The size of the disk that was backed up.
+    pub disk_bytes: u64,
 }
 
 impl Backup {
-    fn new(manifest: &Manifest) -> Self {
+    /// What a listing shows of a manifest.
+    pub fn new(manifest: &Manifest) -> Self {
         Self {
             id: manifest.backup_id(),
             info: manifest.content().info.clone(),
+            disk_bytes: disk_bytes(manifest),
         }
     }
+}
+
+fn disk_bytes(manifest: &Manifest) -> u64 {
+    let disk = &manifest.content().disk;
+    let sector = disk.logical_sector_size.into();
+    disk.total_sectors.saturating_mul(sector)
 }
 
 /// A manifest that cannot be used.
@@ -68,9 +78,30 @@ impl Repository {
                 }),
             }
         }
+        list.damaged.extend(self.linked_damage()?);
         list.valid
             .sort_by_key(|backup| (backup.info.created, backup.id));
         Ok(list)
+    }
+
+    /// Manifests that are links or directories, which [`Self::manifest_ids`] leaves out.
+    fn linked_damage(&self) -> Result<Vec<DamagedBackup>, Error> {
+        let linked = files::list_irregular(self.storage(), ObjectKind::Manifest)?;
+        let damaged = linked.into_iter().map(|file| DamagedBackup {
+            file,
+            error: files::not_regular(),
+        });
+        Ok(damaged.collect())
+    }
+
+    /// The ids of the manifests that are links or directories.
+    pub(crate) fn linked_manifest_ids(&self) -> Result<Vec<ObjectId>, Error> {
+        let linked = files::list_irregular(self.storage(), ObjectKind::Manifest)?;
+        let ids = linked.into_iter().filter_map(|name| match name {
+            ObjectName::Manifest(id) => Some(id),
+            _ => None,
+        });
+        Ok(ids.collect())
     }
 
     /// The ids of all backups that start with `prefix`, in ascending order. Only the names of the
@@ -87,7 +118,9 @@ impl Repository {
         }
         let prefix = prefix.to_ascii_lowercase();
         let _lock = self.lock_for_reading()?;
-        let ids = self.manifest_ids()?.into_iter();
+        let mut ids = self.manifest_ids()?;
+        ids.extend(self.linked_manifest_ids()?);
+        let ids = ids.into_iter();
         let mut found: Vec<_> = ids
             .filter(|id| id.to_string().starts_with(&prefix))
             .collect();

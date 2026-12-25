@@ -20,7 +20,7 @@ use crate::cancel::CancelToken;
 use crate::check::Region;
 use crate::error::Error;
 use crate::mem_index::{EntryKey, EntrySet, MemIndex};
-use crate::reader::{BlobReader, blame_file, check_still_there, expect_pack};
+use crate::reader::{BlobReader, DamagedIndex, blame_file, check_still_there, expect_pack};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
 use crate::tombstones::{TombstoneFile, read_tombstones};
@@ -92,15 +92,17 @@ impl Repository {
         // everything that a listed manifest needs is found.
         let mut backups = list_ids(self, ObjectKind::Manifest)?;
         backups.sort_unstable();
-        let blobs = BlobReader::load(self).map_err(|error| check_still_there(self, error))?;
+        let linked = self.linked_manifest_ids()?;
+        let blobs = load_blobs(self)?;
         let packs = files::list_files(self.storage(), ObjectKind::Pack)?;
         let tombstones = read_tombstones(self)?;
         // An empty directory in place of the repository would have no damage.
         self.expect_present()?;
-        let (chosen, others) = choose(backups, wanted)?;
+        let (chosen, others) = choose(backups, &linked, wanted)?;
 
         let mut verifier = Verifier::new(self, blobs, cancel);
         verifier.check_tombstones(tombstones);
+        verifier.report_linked(&linked);
         verifier.check_packs(&packs.into_iter().collect())?;
         for backup in &others {
             verifier.read_manifest(backup)?;
@@ -131,14 +133,31 @@ enum Extent {
 /// Splits the backups into those that were asked for and the others.
 fn choose(
     backups: Vec<ObjectId>,
+    linked: &[ObjectId],
     wanted: &[ObjectId],
 ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), Error> {
-    if wanted.iter().any(|id| !backups.contains(id)) {
+    let is_unknown = |id: &ObjectId| !backups.contains(id) && !linked.contains(id);
+    if wanted.iter().any(is_unknown) {
         let detail = "no backup has this id";
         return Err(Error::InvalidArgument { detail });
     }
     let is_chosen = |id: &ObjectId| wanted.is_empty() || wanted.contains(id);
     Ok(backups.into_iter().partition(is_chosen))
+}
+
+/// The index, with the index files that are links or directories among the damaged ones, because
+/// what only they list is unknown.
+fn load_blobs(repository: &Repository) -> Result<BlobReader<'_>, Error> {
+    let load = BlobReader::load(repository);
+    let mut blobs = load.map_err(|error| check_still_there(repository, error))?;
+    let linked = files::list_irregular(repository.storage(), ObjectKind::Index)?;
+    blobs
+        .damaged
+        .extend(linked.into_iter().map(|file| DamagedIndex {
+            file,
+            error: files::not_regular(),
+        }));
+    Ok(blobs)
 }
 
 fn list_ids(repository: &Repository, kind: ObjectKind) -> Result<Vec<ObjectId>, Error> {
@@ -208,6 +227,15 @@ impl<'a> Verifier<'a> {
         for (file, tombstone) in tombstones {
             let error = tombstone.err();
             error.map(|error| self.findings.add_file(file, error));
+        }
+    }
+
+    /// Reports manifests that are links or directories. Their backups cannot be checked.
+    fn report_linked(&mut self, backups: &[ObjectId]) {
+        for &backup in backups {
+            let file = ObjectName::Manifest(backup);
+            let finding = self.findings.add_file(file, files::not_regular());
+            self.findings.affect(finding, backup);
         }
     }
 

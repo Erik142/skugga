@@ -4,6 +4,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use imgtool_format::header::ObjectId;
+use imgtool_repo::list::Backup;
 use imgtool_repo::{Error, Repository};
 
 use crate::commands::{find_even_damaged, summary};
@@ -47,7 +48,7 @@ pub(crate) fn forget(
 /// One line. Fails for a backup that must not be deleted.
 fn describe(repository: &Repository, backup: &ObjectId) -> Result<String, Failure> {
     match repository.manifest(backup) {
-        Ok(manifest) => Ok(summary(&manifest)),
+        Ok(manifest) => Ok(summary(&Backup::new(&manifest))),
         Err(error @ Error::Corrupt { .. }) => Ok(format!(
             "{backup}  damaged  {}",
             escape(&with_causes(&error))

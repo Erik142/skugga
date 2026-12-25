@@ -265,3 +265,14 @@ fn power_loss_after_forget_keeps_the_newest_backup() {
         assert!(chunks.unwrap() == noise_chunks(2..6), "{loss:?}");
     }
 }
+
+#[test]
+fn list_gives_the_size_of_the_disk_without_reading_again() {
+    let (dir, _) = repository_with_three_backups();
+    let repository = Repository::open(dir.path()).unwrap();
+
+    let list = repository.backups().unwrap();
+
+    let size = 3 * u64::from(common::fixture::CHUNK_SIZE);
+    assert!(list.valid.iter().all(|backup| backup.disk_bytes == size));
+}

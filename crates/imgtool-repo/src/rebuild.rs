@@ -76,6 +76,10 @@ fn rebuild<'r>(
             }
         }
     }
+    for file in files::list_irregular(repository.storage(), ObjectKind::Pack)? {
+        let error = files::not_regular();
+        report.unreadable_packs.push(UnreadablePack { file, error });
+    }
     cancel.check()?;
     writer.finish()?;
     Ok(report)
@@ -100,6 +104,13 @@ fn damaged_indexes(
             Err(error) => report.unreadable_indexes.push(DamagedIndex { file, error }),
         }
     }
+    let linked = files::list_irregular(repository.storage(), ObjectKind::Index)?;
+    report
+        .unreadable_indexes
+        .extend(linked.into_iter().map(|file| DamagedIndex {
+            file,
+            error: files::not_regular(),
+        }));
     Ok(damaged)
 }
 

@@ -12,8 +12,9 @@ use imgtool_engine::restore::restore;
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
-use imgtool_format::manifest::{Manifest, SourceKind};
+use imgtool_format::manifest::SourceKind;
 use imgtool_repo::cancel::CancelToken;
+use imgtool_repo::list::Backup;
 use imgtool_repo::{CreateOptions, Error, Repository};
 
 use crate::Command;
@@ -263,18 +264,14 @@ fn print_restore_report(
 }
 
 /// One line about a backup, with the label last because it may contain anything.
-pub(crate) fn summary(manifest: &Manifest) -> String {
-    let content = manifest.content();
-    let (info, disk) = (&content.info, &content.disk);
-    let size = disk
-        .total_sectors
-        .saturating_mul(disk.logical_sector_size.into());
+pub(crate) fn summary(backup: &Backup) -> String {
+    let (info, size) = (&backup.info, backup.disk_bytes);
     let source = match info.source {
         SourceKind::Disk => "disk",
         SourceKind::Volume => "volume",
         SourceKind::ImageFile => "image file",
     };
-    let (id, time) = (manifest.backup_id(), utc(info.created));
+    let (id, time) = (backup.id, utc(info.created));
     let label = escape(&info.label);
     format!("{id}  {time}  {source}  {size} bytes  {label}")
 }
@@ -283,7 +280,7 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     let backups = repository.backups()?;
     for backup in backups.valid {
-        writeln!(out, "{}", summary(&repository.manifest(&backup.id)?))?;
+        writeln!(out, "{}", summary(&backup))?;
     }
     let mut causes = Vec::new();
     for damaged in backups.damaged {

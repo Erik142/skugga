@@ -29,6 +29,11 @@ impl Repository {
         let mut chosen = backups.to_vec();
         chosen.sort_unstable();
         chosen.dedup();
+        // A link may lead to an intact backup, like a manifest that cannot be read.
+        let linked = self.linked_manifest_ids()?;
+        if chosen.iter().any(|id| linked.contains(id)) {
+            return Err(files::not_regular());
+        }
         if chosen.iter().any(|id| !known.contains(id)) {
             let detail = "no backup has this id";
             return Err(Error::InvalidArgument { detail });
