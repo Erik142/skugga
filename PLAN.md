@@ -960,7 +960,7 @@ Gaps in the spec, filled by assumption
 - A39 "Input" of a restore is the repository. The image a backup was made from is not recorded with its path, so replacing it with `--overwrite` is allowed and not noticed.
 
 Risks
-- The path is checked and then used by name, as `std` cannot open a file relative to an open directory. Someone who swaps the parent directory in between can move a **new** file elsewhere. It is created with `create_new`, so nothing existing is lost. An existing target is safe, because its handle is kept.
+- The path is checked and then used by name, as `std` cannot open a file relative to an open directory. Someone who swaps the parent directory in between can move a **new** file elsewhere. It is created with `create_new`, so nothing existing is lost. An existing target is safe, because its path is compared with the open handle again before anything is discarded.
 - Before T-38 and T-39, the engine can overwrite a target without all checks. The CLI command comes only in T-44, so no user can reach that state.
 - AC-06 and the forged rows of AC-07 cannot be made through `Session::commit`, which refuses them. They need a manifest written by hand (`header::seal`, `Manifest::new`), with blobs stored by a session that commits something else.
 - A flush is slow on macOS (`F_FULLFSYNC`), and AC-14 and AC-15 repeat many restores, so their images must be small.
@@ -1226,6 +1226,16 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - 2026-12-24: plan created, T-36 to T-45, all todo.
 - 2026-12-24: user approved the plan, with a local commit after each task.
 - 2026-12-25: restore review done (A31, A35 revised): only the directories the repository uses are compared; `Target{op, source}` names the failed step; a target is locked while restored, in use is `InvalidArgument`; each flush checks path, link count and length. Open: spec error table lacks these cases; spec FR-19 mentions control characters only.
+
+---
+
+### Metrics (image-restore)
+started: 2026-12-24 | finished: 2026-12-25 | size: feature | difficulty: D3
+dispatches: implementer (tasks T-36 to T-45 and 1 fix run), task-planner 1, qa-verifier 1, code-reviewer 1, security-auditor 2 | one review per feature instead of per D3 task
+gate reds: 0 at task gates | escalations: none | review findings: 0 blockers, 0 majors in code review; QA 1 blocker (concurrent restore), security 2 medium, all fixed
+spec rounds: 1 | tokens: n/a
+
+Open: security lows (a repeated failed creation skips the directory flush; on exFAT an empty target may be refused, unverified); SIGXFSZ ends the process without a message; some invisible characters are not escaped; the spec's error table lacks the locked, moved and grown target cases.
 
 ---
 
@@ -1594,7 +1604,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `grep -rnE "\bremove\(|remove_file|remove_dir" crates/*/src`; `cargo +nightly fuzz run <target> -- -max_total_time=1800` for each target
 - Gate: host    Risk/notes: a finding is fixed with `@debugger` and a regression test, and restarts the run for that parser.
 
-#### T-62 — End-to-end tests of the `imgtool` binary; close milestone 2          [ ] todo
+#### T-62 — End-to-end tests of the `imgtool` binary; close milestone 2          [x] done
 - Type: slice
 - Requirements: FR-01, FR-08, FR-10, FR-17, FR-24, NFR-03; FR-16 of image-backup; FR-01 of image-restore
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1671,3 +1681,24 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-24: plan created, T-46 to T-62, all todo.
 - 2026-12-24: user approved the plan, with a local commit after each task.
+
+### Metrics (repository-maintenance)
+started: 2026-12-25 | finished: 2026-12-25 | size: feature | difficulty: D3
+dispatches: implementer 6 (T-46 to T-48, T-49 to T-52, T-53 to T-58, T-59 to T-61, review fixes, T-62), task-planner 1, qa-verifier 1, code-reviewer 2, security-auditor 2
+gate reds: 2 (flaky test, function length) | escalations: none | review findings: 1 high and 2 medium (security), 2 majors (code), 2 medium test findings (QA), all fixed and re-reviewed
+spec rounds: 2 (prune may retire a pack with a bad copy) | tokens: n/a
+
+Fuzzing: all ten targets ran 1801 s each with exit 0 on the tree committed as 62225b9. The fix commit a2a5203 changed accessors in imgtool-format, no parser.
+
+Verification: full suite green on macOS arm64 (659 tests) and Linux arm64 in a container (657). After the last split of one end-to-end test, only the imgtool-cli tests were rerun.
+
+Open, not fixed:
+- One leftover in `tmp/` that cannot be removed blocks prune and every backup.
+- A linked index file is ignored, so `verify --retire-damaged` may remove a damaged tombstone without having read everything.
+- `forget` goes ahead when another manifest has a newer major version.
+- A damaged repository id in an own file makes it look foreign; format.md and architecture.md disagree on this.
+- Repeated blob ids in an index cost quadratic time; byte sums do not saturate; tombstones are published without a last presence check; a directory swapped for a link during a deletion is not caught.
+- BR-04 does not list `list`, which takes the shared readers lock.
+- A linked `index/` or `manifests/` now also stops listing and restore.
+
+Not verified: Windows, Linux x86_64, SMB, real power loss, dependency advisories (no scanner installed).
