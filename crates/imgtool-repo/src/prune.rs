@@ -190,14 +190,15 @@ impl<'r> Pruner<'r> {
         )
     }
 
-    /// Lists dead packs in a tombstone, also those that no index lists, and packs with a bad copy
-    /// of a blob that has an intact one. Later prunes and backups could rely on the bad one, and
-    /// after an interruption nobody would know about it.
+    /// Lists dead packs in a tombstone, also those that no index lists, and packs with a bad copy.
+    /// Later prunes and backups could rely on the bad one, and after an interruption nobody would
+    /// know about it. If there is no intact copy, the next backup of a source that still has the
+    /// data stores it again.
     fn retire_useless_packs(&mut self, writer: &mut WriterLock) -> Result<(), Error> {
         let usage = self.copies.usage(&self.packs);
         let is_useful = |pack| {
             let usage = usage.get(pack);
-            usage.is_some_and(|usage| usage.has_kept && !usage.has_replaced)
+            usage.is_some_and(|it| it.has_kept && !it.has_replaced && !it.has_lost)
         };
         let useless = self.packs.keys().filter(|pack| !is_useful(pack));
         self.retire(writer, useless.copied().collect())

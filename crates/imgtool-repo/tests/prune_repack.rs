@@ -261,6 +261,28 @@ fn full_storage_during_repack_keeps_what_was_repacked() {
     assert!(read_chunks(&repository, &second).unwrap() == needed);
 }
 
+/// Prune is the one that found the damage, so a backup of an intact source has to repair it.
+#[test]
+fn lost_chunk_that_prune_read_is_stored_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repository = create(root, LARGE);
+    let first = back_up(&repository, "", &noise_chunks(0..4)).unwrap();
+    let needed = noise_chunks(1..2);
+    let second = back_up(&repository, "", &needed).unwrap();
+    repository.forget(&[first]).unwrap();
+    let pack = packs_of_chunk(root, 1);
+    damage_copy(root, &copies_of(root, chunk_id(1))[0]);
+
+    let report = prune(&repository).unwrap();
+
+    assert_eq!(report.damaged[0].backups, [second]);
+    assert!(report.retired.contains(&pack[0]), "{:?}", report.retired);
+    let third = back_up(&repository, "", &needed).unwrap();
+    assert!(read_chunks(&repository, &third).unwrap() == needed);
+    assert!(read_chunks(&repository, &second).unwrap() == needed);
+}
+
 /// Prunes a repository with a lost chunk, whose map is copied to a new pack. The old copy of the
 /// map is damaged before call `damage_at` of the storage. Returns the number of calls.
 fn prune_while_the_map_decays(damage_at: usize) -> usize {

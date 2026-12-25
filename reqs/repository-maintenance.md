@@ -78,12 +78,12 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
   | Prune | exclusive throughout | exclusive, for the sweep only |
 
 - BR-05: Verify gives exit code 3 for any damage except a bad copy of a blob that has an intact one, which is a warning. A skipped sweep gives 0.
-- BR-06: If prune finds that a live blob has no intact copy, it reports pack and backups, keeps the pack, continues with the others and ends with exit code 3.
+- BR-06: If prune finds that a live blob has no intact copy, it reports pack and backups, keeps the pack, writes a tombstone for it, so that the next backup stores the blob again, continues with the others, says that `verify` checks the rest, and ends with exit code 3.
 - BR-07: Each live blob has exactly one kept copy. Candidates are copies in indexed packs that exist with the right length; one in a pack without a tombstone is preferred. All other copies count as dead. If a kept copy turns out to be bad, an intact candidate replaces it, and the pack with that one is then not dead.
 - BR-08: Order of prune:
   1. Mark, with all checks of FR-15.
   2. Sweep: delete the packs that BR-01 allows; publish an index without them; delete superseded index files and used-up tombstones.
-  3. Write tombstones for dead packs that have none, and for packs in which this run read a bad copy of a blob that has an intact one (FR-18). The latter are marked before anything is copied, so an interrupted prune does not forget the bad copy.
+  3. Write tombstones for dead packs that have none, and for packs in which this run read a bad copy (FR-18, BR-06). The latter are marked before anything is copied, so an interrupted prune does not forget the bad copy.
   4. Repack, in batches of about one new pack each: publish the new packs, then an index that lists them, then tombstones for the packs that the batch emptied, then the next batch. A storage that fills up keeps what was emptied by then, so that later prunes can delete it.
 
   Packs are deleted before the new index is written, so that a full repository can be freed. That is safe because an index that lists every kept copy is durable already, and readers skip copies in packs that are gone.

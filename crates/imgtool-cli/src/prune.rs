@@ -65,6 +65,13 @@ fn print_prune_report(
         print_damage(out, &object, &damaged.error, &damaged.backups)?;
         causes.push(damaged.error.into());
     }
+    if !causes.is_empty() {
+        writeln!(
+            out,
+            "`imgtool verify` checks the rest; a new backup of a source that still has the data \
+             stores it again"
+        )?;
+    }
     let unusable = report.unusable_tombstones;
     for tombstone in &unusable {
         print_damage(out, &tombstone.file, &tombstone.error, &[])?;
