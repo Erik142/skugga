@@ -25,8 +25,9 @@ impl FormatError {
 pub enum Feature {
     #[error("format major version {0}")]
     MajorVersion(u16),
-    /// Only returned for writing: a higher minor version can be read.
-    #[error("writing to format minor version {0}")]
+    /// A higher minor version can be read, unless it uses values that this version does not
+    /// know. Writing to it is refused.
+    #[error("format minor version {0}")]
     MinorVersion(u16),
     /// Contains the unknown bits only.
     #[error("incompatible feature flags {0:#010x}")]

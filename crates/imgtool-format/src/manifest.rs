@@ -227,10 +227,18 @@ impl Manifest {
     ) -> Result<Self, FormatError> {
         let (header, payload) = header::parse_sealed(file, FileKind::Manifest, MAX_MANIFEST_LEN)?;
         header.expect_ids(repository_id, backup_id)?;
+        let content = header.judge(Self::parse_content(payload, chunk_size))?;
+        Ok(Self { header, content })
+    }
+
+    fn parse_content(
+        payload: &[u8],
+        chunk_size: ChunkSize,
+    ) -> Result<ManifestContent, FormatError> {
         let sections = section::parse_sections(payload, &SECTIONS, MAX_SECTIONS)?;
         let content = decode::content(&sections)?;
         check::content(&content, chunk_size).map_err(FormatError::corrupt)?;
-        Ok(Self { header, content })
+        Ok(content)
     }
 }
 

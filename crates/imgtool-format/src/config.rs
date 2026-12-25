@@ -118,6 +118,10 @@ impl Config {
     pub fn parse(file: &[u8]) -> Result<Self, FormatError> {
         let (header, payload) = header::parse_sealed(file, FileKind::Config, MAX_CONFIG_LEN)?;
         header.expect_ids(header.repository_id, header.repository_id)?;
+        header.judge(Self::parse_payload(header, payload))
+    }
+
+    fn parse_payload(header: FileHeader, payload: &[u8]) -> Result<Self, FormatError> {
         // The file size already bounds the number of sections.
         let sections = section::parse_sections(payload, &[CONFIG_SECTION], usize::MAX)?;
         let [section] = sections[..] else {

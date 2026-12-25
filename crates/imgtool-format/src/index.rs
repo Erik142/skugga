@@ -192,6 +192,14 @@ impl Index {
     ) -> Result<Self, FormatError> {
         let (header, payload) = header::parse_sealed(file, FileKind::Index, MAX_INDEX_LEN)?;
         header.expect_ids(repository_id, index_id)?;
+        header.judge(Self::parse_payload(header, payload, chunk_size))
+    }
+
+    fn parse_payload(
+        header: FileHeader,
+        payload: &[u8],
+        chunk_size: ChunkSize,
+    ) -> Result<Self, FormatError> {
         let mut reader = Reader::new(payload);
         let pack_count = reader.u32()?;
         let superseded_count = reader.u32()?;
@@ -213,7 +221,9 @@ impl Index {
             superseded,
             packs,
         };
-        index.check_ids(index_id).map_err(FormatError::corrupt)?;
+        index
+            .check_ids(header.object_id)
+            .map_err(FormatError::corrupt)?;
         Ok(index)
     }
 }

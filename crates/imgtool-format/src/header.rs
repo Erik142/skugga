@@ -120,15 +120,35 @@ impl FileHeader {
     /// newer format is reported as unsupported and not as damaged. Bytes that a checksum covers
     /// should be verified before, because a flipped bit looks the same.
     pub fn parse(file: &[u8], kind: FileKind) -> Result<Self, FormatError> {
+        match Self::read(file, kind)? {
+            (header, None) => Ok(header),
+            (_, Some(refusal)) => Err(refusal),
+        }
+    }
+
+    /// Like [`parse`](Self::parse), but gives the header together with the reason to refuse it,
+    /// for a caller that has yet to verify a checksum over these bytes. Fails at once if there
+    /// is no header to give.
+    pub(crate) fn read(
+        file: &[u8],
+        kind: FileKind,
+    ) -> Result<(Self, Option<FormatError>), FormatError> {
         let mut reader = Reader::new(file);
         if reader.array()? != *kind.magic() {
             return Err(FormatError::corrupt("wrong magic bytes"));
         }
         let major_version = reader.u16()?;
-        if major_version != MAJOR_VERSION {
-            let what = Feature::MajorVersion(major_version);
-            return Err(FormatError::Unsupported { what });
+        let newer = (major_version != MAJOR_VERSION).then_some(FormatError::Unsupported {
+            what: Feature::MajorVersion(major_version),
+        });
+        match Self::read_fields(&mut reader) {
+            Ok((header, refusal)) => Ok((header, newer.or(refusal))),
+            Err(cut_off) => Err(newer.unwrap_or(cut_off)),
         }
+    }
+
+    /// The fields after the major version.
+    fn read_fields(reader: &mut Reader<'_>) -> Result<(Self, Option<FormatError>), FormatError> {
         let minor_version = reader.u16()?;
         let header_len = reader.u32()?;
         let repository_id = ObjectId(reader.array()?);
@@ -137,20 +157,37 @@ impl FileHeader {
         let reserved = reader.u16()?;
         let incompatible_flags = reader.u32()?;
         let compatible_flags = reader.u32()?;
+        let last_reserved = reader.u32()?;
 
-        check_readable(incompatible_flags, crypto_suite)?;
-        if header_len != HEADER_LEN as u32 {
-            return Err(FormatError::corrupt("wrong header length"));
-        }
-        if reserved != 0 || reader.u32()? != 0 {
-            return Err(FormatError::corrupt("reserved header field is not zero"));
-        }
-        Ok(Self {
+        let refusal = if let Err(unreadable) = check_readable(incompatible_flags, crypto_suite) {
+            Some(unreadable)
+        } else if header_len != HEADER_LEN as u32 {
+            Some(FormatError::corrupt("wrong header length"))
+        } else if reserved != 0 || last_reserved != 0 {
+            Some(FormatError::corrupt("reserved header field is not zero"))
+        } else {
+            None
+        };
+        let header = Self {
             minor_version,
             compatible_flags,
             repository_id,
             object_id,
-        })
+        };
+        Ok((header, refusal))
+    }
+
+    /// What reading the payload of this file gave, once its checksum is known to be right. A
+    /// newer minor version may add values that this one does not know, so such a file is not
+    /// damaged if its payload cannot be read.
+    pub(crate) fn judge<T>(&self, payload: Result<T, FormatError>) -> Result<T, FormatError> {
+        match payload {
+            Err(FormatError::Corrupt { .. }) if self.minor_version > MINOR_VERSION => {
+                let what = Feature::MinorVersion(self.minor_version);
+                Err(FormatError::Unsupported { what })
+            }
+            other => other,
+        }
     }
 
     /// Checks that the file belongs to the repository and is the object its name says.

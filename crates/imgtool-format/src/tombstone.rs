@@ -71,6 +71,11 @@ impl Tombstone {
     ) -> Result<Self, FormatError> {
         let (header, payload) = header::parse_sealed(file, FileKind::Tombstone, MAX_TOMBSTONE_LEN)?;
         header.expect_ids(repository_id, tombstone_id)?;
+        let packs = header.judge(Self::parse_payload(payload))?;
+        Ok(Self { header, packs })
+    }
+
+    fn parse_payload(payload: &[u8]) -> Result<Vec<ObjectId>, FormatError> {
         let mut reader = Reader::new(payload);
         let count = reader.u32()?;
         reader.zeros(4)?;
@@ -81,7 +86,7 @@ impl Tombstone {
         if has_repeats(packs.iter()) {
             return Err(FormatError::corrupt(REPEATED));
         }
-        Ok(Self { header, packs })
+        Ok(packs)
     }
 }
 

@@ -224,22 +224,27 @@ pub struct PackOutline {
     header_bytes: [u8; HEADER_LEN],
     hashed_footer: [u8; HASHED_FOOTER_LEN],
     hash: [u8; blake3::OUT_LEN],
+    /// Why the header cannot be read, which counts only if the hash over it is right.
+    refusal: Option<FormatError>,
 }
 
 impl PackOutline {
     /// Takes the first and the last bytes of a pack of `file_len` bytes.
+    ///
+    /// A header of another format is refused by [`entries`](Self::entries), after the hash, if
+    /// the footer is one of this format: a flipped bit looks the same as a newer format.
     pub fn parse(
         header_bytes: &[u8; HEADER_LEN],
         footer: &[u8; FOOTER_LEN],
         file_len: u64,
     ) -> Result<Self, FormatError> {
-        // First, because a newer format may have another footer.
-        let header = FileHeader::parse(header_bytes, FileKind::Pack)?;
+        let (header, refusal) = FileHeader::read(header_bytes, FileKind::Pack)?;
         let mut reader = Reader::new(footer);
         let hashed_footer = reader.array()?;
         let hash = reader.array()?;
         if reader.array()? != *FOOTER_MAGIC {
-            return Err(FormatError::corrupt("end marker is missing"));
+            // A newer format may have another footer.
+            return Err(refusal.unwrap_or(FormatError::corrupt("end marker is missing")));
         }
 
         let mut reader = Reader::new(&hashed_footer);
@@ -258,6 +263,7 @@ impl PackOutline {
             header_bytes: *header_bytes,
             hashed_footer,
             hash,
+            refusal,
         })
     }
 
@@ -279,6 +285,9 @@ impl PackOutline {
     ) -> Result<Vec<PackEntry>, FormatError> {
         if metadata_hash(&[&self.header_bytes, directory, &self.hashed_footer]) != self.hash {
             return Err(FormatError::corrupt("checksum does not match"));
+        }
+        if let Some(refusal) = self.refusal {
+            return Err(refusal);
         }
         parse_entries(directory, self.directory.start, chunk_size)
     }
