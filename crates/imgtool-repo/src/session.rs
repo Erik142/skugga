@@ -108,7 +108,8 @@ impl Checks {
 impl Repository {
     /// Starts writing. Fails with [`Error::Locked`] while another session is open, and with
     /// [`Error::Unsupported`] if a newer program with a higher minor version of the format
-    /// created the repository or a tombstone.
+    /// created the repository, or one with a higher major version wrote a tombstone. A
+    /// tombstone with a higher minor version is honoured; only deleting refuses it.
     pub fn start_session(&self, options: &SessionOptions) -> Result<Session<'_>, Error> {
         let lock = self.lock_for_writing()?;
         // Without the lock, the files could belong to a session that is still running.
@@ -199,7 +200,7 @@ impl Session<'_> {
         // The limit comes from the configuration.
         let blob = Blob::new(blob_type, raw, chunk_size)
             .map_err(|error| Error::format(ObjectName::Config, error))?;
-        self.store(blob.id(), || blob.compress(), cancel)
+        self.store((blob.id(), blob_type), || blob.compress(), cancel)
     }
 
     /// Like [`put`](Self::put) for a blob that was compressed before, for example by another
@@ -219,32 +220,44 @@ impl Session<'_> {
             let detail = "blob is larger than the limit";
             return Err(Error::InvalidArgument { detail });
         }
-        self.store(info.id, || blob.into_record(), cancel)
+        self.store((info.id, info.blob_type), || blob.into_record(), cancel)
     }
 
     fn store<'a>(
         &mut self,
-        id: BlobId,
+        (id, blob_type): (BlobId, BlobType),
         record: impl FnOnce() -> BlobRecord<'a>,
         cancel: &CancelToken,
     ) -> Result<BlobId, Error> {
-        let result = cancel.check().and_then(|()| self.add(&id, record));
+        let result = cancel
+            .check()
+            .and_then(|()| self.add((&id, blob_type), record));
         self.ended = result.is_err();
         result.map(|()| id)
     }
 
     fn add<'a>(
         &mut self,
-        id: &BlobId,
+        (id, blob_type): (&BlobId, BlobType),
         record: impl FnOnce() -> BlobRecord<'a>,
     ) -> Result<(), Error> {
-        if !self.contains(id)? {
+        if !self.can_reuse(id, blob_type)? {
             let record = record();
             self.packs.append(&record, &mut self.blobs.index)?;
             self.report.add_new(record.info());
         }
         self.report.blobs_seen += 1;
         Ok(())
+    }
+
+    /// A damaged map would only be noticed by the commit, after the whole source was read, and
+    /// again in every later run. So a stored one is read before it is reused.
+    fn can_reuse(&mut self, id: &BlobId, blob_type: BlobType) -> Result<bool, Error> {
+        match blob_type {
+            BlobType::Data => self.contains(id),
+            BlobType::Map if self.blobs.index.is_in_started_pack(id) => Ok(true),
+            BlobType::Map => self.checks.find_intact(&self.blobs, id),
+        }
     }
 
     pub const fn report(&self) -> SessionReport {

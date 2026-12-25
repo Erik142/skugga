@@ -164,8 +164,9 @@ fn stored_blobs_are_checked_while_a_tombstone_is_unusable() {
     }
 }
 
+/// Maps are the exception: the commit needs them, so a bad one has to be noticed before.
 #[test]
-fn nothing_is_read_without_an_unusable_tombstone() {
+fn only_maps_are_read_without_an_unusable_tombstone() {
     let dir = tempfile::tempdir().unwrap();
     let repository = create(dir.path(), 0);
     let chunks = noise_chunks(0..3);
@@ -180,7 +181,7 @@ fn nothing_is_read_without_an_unusable_tombstone() {
         store(&mut session, "", &chunks).unwrap();
 
         assert_eq!(session.report().stored_bytes, 0);
-        assert_eq!(pack_reads(&faults), 0);
+        assert_eq!(pack_reads(&faults), 1);
     }
 }
 
