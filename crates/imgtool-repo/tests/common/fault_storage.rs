@@ -67,6 +67,7 @@ struct Written {
 #[derive(Debug, Default)]
 struct State {
     log: Vec<Op>,
+    reads: Vec<(ObjectName, u64, u64)>,
     stop_after: Option<usize>,
     confirm_fails: bool,
     /// The kind of file there is limited room for, and the bytes left.
@@ -87,6 +88,11 @@ impl Faults {
     /// The operations that were let through, in order.
     pub fn log(&self) -> Vec<Op> {
         self.state().log.clone()
+    }
+
+    /// File, start and end of each [`Op::Read`], in order.
+    pub fn reads(&self) -> Vec<(ObjectName, u64, u64)> {
+        self.state().reads.clone()
     }
 
     /// Lets the first `operations` operations of this storage through and fails all later
@@ -170,8 +176,7 @@ impl Faults {
     }
 
     fn wrote(&self, name: ObjectName, bytes: &[u8]) {
-        let mut state = self.state();
-        let state = &mut *state;
+        let state = &mut *self.state();
         let file = state.files.entry(name).or_default();
         file.len += bytes.len() as u64;
         let missing = MAGIC_LEN - file.magic.len();
@@ -370,7 +375,11 @@ impl ReadFile for FaultReadFile {
 
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.faults.begin(Op::Read(self.name))?;
-        if self.faults.state().unreadable == Some(self.name) {
+        let mut state = self.faults.state();
+        state
+            .reads
+            .push((self.name, offset, offset + buf.len() as u64));
+        if state.unreadable == Some(self.name) {
             return Err(io::Error::other("injected fault: unreadable file"));
         }
         self.inner.read_exact_at(offset, buf)

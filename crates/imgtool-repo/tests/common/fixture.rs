@@ -3,18 +3,18 @@
 use std::fs;
 use std::path::Path;
 
-use imgtool_format::blob::{BlobId, BlobType};
+use imgtool_format::blob::{Blob, BlobId, BlobType, RECORD_HEADER_LEN};
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, FileSystem, ManifestContent, PartitionStyle,
-    SourceKind, Stream, StreamContent,
+    BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent,
+    PartitionStyle, SourceKind, Stream, StreamContent,
 };
 use imgtool_format::pack::{FOOTER_LEN, PackEntry, PackOutline};
 use imgtool_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::session::{Session, SessionOptions};
-use imgtool_repo::storage::{LocalStorage, ObjectKind, Storage};
+use imgtool_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 use imgtool_repo::{CreateOptions, Error, Repository};
 
 pub const CHUNK_SIZE: u32 = 64 << 10;
@@ -187,8 +187,88 @@ pub fn backup_ids(repository: &Repository) -> Vec<ObjectId> {
     ids
 }
 
+/// Like [`back_up`], but stores everything again, as if the repository was empty. What it has in
+/// common with earlier backups is in two packs from then on.
+pub fn back_up_without_reuse(repository: &Repository, root: &Path, chunks: &[Vec<u8>]) -> ObjectId {
+    let (index, hidden) = (root.join("index"), root.join("hidden"));
+    fs::rename(&index, &hidden).unwrap();
+    let id = back_up(repository, "", chunks).unwrap();
+    for file in fs::read_dir(&hidden).unwrap() {
+        let file = file.unwrap();
+        fs::rename(file.path(), index.join(file.file_name())).unwrap();
+    }
+    fs::remove_dir(hidden).unwrap();
+    id
+}
+
+/// Publishes the manifest of a volume of `len` bytes with this map, which a session may refuse to
+/// commit. The length decides the id.
+pub fn forge_backup(root: &Path, repository: &Repository, len: u64, map: BlobId) -> ObjectId {
+    let id = ObjectId::from_bytes([len.to_le_bytes(); 2].concat().try_into().unwrap());
+    let content = content_of("", len, vec![map]);
+    let manifest = Manifest::new(repository.id(), id, content, chunk_size()).unwrap();
+    write_file(root, ObjectName::Manifest(id), &manifest.encode());
+    id
+}
+
+/// Writes a file of a repository directly.
+pub fn write_file(root: &Path, name: ObjectName, content: &[u8]) {
+    let path = root.join(name.to_string());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// The names of all files of one kind.
+pub fn names(root: &Path, kind: ObjectKind) -> Vec<ObjectName> {
+    let files = LocalStorage::new(root).list(kind).unwrap();
+    files.iter().map(|file| file.name).collect()
+}
+
+/// The id of a data blob with this content.
+pub fn data_id(raw: &[u8]) -> BlobId {
+    let blob = Blob::new(BlobType::Data, raw, chunk_size()).unwrap();
+    blob.id()
+}
+
+/// The ids of the maps of a backup.
+pub fn map_ids(repository: &Repository, id: &ObjectId) -> Vec<BlobId> {
+    let manifest = repository.manifest(id).unwrap();
+    let streams = manifest.content().streams.iter();
+    streams
+        .flat_map(|stream| stream.map_ids.iter().copied())
+        .collect()
+}
+
+/// Where a repository directory has copies of a blob: the pack and the entry for it.
+pub fn copies_of(root: &Path, id: BlobId) -> Vec<(ObjectName, PackEntry)> {
+    let entries = pack_files(root).into_iter().flat_map(|(name, _, entries)| {
+        let entries = entries.into_iter();
+        entries.map(move |entry| (name, entry))
+    });
+    entries.filter(|(_, entry)| entry.info.id == id).collect()
+}
+
+/// Inverts a byte of a file.
+pub fn flip(root: &Path, name: ObjectName, position: usize) {
+    let path = root.join(name.to_string());
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[position] = !bytes[position];
+    fs::write(path, bytes).unwrap();
+}
+
+/// Changes a byte in the content of a copy of a blob.
+pub fn damage_copy(root: &Path, (pack, entry): &(ObjectName, PackEntry)) {
+    flip(root, *pack, entry.offset as usize + RECORD_HEADER_LEN);
+}
+
 /// The file length and the verified directory of every pack in a repository directory.
 pub fn packs(root: &Path) -> Vec<(u64, Vec<PackEntry>)> {
+    let files = pack_files(root).into_iter();
+    files.map(|(_, len, entries)| (len, entries)).collect()
+}
+
+/// Like [`packs`] with the names of the files.
+pub fn pack_files(root: &Path) -> Vec<(ObjectName, u64, Vec<PackEntry>)> {
     let packs = LocalStorage::new(root).list(ObjectKind::Pack).unwrap();
     packs
         .iter()
@@ -199,7 +279,8 @@ pub fn packs(root: &Path) -> Vec<(u64, Vec<PackEntry>)> {
             let outline = outline.unwrap();
             let range = outline.directory_range();
             let directory = &file[range.start as usize..range.end as usize];
-            (pack.len, outline.entries(directory, chunk_size()).unwrap())
+            let entries = outline.entries(directory, chunk_size()).unwrap();
+            (pack.name, pack.len, entries)
         })
         .collect()
 }

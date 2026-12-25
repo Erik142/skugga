@@ -9,6 +9,7 @@
 mod commands;
 mod failure;
 mod text;
+mod verify;
 
 use std::env;
 use std::io::{self, Write};
@@ -68,6 +69,18 @@ enum Command {
     List {
         #[arg(long)]
         repo: PathBuf,
+    },
+    /// Read backups back and report everything that is damaged.
+    Verify {
+        /// The ids of the backups to read, or the first digits of them as for `restore`; a damaged
+        /// backup needs its whole id [default: all].
+        #[arg(value_name = "BACKUP")]
+        backups: Vec<String>,
+        #[arg(long)]
+        repo: PathBuf,
+        /// Check that everything is there, but do not read the chunks.
+        #[arg(long)]
+        quick: bool,
     },
 }
 

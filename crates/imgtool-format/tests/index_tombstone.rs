@@ -7,7 +7,7 @@ use imgtool_format::index::{EMPTY_INDEX_LEN, Index, IndexedPack, MAX_INDEX_LEN};
 use imgtool_format::pack::{MAX_PACK_BLOBS, PackBuilder, PackEntry};
 use imgtool_format::tombstone::{MAX_TOMBSTONE_LEN, Tombstone};
 use imgtool_format::{Feature, FormatError};
-use proptest::collection::vec;
+use proptest::collection::{hash_map, hash_set, vec};
 use proptest::prelude::*;
 
 const CHUNK: ChunkSize = ChunkSize::DEFAULT;
@@ -296,10 +296,77 @@ fn invalid_tombstone_fields_are_corrupt_despite_a_valid_checksum() {
     assert_corrupt(parse_tombstone(&longer), "trailing byte");
 }
 
+fn empty_pack(number: u8) -> IndexedPack {
+    IndexedPack::new(id(number), vec![], CHUNK).unwrap()
+}
+
+fn filled_pack(number: u8) -> IndexedPack {
+    IndexedPack::new(id(number), sample_entries().1, CHUNK).unwrap()
+}
+
+#[test]
+fn index_file_with_repeated_ids_is_corrupt() {
+    let packs = vec![filled_pack(0xa1), empty_pack(0xa2), empty_pack(0xa3)];
+    let superseded = vec![id(0xb1), id(0xb2), id(0xb3)];
+    let file = Index::new(REPOSITORY, OBJECT, superseded, packs);
+    let file = file.unwrap().encode();
+    let third_pack = PREFIX_END + 3 * 16 + filled_pack(0xa1).encoded_len() + 32;
+
+    for (case, position, value) in [
+        ("supersedes itself", PREFIX_END + 16, OBJECT),
+        ("superseded twice", PREFIX_END + 2 * 16, id(0xb1)),
+        ("pack twice", third_pack, id(0xa2)),
+        ("pack twice with other lengths", third_pack, id(0xa1)),
+    ] {
+        let repeated = resealed(&file, |bytes| {
+            bytes[position..][..16].copy_from_slice(value.as_bytes());
+        });
+        assert_corrupt(parse_index(&repeated), case);
+    }
+}
+
+#[test]
+fn index_with_repeated_ids_cannot_be_built() {
+    let (one, two) = (id(0xb1), id(0xb2));
+    let (first, second) = (empty_pack(1), empty_pack(2));
+    let longer = filled_pack(1);
+    for (case, superseded, packs) in [
+        ("supersedes itself", vec![one, OBJECT], vec![]),
+        ("superseded twice", vec![one, two, one], vec![]),
+        (
+            "pack twice",
+            vec![],
+            vec![first.clone(), second, first.clone()],
+        ),
+        ("pack twice with other lengths", vec![], vec![first, longer]),
+    ] {
+        assert_invalid(Index::new(REPOSITORY, OBJECT, superseded, packs), case);
+    }
+    // Names of different kinds of file have nothing to do with each other.
+    let packs = vec![empty_pack(0xb1), empty_pack(0x22)];
+    Index::new(REPOSITORY, OBJECT, vec![one], packs).unwrap();
+}
+
+#[test]
+fn tombstone_with_repeated_ids_is_refused() {
+    let file = Tombstone::new(REPOSITORY, OBJECT, vec![id(3), id(4), id(5)]);
+    let file = file.unwrap().encode();
+    let repeated = resealed(&file, |bytes| bytes[PREFIX_END + 2 * 16..].fill(3));
+    assert_corrupt(parse_tombstone(&repeated), "pack twice");
+    let refused = Tombstone::new(REPOSITORY, OBJECT, vec![id(3), id(4), id(3)]);
+    assert_invalid(refused, "pack twice");
+}
+
+/// Different ids in ascending order, because sorting others takes a minute in a debug build.
+fn distinct_ids(count: usize) -> Vec<ObjectId> {
+    let id = |number: usize| ObjectId::from_bytes((number as u128).to_be_bytes());
+    (0..count).map(id).collect()
+}
+
 #[test]
 fn file_size_limits_are_inclusive() {
     // Ids alone can fill both kinds of file to exactly the limit.
-    let ids = |max_len: usize| vec![id(5); (max_len - HEADER_LEN - 8 - TRAILER_LEN) / 16];
+    let ids = |max_len: usize| distinct_ids((max_len - HEADER_LEN - 8 - TRAILER_LEN) / 16);
 
     let mut packs = ids(MAX_TOMBSTONE_LEN);
     let tombstone = Tombstone::new(REPOSITORY, OBJECT, packs.clone()).unwrap();
@@ -401,8 +468,8 @@ fn blobs() -> impl Strategy<Value = Vec<(BlobType, Vec<u8>)>> {
 proptest! {
     #[test]
     fn arbitrary_indexes_and_tombstones_round_trip(
-        superseded in vec(any::<[u8; 16]>(), 0..5),
-        packs in vec((any::<[u8; 16]>(), blobs()), 0..5),
+        superseded in hash_set(any::<[u8; 16]>(), 0..5),
+        packs in hash_map(any::<[u8; 16]>(), blobs(), 0..5),
     ) {
         let ids: Vec<_> = superseded.into_iter().map(ObjectId::from_bytes).collect();
         let packs = packs

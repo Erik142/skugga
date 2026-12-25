@@ -5,12 +5,16 @@
 //! about 100. Here the entries lie in segments that never move or have spare room, and an
 //! open-addressing hash table holds only their 4-byte positions.
 
+mod entry_set;
+
 use std::collections::{HashMap, HashSet};
 
-use imgtool_format::blob::BlobId;
+use imgtool_format::blob::{BlobId, BlobType};
 use imgtool_format::header::ObjectId;
 use imgtool_format::index::{Index, IndexedPack};
 use imgtool_format::pack::PackEntry;
+
+pub(crate) use entry_set::EntrySet;
 
 /// Entries that are allocated together.
 const SEGMENT_LEN: usize = 4096;
@@ -30,6 +34,10 @@ pub struct BlobLocation {
 /// Names a pack that a session is writing. Only valid for the index that returned it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackKey(u32);
+
+/// Names a copy of a blob. Only valid for the index that returned it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EntryKey(u32);
 
 #[derive(Debug)]
 struct Pack {
@@ -208,14 +216,18 @@ impl MemIndex {
     }
 
     fn entries_of(&self, id: &BlobId) -> impl Iterator<Item = &Entry> {
+        self.keys_of(id).map(|key| self.entry(key.0 as usize))
+    }
+
+    fn keys_of(&self, id: &BlobId) -> impl Iterator<Item = EntryKey> {
         let id = *id;
         std::iter::successors(Some(self.first_slot(&id)), |&slot| {
             Some(self.next_slot(slot))
         })
         .map(|slot| self.slots[slot])
         .take_while(|&position| position != EMPTY_SLOT)
-        .map(|position| self.entry(position as usize))
-        .filter(move |entry| entry.entry.info.id == id)
+        .filter(move |&position| self.entry(position as usize).entry.info.id == id)
+        .map(EntryKey)
     }
 
     /// Whether a new backup can use this blob without storing it again.
@@ -236,14 +248,40 @@ impl MemIndex {
     /// Every known copy of a blob, including those in packs that are missing or have the wrong
     /// length, so that a reader can try them and name the pack.
     pub fn locations(&self, id: &BlobId) -> impl Iterator<Item = BlobLocation> {
-        self.entries_of(id).map(|entry| {
-            let pack = &self.packs[entry.pack.0 as usize];
-            BlobLocation {
-                pack: pack.id,
-                pack_len: pack.len,
-                entry: entry.entry,
-            }
-        })
+        self.entries_of(id).map(|entry| self.locate(entry))
+    }
+
+    fn locate(&self, entry: &Entry) -> BlobLocation {
+        let pack = &self.packs[entry.pack.0 as usize];
+        BlobLocation {
+            pack: pack.id,
+            pack_len: pack.len,
+            entry: entry.entry,
+        }
+    }
+
+    /// Every known copy of a blob of this type.
+    pub(crate) fn copies(&self, id: &BlobId, blob_type: BlobType) -> Vec<EntryKey> {
+        let is_wanted =
+            |key: &EntryKey| self.entry(key.0 as usize).entry.info.blob_type == blob_type;
+        self.keys_of(id).filter(is_wanted).collect()
+    }
+
+    pub(crate) fn location(&self, key: EntryKey) -> BlobLocation {
+        self.locate(self.entry(key.0 as usize))
+    }
+
+    /// All copies of all blobs. Those in the same loaded pack follow each other in the order of
+    /// their offsets.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = EntryKey> + use<> {
+        // `occupy_slot` refuses more entries.
+        (0..self.len as u32).map(EntryKey)
+    }
+
+    /// The ids and expected lengths of all packs. A pack appears twice if two index files
+    /// disagree about its length.
+    pub(crate) fn packs(&self) -> impl Iterator<Item = (ObjectId, Option<u64>)> {
+        self.packs.iter().map(|pack| (pack.id, pack.len))
     }
 }
 

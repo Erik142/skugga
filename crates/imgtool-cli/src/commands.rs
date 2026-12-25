@@ -14,11 +14,12 @@ use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::SourceKind;
 use imgtool_repo::cancel::CancelToken;
-use imgtool_repo::{CreateOptions, Repository};
+use imgtool_repo::{CreateOptions, Error, Repository};
 
 use crate::Command;
 use crate::failure::Failure;
 use crate::text::{escape, utc, with_causes};
+use crate::verify::verify;
 
 pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let out = &mut io::stdout().lock();
@@ -48,6 +49,11 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
             restore_file(out, &repo, &backup, (&target, existing))
         }
         Command::List { repo } => list(out, &repo),
+        Command::Verify {
+            backups,
+            repo,
+            quick,
+        } => verify(out, &repo, &backups, quick),
     }
 }
 
@@ -122,6 +128,25 @@ fn find_backup(repository: &Repository, prefix: &str) -> Result<ObjectId, Failur
     }
 }
 
+/// Like [`find_backup`] for commands that accept a damaged backup, which must be given by its whole
+/// id.
+pub(crate) fn find_even_damaged(
+    repository: &Repository,
+    prefix: &str,
+) -> Result<ObjectId, Failure> {
+    let backup = find_backup(repository, prefix)?;
+    if prefix.len() == backup.to_string().len() {
+        return Ok(backup);
+    }
+    match repository.manifest(&backup) {
+        Ok(_) => Ok(backup),
+        Err(Error::Corrupt { .. } | Error::Unsupported { .. }) => {
+            Err(Failure::DamagedBackup { backup })
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// What a command was doing, for its error message. It names the paths.
 pub(crate) fn context(command: &Command) -> String {
     match command {
@@ -140,6 +165,7 @@ pub(crate) fn context(command: &Command) -> String {
             format!("cannot restore backup {backup} from {repo} to {target}")
         }
         Command::List { repo } => format!("cannot list {}", repo.display()),
+        Command::Verify { repo, .. } => format!("cannot verify {}", repo.display()),
     }
 }
 

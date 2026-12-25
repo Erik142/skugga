@@ -164,7 +164,7 @@ Header (64) · payload · trailer (40).
 | Superseded | 16-byte index object ids; those indexes are ignored |
 | Per pack (32) | pack id 16, file length 8, blob count 4, reserved 4; followed by that pack's directory entries (48 each) |
 
-Only published packs may be listed. The same blob may exist in several packs; if one copy fails verification, readers try the others.
+Only published packs may be listed. An index that supersedes itself, or that lists a pack or a superseded index twice, is rejected. The same blob may exist in several packs; if one copy fails verification, readers try the others.
 
 ## 8. Manifest
 
@@ -258,6 +258,10 @@ Rules, all checked on read:
 - The space after an NTFS volume's last whole cluster (backup boot sector) is marked used.
 
 **Tombstone file**: header · u32 count · u32 reserved · 16-byte pack ids · trailer.
+
+- A pack listed twice is rejected.
+- A tombstone may list a pack that still has live blobs: writers do not reuse it, and prune empties it before deletion.
+- A damaged tombstone is kept until bad packs are known again.
 
 ## 10. Compatibility rules
 

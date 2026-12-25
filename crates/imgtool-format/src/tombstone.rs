@@ -9,6 +9,7 @@ pub const MAX_TOMBSTONE_LEN: usize = 16 << 20;
 
 pub(crate) const OBJECT_ID_LEN: usize = 16;
 const PREFIX_LEN: usize = 8;
+const REPEATED: &str = "tombstone lists a pack twice";
 
 /// A list of dead packs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub struct Tombstone {
 }
 
 impl Tombstone {
-    /// Refuses a list that does not fit into one file.
+    /// Refuses a list that does not fit into one file or names a pack twice.
     pub fn new(
         repository_id: ObjectId,
         tombstone_id: ObjectId,
@@ -30,6 +31,9 @@ impl Tombstone {
             return Err(FormatError::InvalidArgument {
                 detail: "too many packs for one tombstone file",
             });
+        }
+        if has_repeats(tombstone.packs.iter()) {
+            return Err(FormatError::InvalidArgument { detail: REPEATED });
         }
         Ok(tombstone)
     }
@@ -69,8 +73,18 @@ impl Tombstone {
         if !reader.is_empty() {
             return Err(FormatError::corrupt("tombstone file is too long"));
         }
+        if has_repeats(packs.iter()) {
+            return Err(FormatError::corrupt(REPEATED));
+        }
         Ok(Self { header, packs })
     }
+}
+
+/// Needs 8 bytes of memory for each id.
+pub(crate) fn has_repeats<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> bool {
+    let mut ids: Vec<_> = ids.collect();
+    ids.sort_unstable();
+    ids.windows(2).any(|pair| pair[0] == pair[1])
 }
 
 pub(crate) fn write_ids(out: &mut Vec<u8>, ids: &[ObjectId]) {

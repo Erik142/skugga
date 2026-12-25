@@ -54,8 +54,7 @@ fn cli_exit_codes() {
     let label = "x".repeat(1025);
     assert_code(&workspace.run([&"backup", &image, &"--label", &label]), 2);
     assert_code(&workspace.run([&"list", &"--nonsense"]), 2);
-    // Named by the notice about reused chunks, but not there yet.
-    assert_code(&workspace.run([&"verify"]), 2);
+    assert_code(&workspace.run([&"verify"]), 0);
 
     let repository = Repository::open(&workspace.repo()).unwrap();
     let session = repository

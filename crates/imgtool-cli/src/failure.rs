@@ -30,9 +30,14 @@ pub(crate) enum Failure {
     UnknownBackup,
     #[error("several backups have an id that starts like this: {}", listed(.matches))]
     AmbiguousBackup { matches: Vec<ObjectId> },
+    #[error("backup {backup} is damaged and must be given by its whole id")]
+    DamagedBackup { backup: ObjectId },
     /// `list` has printed them.
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
+    /// `verify` has printed it.
+    #[error("the repository has damaged objects: {count}")]
+    Damage { count: usize, code: u8 },
 }
 
 /// On one line, because line breaks are escaped.
@@ -48,17 +53,26 @@ impl From<imgtool_repo::Error> for Failure {
 }
 
 impl Failure {
-    /// Fails if `list` found unusable backups. Damage outweighs a manifest that may well be
-    /// intact, because a newer version wrote it or it could not be read.
+    /// Fails if `list` found unusable backups.
     pub(crate) fn unless_all_usable(causes: &[Error]) -> Result<(), Self> {
-        if causes.is_empty() {
-            return Ok(());
+        match worst_code(causes) {
+            None => Ok(()),
+            Some(code) => Err(Self::UnusableBackups {
+                count: causes.len(),
+                code,
+            }),
         }
-        let damaged = causes.iter().any(|cause| code(cause) == DAMAGED);
-        Err(Self::UnusableBackups {
-            count: causes.len(),
-            code: if damaged { DAMAGED } else { OTHER },
-        })
+    }
+
+    /// Fails if `verify` found damage.
+    pub(crate) fn unless_intact(causes: &[Error]) -> Result<(), Self> {
+        match worst_code(causes) {
+            None => Ok(()),
+            Some(code) => Err(Self::Damage {
+                count: causes.len(),
+                code,
+            }),
+        }
     }
 
     /// The whole message. `context` says what could not be done, so it is left out if it was done
@@ -68,6 +82,7 @@ impl Failure {
         match self {
             Self::Unreported { .. }
             | Self::RestoreUnreported { .. }
+            | Self::Damage { .. }
             | Self::Engine(Error::Unverified { .. }) => causes,
             Self::Engine(Error::IncompleteTarget { source }) => {
                 let causes = with_causes(source);
@@ -77,6 +92,7 @@ impl Failure {
             | Self::Output(_)
             | Self::UnknownBackup
             | Self::AmbiguousBackup { .. }
+            | Self::DamagedBackup { .. }
             | Self::UnusableBackups { .. } => format!("{context}: {causes}"),
         }
     }
@@ -85,9 +101,22 @@ impl Failure {
         match self {
             Self::Engine(error) => code(error),
             Self::Output(_) | Self::Unreported { .. } | Self::RestoreUnreported { .. } => OTHER,
-            Self::UnknownBackup | Self::AmbiguousBackup { .. } => USAGE,
-            Self::UnusableBackups { code, .. } => *code,
+            Self::UnknownBackup | Self::AmbiguousBackup { .. } | Self::DamagedBackup { .. } => {
+                USAGE
+            }
+            Self::UnusableBackups { code, .. } | Self::Damage { code, .. } => *code,
         }
+    }
+}
+
+/// The exit code for several files that cannot be used; `None` without any. Damage outweighs a
+/// file that may well be intact, because a newer version wrote it or it could not be read.
+fn worst_code(causes: &[Error]) -> Option<u8> {
+    let is_damaged = causes.iter().any(|cause| code(cause) == DAMAGED);
+    match causes {
+        [] => None,
+        _ if is_damaged => Some(DAMAGED),
+        _ => Some(OTHER),
     }
 }
 
@@ -225,7 +254,10 @@ mod tests {
         for (causes, expected) in cases {
             let failure = Failure::unless_all_usable(&causes).unwrap_err();
             assert_eq!(failure.exit_code(), expected, "{causes:?}");
+            let failure = Failure::unless_intact(&causes).unwrap_err();
+            assert_eq!(failure.exit_code(), expected, "{causes:?}");
         }
         Failure::unless_all_usable(&[]).unwrap();
+        Failure::unless_intact(&[]).unwrap();
     }
 }

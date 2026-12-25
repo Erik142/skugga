@@ -160,3 +160,32 @@ fn session_blobs_are_stored_before_their_pack_is_finished() {
     assert_eq!(pack_len(&index), Some(written.file_len()));
     assert!(index.is_stored(&blob_id(b'a')));
 }
+
+#[test]
+fn copies_are_in_pack_order_and_can_be_marked() {
+    // 70 blobs, so that a set needs two words. The first is in both packs.
+    let many: Vec<u8> = (0..69).collect();
+    let packs = vec![pack(id(1), &many), pack(id(2), b"\0")];
+    let index = load(&[(11, Some((&[], packs.clone())))]);
+
+    let entries = packs.iter().flat_map(|pack| {
+        let entries = pack.entries().iter();
+        entries.map(|entry| (pack.id(), *entry))
+    });
+    let located = index.keys().map(|key| index.location(key));
+    let located = located.map(|location| (location.pack, location.entry));
+    assert!(located.eq(entries));
+    let lens = packs.iter().map(|pack| (pack.id(), Some(pack.file_len())));
+    assert!(index.packs().eq(lens));
+
+    let copies = index.copies(&blob_id(0), BlobType::Data);
+    let in_packs: Vec<_> = copies.iter().map(|&key| index.location(key).pack).collect();
+    assert_eq!(in_packs, [id(1), id(2)]);
+    assert_eq!(index.copies(&blob_id(0), BlobType::Map), []);
+
+    let mut set = EntrySet::new(&index);
+    assert!(copies.iter().all(|&key| set.insert(key)), "new");
+    assert!(!set.insert(copies[1]), "known");
+    let marked: Vec<_> = index.keys().filter(|&key| set.contains(key)).collect();
+    assert_eq!(marked, copies);
+}

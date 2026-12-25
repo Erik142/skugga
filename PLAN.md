@@ -1299,7 +1299,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 
 ### Tasks
 
-#### T-46 — The format refuses repeated ids          [ ] todo
+#### T-46 — The format refuses repeated ids          [x] done
 - Type: enabling (one meaning for every index and tombstone that prune writes and reads)
 - Requirements: FR-02, spec "Required document changes" (format.md)
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -1315,7 +1315,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-format --test index_tombstone --test conformance`; `cargo test --locked -p imgtool-repo --test alloc_limits --test golden`; `cargo +nightly fuzz run fuzz_index -- -max_total_time=60`, the same for `fuzz_tombstone`
 - Gate: host    Risk/notes: sort references or positions, do not build a set.
 
-#### T-47 — Walking skeleton: `imgtool verify` reads everything back          [ ] todo
+#### T-47 — Walking skeleton: `imgtool verify` reads everything back          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-03, FR-04, BR-04, BR-09
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1337,7 +1337,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_content --test commit --test check_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
 - Gate: host    Risk/notes: two references to one blob can expect different lengths, so the length is checked for each reference.
 
-#### T-48 — Verify: every kind of damage, quick check, chosen backups          [ ] todo
+#### T-48 — Verify: every kind of damage, quick check, chosen backups          [x] done
 - Type: slice
 - Requirements: FR-02, FR-03, FR-05, FR-06, FR-07, BR-05, BR-09
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

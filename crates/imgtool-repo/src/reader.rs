@@ -26,7 +26,7 @@ pub struct DamagedIndex {
 pub struct BlobReader<'r> {
     pub(crate) repository: &'r Repository,
     pub(crate) index: MemIndex,
-    damaged: Vec<DamagedIndex>,
+    pub(crate) damaged: Vec<DamagedIndex>,
     /// Held until drop; `None` inside a session, which the writer lock protects. The mutex is
     /// never locked: it only keeps the reader `Sync`, which a lock handle is not.
     _lock: Option<Mutex<Box<dyn LockHandle>>>,
@@ -103,6 +103,42 @@ pub(crate) fn read_at(
         })
 }
 
+/// Reads a copy of a blob from its pack and checks that it has the right id.
+pub(crate) fn read_record(
+    repository: &Repository,
+    pack: &mut dyn ReadFile,
+    location: &BlobLocation,
+) -> Result<Vec<u8>, Error> {
+    let name = ObjectName::Pack(location.pack);
+    let entry = &location.entry;
+    // The index only accepts lengths within the limits, at most a few MiB.
+    let mut record = vec![0; entry.info.record_len() as usize];
+    read_at(pack, name, entry.offset.into(), &mut record)?;
+    entry
+        .decode_blob(&record, repository.config().chunk_size())
+        .map_err(|error| Error::format(name, error))
+}
+
+/// Asks the storage whether a pack exists with this length.
+pub(crate) fn expect_pack(
+    repository: &Repository,
+    pack: ObjectId,
+    expected_len: Option<u64>,
+) -> Result<(), Error> {
+    let name = ObjectName::Pack(pack);
+    match repository.storage().len(&name) {
+        Ok(len) if Some(len) == expected_len => Ok(()),
+        Ok(_) => Err(Error::Corrupt {
+            object: name,
+            detail: "pack has the wrong length",
+        }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(Error::Missing {
+            object: MissingObject::File(name),
+        }),
+        Err(source) => Err(Error::storage(StorageOp::Len, source)),
+    }
+}
+
 /// The inner error concerns only this file, and other files may list the same blobs. An index of
 /// a newer version is an outer error, because ignoring it could hide what it changes.
 pub(crate) fn read_index(
@@ -173,14 +209,8 @@ impl<'r> BlobReader<'r> {
 
     fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {
         let name = ObjectName::Pack(location.pack);
-        let entry = &location.entry;
         let mut pack = files::open_file(self.repository.storage(), &name)?;
-        // The index only accepts lengths within the limits, at most a few MiB.
-        let mut record = vec![0; entry.info.record_len() as usize];
-        read_at(pack.as_mut(), name, entry.offset.into(), &mut record)?;
-        entry
-            .decode_blob(&record, self.repository.config().chunk_size())
-            .map_err(|error| Error::format(name, error))
+        read_record(self.repository, pack.as_mut(), location)
     }
 
     /// Checks that a blob of this type is in a pack that exists with the right length.
@@ -203,18 +233,7 @@ impl<'r> BlobReader<'r> {
 
     /// Asks the storage whether the pack of a copy exists with the right length.
     pub(crate) fn expect_pack(&self, location: &BlobLocation) -> Result<(), Error> {
-        let name = ObjectName::Pack(location.pack);
-        match self.repository.storage().len(&name) {
-            Ok(len) if Some(len) == location.pack_len => Ok(()),
-            Ok(_) => Err(Error::Corrupt {
-                object: name,
-                detail: "pack has the wrong length",
-            }),
-            Err(error) if error.kind() == ErrorKind::NotFound => Err(Error::Missing {
-                object: MissingObject::File(name),
-            }),
-            Err(source) => Err(Error::storage(StorageOp::Len, source)),
-        }
+        expect_pack(self.repository, location.pack, location.pack_len)
     }
 
     /// The first success of `try_copy` for a copy of the blob, or else its first error.

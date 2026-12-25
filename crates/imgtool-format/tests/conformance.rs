@@ -20,7 +20,7 @@ use imgtool_format::pack::{
 use imgtool_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
 use imgtool_format::section::{SectionSpec, parse_sections, write_section};
 use imgtool_format::tombstone::{MAX_TOMBSTONE_LEN, Tombstone};
-use proptest::collection::vec;
+use proptest::collection::{hash_map, hash_set, vec};
 use proptest::prelude::*;
 use proptest::sample::{Index as Pick, select};
 
@@ -124,14 +124,21 @@ fn contiguous(infos: impl IntoIterator<Item = BlobInfo>) -> Vec<PackEntry> {
 }
 
 fn any_index() -> impl Strategy<Value = Index> {
-    let pack = (any_object_id(), vec(any_blob_info(), 0..6))
-        .prop_map(|(id, infos)| IndexedPack::new(id, contiguous(infos), CHUNK).unwrap());
-    let parts = (vec(any_object_id(), 0..4), vec(pack, 0..4));
-    parts.prop_map(|(superseded, packs)| Index::new(REPOSITORY, OBJECT, superseded, packs).unwrap())
+    let packs = hash_map(any_object_id(), vec(any_blob_info(), 0..6), 0..4);
+    let parts = (hash_set(any_object_id(), 0..4), packs);
+    parts.prop_map(|(superseded, packs)| {
+        let pack = |(id, infos)| IndexedPack::new(id, contiguous(infos), CHUNK).unwrap();
+        let packs = packs.into_iter().map(pack).collect();
+        let superseded = superseded.into_iter().collect();
+        Index::new(REPOSITORY, OBJECT, superseded, packs).unwrap()
+    })
 }
 
 fn any_tombstone() -> impl Strategy<Value = Tombstone> {
-    vec(any_object_id(), 0..8).prop_map(|packs| Tombstone::new(REPOSITORY, OBJECT, packs).unwrap())
+    hash_set(any_object_id(), 0..8).prop_map(|packs| {
+        let packs = packs.into_iter().collect();
+        Tombstone::new(REPOSITORY, OBJECT, packs).unwrap()
+    })
 }
 
 type Codes = (StreamContent, Consistency, Encryption, FileSystem);
@@ -575,9 +582,11 @@ fn manifest_file_limit() {
 
 /// Index and tombstone files filled with 16-byte ids.
 fn id_list_file_limits() {
+    // In ascending order, because sorting others takes a minute in a debug build.
+    let id = |number: usize| ObjectId::from_bytes((number as u128).to_be_bytes());
     let fill = |limit: usize| (limit - EMPTY_INDEX_LEN) / 16;
     assert_eq!(MAX_INDEX_LEN, 256 << 20);
-    let superseded = vec![OBJECT; fill(MAX_INDEX_LEN)];
+    let superseded = (0..fill(MAX_INDEX_LEN)).map(id).collect();
     let file = Index::new(REPOSITORY, OBJECT, superseded, vec![]).unwrap();
     let mut file = file.encode();
     assert_eq!(file.len(), MAX_INDEX_LEN);
@@ -590,7 +599,7 @@ fn id_list_file_limits() {
 
     // A tombstone file has the same fixed length as an empty index.
     assert_eq!(MAX_TOMBSTONE_LEN, 16 << 20);
-    let packs = vec![OBJECT; fill(MAX_TOMBSTONE_LEN)];
+    let packs = (0..fill(MAX_TOMBSTONE_LEN)).map(id).collect();
     let file = Tombstone::new(REPOSITORY, OBJECT, packs).unwrap();
     let mut file = file.encode();
     assert_eq!(file.len(), MAX_TOMBSTONE_LEN);

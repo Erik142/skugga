@@ -106,17 +106,25 @@ fn entries(count: usize) -> Vec<PackEntry> {
     (0..count).map(entry).collect()
 }
 
+/// Different ids, none of which is [`OBJECT`].
+fn ids(count: u128) -> impl Iterator<Item = ObjectId> {
+    (0..count).map(|number| ObjectId::from_bytes(number.to_le_bytes()))
+}
+
 fn index_cases() {
     let index = |superseded, packs| {
         let index = Index::new(REPOSITORY, OBJECT, superseded, packs);
         index.unwrap().encode()
     };
-    let pack = |blobs| IndexedPack::new(OBJECT, entries(blobs), CHUNK).unwrap();
+    let packs = |count, blobs| {
+        let pack = |id| IndexedPack::new(id, entries(blobs), CHUNK).unwrap();
+        ids(count).map(pack).collect()
+    };
     for (case, file) in [
-        ("empty packs", index(vec![], vec![pack(0); 200_000])),
-        ("one blob per pack", index(vec![], vec![pack(1); 100_000])),
-        ("one large pack", index(vec![], vec![pack(200_000)])),
-        ("superseded ids", index(vec![OBJECT; 500_000], vec![])),
+        ("empty packs", index(vec![], packs(200_000, 0))),
+        ("one blob per pack", index(vec![], packs(100_000, 1))),
+        ("one large pack", index(vec![], packs(1, 200_000))),
+        ("superseded ids", index(ids(500_000).collect(), vec![])),
     ] {
         valid(case, &file, parse_index);
     }
@@ -130,7 +138,7 @@ fn index_cases() {
         let file = sealed(FileKind::Index, OBJECT, &payload);
         hostile(case, &file, parse_index);
     }
-    let tombstone = Tombstone::new(REPOSITORY, OBJECT, vec![OBJECT; 500_000]).unwrap();
+    let tombstone = Tombstone::new(REPOSITORY, OBJECT, ids(500_000).collect()).unwrap();
     valid("tombstone", &tombstone.encode(), parse_tombstone);
     let file = sealed(FileKind::Tombstone, OBJECT, &words(&[u32::MAX, 0]));
     hostile("tombstone count", &file, parse_tombstone);

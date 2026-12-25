@@ -9,6 +9,7 @@
 mod check;
 mod commit;
 mod pack_writer;
+mod tombstones;
 
 pub mod cancel;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod rebuild;
 pub mod repository;
 pub mod session;
 pub mod storage;
+pub mod verify;
 
 pub use error::Error;
 pub use repository::{CreateOptions, Repository};

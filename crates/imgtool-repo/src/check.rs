@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use imgtool_format::blob::{BlobId, BlobType};
+use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
 use imgtool_format::manifest::{Manifest, Stream};
 use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
@@ -13,6 +14,9 @@ use crate::mem_index::BlobLocation;
 use crate::reader::{BlobReader, check_still_there, missing_blob};
 use crate::repository::files;
 use crate::storage::{ObjectKind, ObjectName};
+
+pub(crate) const WRONG_CHUNK_LEN: &str =
+    "the length of a data blob differs from the length of its chunk";
 
 /// What a blob must be at the place that refers to it.
 #[derive(Clone, Copy)]
@@ -83,7 +87,7 @@ impl BlobReader<'_> {
             // It would leave a gap in the restored chunk or not fit into it.
             Expected::Chunk(len) if u64::from(info.raw_len) != len => Err(Error::Corrupt {
                 object: ObjectName::Pack(copy.pack),
-                detail: "the length of a data blob differs from the length of its chunk",
+                detail: WRONG_CHUNK_LEN,
             }),
             Expected::Map | Expected::Chunk(_) => Ok(()),
         }
@@ -105,42 +109,95 @@ impl References<'_> {
         expect_blob: impl Fn(&BlobId, Expected) -> Result<(), Error>,
         mut on_region: impl FnMut(u64),
     ) -> Result<(), Error> {
-        let streams = self.manifest.content().streams.iter();
-        let regions = streams.flat_map(|stream| {
-            let map_ids = stream.map_ids.iter().enumerate();
-            map_ids.map(move |(region, map_id)| (stream, region, map_id))
-        });
-        for (stream, region, map_id) in regions {
+        let chunk_size = self.blobs.repository.config().chunk_size();
+        for region in Region::all_of(self.manifest, chunk_size) {
             self.cancel.check()?;
-            expect_blob(map_id, Expected::Map)?;
-            let map = self.read_map(stream, region, map_id)?;
-            let chunks = map.chunks().iter().zip(self.chunk_lens(stream, region));
-            on_region(expect_chunks(chunks, &expect_blob)?);
+            expect_blob(region.map_id, Expected::Map)?;
+            let map = region.parse_map(&self.blobs.read_blob(region.map_id)?)?;
+            on_region(expect_chunks(region.chunks(&map), &expect_blob)?);
         }
         Ok(())
     }
+}
 
-    fn read_map(&self, stream: &Stream, region: usize, id: &BlobId) -> Result<RegionMap, Error> {
-        let raw = self.blobs.read_blob(id)?;
-        let chunk_size = self.blobs.repository.config().chunk_size();
-        let shape = stream
-            .region_shape(region, chunk_size)
+/// The part of a stream that one map describes.
+#[derive(Clone, Copy)]
+pub(crate) struct Region<'a> {
+    pub(crate) backup: ObjectId,
+    pub(crate) stream: &'a Stream,
+    number: usize,
+    pub(crate) map_id: &'a BlobId,
+    chunk_size: ChunkSize,
+}
+
+impl<'a> Region<'a> {
+    /// The regions of all streams of a manifest.
+    pub(crate) fn all_of(
+        manifest: &'a Manifest,
+        chunk_size: ChunkSize,
+    ) -> impl Iterator<Item = Self> {
+        let backup = manifest.backup_id();
+        let streams = manifest.content().streams.iter();
+        streams.flat_map(move |stream| {
+            let map_ids = stream.map_ids.iter().enumerate();
+            map_ids.map(move |(number, map_id)| Self {
+                backup,
+                stream,
+                number,
+                map_id,
+                chunk_size,
+            })
+        })
+    }
+
+    /// Takes the content of the blob [`map_id`](Self::map_id).
+    pub(crate) fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
+        let shape = self
+            .stream
+            .region_shape(self.number, self.chunk_size)
             .ok_or(Error::InvalidArgument {
                 detail: "the manifest is not from this repository",
             })?;
         // The bytes of the map match its id, so the backup refers to a wrong one.
-        let name = ObjectName::Manifest(self.manifest.backup_id());
-        RegionMap::parse(&raw, &shape).map_err(|error| Error::format(name, error))
+        let name = ObjectName::Manifest(self.backup);
+        RegionMap::parse(raw, &shape).map_err(|error| Error::format(name, error))
     }
 
-    /// The lengths of the chunks from the start of a region to the end of the stream. Only the
+    /// The chunks of the map of this region with their lengths.
+    pub(crate) fn chunks<'m>(&self, map: &'m RegionMap) -> impl Iterator<Item = (&'m Chunk, u64)> {
+        map.chunks().iter().zip(self.chunk_lens())
+    }
+
+    /// The stored chunks of the map of this region with their lengths.
+    pub(crate) fn data<'m>(&self, map: &'m RegionMap) -> impl Iterator<Item = (&'m BlobId, u64)> {
+        self.chunks(map).filter_map(|(chunk, len)| match chunk {
+            Chunk::Data(id) => Some((id, len)),
+            Chunk::Unused | Chunk::Zero => None,
+        })
+    }
+
+    /// The lengths of the chunks from the start of the region to the end of the stream. Only the
     /// last one can be shorter than the others.
-    fn chunk_lens(&self, stream: &Stream, region: usize) -> impl Iterator<Item = u64> {
-        let chunk_size = u64::from(self.blobs.repository.config().chunk_size().bytes());
-        let first_chunk = region as u64 * u64::from(CHUNKS_PER_REGION);
-        let starts = (first_chunk * chunk_size..stream.len).step_by(chunk_size as usize);
-        let end = stream.len;
+    fn chunk_lens(&self) -> impl Iterator<Item = u64> + use<> {
+        let chunk_size = u64::from(self.chunk_size.bytes());
+        let end = self.stream.len;
+        let starts = (self.start()..end).step_by(chunk_size as usize);
         starts.map(move |start| chunk_size.min(end - start))
+    }
+
+    /// In bytes from the start of the stream.
+    fn start(&self) -> u64 {
+        self.number as u64 * self.max_len()
+    }
+
+    const fn max_len(&self) -> u64 {
+        CHUNKS_PER_REGION as u64 * self.chunk_size.bytes() as u64
+    }
+
+    /// Bytes that the map describes.
+    pub(crate) fn len(&self) -> u64 {
+        let rest = self.stream.len.saturating_sub(self.start());
+        rest.min(self.max_len())
     }
 }
 

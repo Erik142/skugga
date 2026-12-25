@@ -5,7 +5,7 @@ use crate::bytes::Reader;
 use crate::config::ChunkSize;
 use crate::header::{self, FileHeader, FileKind, HEADER_LEN, ObjectId, TRAILER_LEN};
 use crate::pack::{self, DIRECTORY_ENTRY_LEN, FOOTER_LEN, PackEntry};
-use crate::tombstone::{OBJECT_ID_LEN, read_ids, write_ids};
+use crate::tombstone::{OBJECT_ID_LEN, has_repeats, read_ids, write_ids};
 
 /// Largest accepted index file. Writers split a larger index.
 pub const MAX_INDEX_LEN: usize = 256 << 20;
@@ -113,7 +113,7 @@ pub struct Index {
 
 impl Index {
     /// `superseded` names indexes that readers must ignore from now on. Refuses content that
-    /// does not fit into one file.
+    /// does not fit into one file, repeated ids, and an index that supersedes itself.
     pub fn new(
         repository_id: ObjectId,
         index_id: ObjectId,
@@ -130,7 +130,24 @@ impl Index {
                 detail: "index is larger than the limit",
             });
         }
+        index
+            .check_ids(index_id)
+            .map_err(|detail| FormatError::InvalidArgument { detail })?;
         Ok(index)
+    }
+
+    /// Repeated ids would leave open which entry counts. The error says what is wrong.
+    fn check_ids(&self, index_id: ObjectId) -> Result<(), &'static str> {
+        if self.superseded.contains(&index_id) {
+            return Err("index supersedes itself");
+        }
+        if has_repeats(self.superseded.iter()) {
+            return Err("index names a superseded index twice");
+        }
+        if has_repeats(self.packs.iter().map(|pack| &pack.id)) {
+            return Err("index lists a pack twice");
+        }
+        Ok(())
     }
 
     pub fn superseded(&self) -> &[ObjectId] {
@@ -186,10 +203,12 @@ impl Index {
         if !reader.is_empty() {
             return Err(FormatError::corrupt("index file is too long"));
         }
-        Ok(Self {
+        let index = Self {
             header,
             superseded,
             packs,
-        })
+        };
+        index.check_ids(index_id).map_err(FormatError::corrupt)?;
+        Ok(index)
     }
 }
