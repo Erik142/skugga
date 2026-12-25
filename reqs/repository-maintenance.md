@@ -72,6 +72,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 
   | Operation | `locks/writer` | `locks/readers` |
   |---|---|---|
+  | List | none | shared |
   | Verify | none | shared |
   | Verify with `--retire-damaged` | exclusive, taken before reading starts and confirmed before a tombstone is published | shared |
   | Forget | exclusive | exclusive |
