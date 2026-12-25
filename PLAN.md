@@ -934,3 +934,739 @@ started: 2026-12-24 | finished: 2026-12-24 | size: feature | difficulty: D3
 dispatches: about 25 (implementer 11 tasks plus resumes and 1 fix run, task-planner 1, qa-verifier per task plus 1, code-reviewer 1, security-auditor 2) | self-implemented tasks: 0 (small test and doc fixes only)
 gate reds: 0 at task gates | escalations: none | review findings: 0 blockers, 0 majors, 2 medium fixed, minors listed above
 spec rounds: 1 | tokens: n/a
+
+---
+
+## Plan: Restore a backup to a raw image file          spec: reqs/image-restore.md   planned: 2026-12-24   status: planned
+
+Milestone 2, part 3 of 4. Design: [architecture](docs/architecture.md) (sections 3, 4, 6, 7, 9), [format](docs/format.md) (sections 8, 9), [test plan](docs/test-plan.md) (sections 3, 5). Engineer for every task: `implementer`. Task ids continue.
+
+### Assumptions / open risks
+
+Where the spec and the code do not meet (resolved by the plan; change here if wrong)
+- A28 "Reported as incomplete" (FR-15) needs a form. The engine error gets `IncompleteTarget{source: Box<Error>}`, like `Unverified`. It wraps the cause as soon as the target was first modified. Where an acceptance criterion says that `Corrupt`, `Target` or `Cancelled` is returned after that point, it is the cause inside. An error without the wrapper means that the target is untouched (FR-22).
+- A29 `InvalidArgument` holds a fixed text and cannot list matches. The prefix is therefore resolved from the file names in `manifests/`, and the CLI has its own failures for an unknown and an ambiguous prefix (exit 2). Damaged backups count as matches; restoring one gives `Corrupt` (exit 3). Upper-case digits are accepted.
+- A30 `BlockTarget` in architecture section 3 has only `write_at` and `flush` on top of `BlockSource`. Restore needs separate steps to discard (create or truncate), set the length, write and flush, and never reads. The trait gets these four and does not extend `BlockSource`. Separate steps let AC-14 stop between discarding and setting the length.
+- A31 BR-05 compares the parents of the target with the repository directory only. That misses a repository subdirectory that is a link or is mounted elsewhere, and a mounted or `/dev/fd` path to a single pack; image-backup had this problem with `tmp/`. The plan is stricter: each parent is compared with the repository directory **and each of its subdirectories**, and an existing target is compared, by its open handle, with every file in the repository.
+- A32 BR-01 wants the link check on the handle, but an opened link no longer shows. It is made with an open flag that refuses links (`O_NOFOLLOW`). `O_NONBLOCK` is added against a FIFO that appears after the first look. `std` exports neither, so the values stand in a `cfg(unix)` module, as in `repo/src/storage/local/platform.rs`. No new dependency.
+- A33 File identity and link count need Unix. On other systems, restoring to a file returns `Unsupported` until M3, instead of running with weaker checks.
+- A34 The order at the end is: flush, backup table, primary table, flush. Between the two table writes, a valid backup table can exist without a primary one. AC-14 allows that; FR-15 speaks of the time before the tables.
+
+Gaps in the spec, filled by assumption
+- A35 `Target{offset, source}` gives the start of the failed write, and 0 for opening, discarding, setting the length and flushing. A parent directory that does not exist is `InvalidArgument`.
+- A36 "Bytes written" counts data chunks and both tables, not zero or unused chunks. The duration covers the whole call.
+- A37 Two progress phases: checking and writing. Totals are the length of all stored partitions; unused and zero chunks count as done. Once the first table write has begun, a cancel has no effect (as A25).
+- A38 Restore uses one thread. No requirement asks for more; parallel reading can follow if M3 measurements ask for it.
+- A39 "Input" of a restore is the repository. The image a backup was made from is not recorded with its path, so replacing it with `--overwrite` is allowed and not noticed.
+
+Risks
+- The path is checked and then used by name, as `std` cannot open a file relative to an open directory. Someone who swaps the parent directory in between can move a **new** file elsewhere. It is created with `create_new`, so nothing existing is lost. An existing target is safe, because its handle is kept.
+- Before T-38 and T-39, the engine can overwrite a target without all checks. The CLI command comes only in T-44, so no user can reach that state.
+- AC-06 and the forged rows of AC-07 cannot be made through `Session::commit`, which refuses them. They need a manifest written by hand (`header::seal`, `Manifest::new`), with blobs stored by a session that commits something else.
+- A flush is slow on macOS (`F_FULLFSYNC`), and AC-14 and AC-15 repeat many restores, so their images must be small.
+- T-43 needs about 4 GiB of free temporary disk.
+- Linux: NOT VERIFIED until the SSH name of the host is known (Q4). All tests are plain `cargo test` and need no change there.
+
+### Code that changes outside the new modules
+New modules: `engine/src/restore.rs` and `engine/src/restore/`, `engine/src/target.rs` (trait), `engine/src/target_file.rs` and `engine/src/target_file/` (the only writer).
+
+| Where | Change | Task |
+|---|---|---|
+| `engine/src/{error,lib,report}.rs` | `Target`, `IncompleteTarget`, restore report, module docs | T-36 |
+| `cli/src/failure.rs` | Exit codes of the new variants; its match is exhaustive, so the build breaks without it | T-36 |
+| `repo/src/commit.rs`, `repo/src/reader.rs`, `repo/src/lib.rs`, new `repo/src/check.rs` | The check of maps and blobs moves out of `commit` and becomes usable for a restore, with other errors | T-39 |
+| `engine/src/progress.rs`, `engine/src/backup.rs` (call only) | `Reporter` is fixed to `Phase::Store`; it gets the phase as an argument | T-41 |
+| `engine/tests/backup_memory.rs` | Its synthetic source moves to `engine/tests/support/` | T-43 |
+| `repo/src/list.rs` | Backup ids by prefix | T-44 |
+
+### Definition of Done (all tasks)
+- Code formatted, linted and builds; task acceptance tests written first and passing, with exactly the test names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; docs updated; no secrets; one local commit per task only if the user's approval for the last plan is extended to this one.
+- Functions at most 40 lines, files at most 400 lines, new test files included.
+- **Only `engine/src/target_file*` opens a file for writing outside the repository, and it writes regular files only.** Nothing writes a device node or a physical disk. Tests write only in temporary directories; `/dev/null` is the only device they name, and only to see it refused.
+- Tests compare images with a helper that shares no code with the restore.
+- Platform-specific code is behind `cfg`. Tests run with plain `cargo test` on macOS and Linux, without root, network or extra tools. A test that cannot apply on a file system says so in its output.
+- **GATE** (run from the repository root after every task):
+  `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+- A named test that does not appear in the test output counts as a failure.
+- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/imgtool-format/**` unless listed as owned.
+- Paths below: `repo/`, `engine/`, `cli/` mean `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+
+### Execution order
+Walking skeleton: T-36. Parallel groups: none; run T-36 to T-45 in id order (the engine tasks share the restore modules).
+Critical path: T-36 -> T-37 -> T-38 -> T-39 -> T-40 -> T-41 -> T-44 -> T-45.
+With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
+
+**End-to-end tests are not part of this plan.** One task across backup, restore, verify and prune follows after [repository-maintenance](reqs/repository-maintenance.md) and is planned there. It runs the `imgtool` binary, automated with `cargo test`, on macOS and Linux.
+
+### Tasks
+
+#### T-36 — Walking skeleton: restore a backup to a new file          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-02, FR-03, FR-14 (order), BR-02, BR-03
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — public API, and the first code that writes outside the repository from untrusted data
+- Depends on: none
+- Files owned (may modify): `engine/src/{lib,error,report,restore,target,target_file}.rs`, `engine/src/restore/**`, `engine/tests/restore_skeleton.rs`, `engine/tests/support/{restored_image,restore_run}.rs`, `cli/src/failure.rs`     Must not touch: `repo/**`, `engine/src/{backup*,image.rs}`
+- Context: proves the whole path: reader lock, manifest, maps, blobs, sparse file, tables last. Architecture section 4, A28, A30, A34.
+- Setup:
+  - `restore` takes a `&mut dyn BlockTarget`, so that tests can inject targets. After setting the length, everything not yet written reads as zero; that is part of the trait's contract.
+  - `TargetFile` can only create a new file in this task (`create_new`), and refuses an existing one with `InvalidArgument`.
+  - The reader is opened **before** the manifest is read, so that nothing is removed in between, and lives until the end.
+- Acceptance criteria (verifiable):
+  - [ ] AC-01 `restored_image_equals_source`: F1 to F6 with an EFI and a reserved partition, as in AC-01 of image-backup: length, both tables and every used unit (from the committed `.bitmap` files) are equal, all else reads as zeros.
+  - [ ] The target is created only when writing starts; a backup id that does not exist gives an error and no file.
+  - [ ] A chunk whose content has another length than the chunk is never written, whatever the index says.
+  - [ ] An existing file is refused and unchanged.
+  - [ ] Exit codes: `Target` 1; `IncompleteTarget` that of its cause.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_skeleton`
+- Gate: host    Risk/notes: zero and unused chunks are skipped, not written.
+
+#### T-37 — The target is a private regular file, checked on its handle          [ ] todo
+- Type: security
+- Requirements: FR-08, FR-09, FR-10, FR-13, FR-17, FR-21, BR-01, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted paths, device nodes, and destroying an existing file
+- Depends on: T-36
+- Files owned (may modify): `engine/src/target_file.rs`, `engine/src/target_file/**`, `engine/src/restore.rs`, `engine/src/lib.rs` (doc), `engine/tests/restore_target.rs`, `engine/tests/support/**`     Must not touch: `repo/**`, `engine/src/{backup*,image.rs}`
+- Context: A32, A33. Two steps: *open* looks at the path without following links, opens an existing regular file for writing **without truncating**, and checks type and link count on the handle. *Discard* truncates that same handle, or creates the file with `create_new`.
+- Acceptance criteria (verifiable):
+  - [ ] AC-08 `refuses_target_that_is_not_a_regular_file`: `/dev/null`, a FIFO without a reader, a socket and a directory give `InvalidArgument` within 1 s, each case with a timeout. A device is never opened.
+  - [ ] AC-09 `refuses_linked_target`: links to a regular file, to `/dev/null` and to nothing; neither link nor destination changed or appeared.
+  - [ ] AC-10 `existing_target_needs_overwrite`: refused and unchanged without the flag; with it, the restore succeeds also over an old file that is longer than the image.
+  - [ ] AC-23 `refuses_target_with_several_hard_links`: a hard link to a pack, and a file linked twice elsewhere; both unchanged.
+  - [ ] AC-18 `restored_file_is_private`: with umask 022 (set by a child process) a new file has mode 0600; an overwritten one keeps its mode.
+  - [ ] The link count is checked again right before discarding. A file that appears at an absent target's path after the checks is refused and unchanged.
+  - [ ] A missing parent directory, and paths ending in `..` or `/`, never lead to a write elsewhere.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_target`
+- Gate: host    Risk/notes: opening for writing must not change the file. The socket path must be short; `mkfifo` is run as a command.
+
+#### T-38 — Never write into the repository          [ ] todo
+- Type: security
+- Requirements: FR-11, BR-05
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — a missed alias destroys backups
+- Depends on: T-37
+- Files owned (may modify): `engine/src/target_file.rs`, `engine/src/target_file/**`, `engine/tests/restore_inside_repository.rs`, `engine/tests/support/**`     Must not touch: `repo/**`, `engine/src/{backup*,image.rs}`
+- Context: A31. The repository path is a required argument of opening a target, so that no caller can leave the check out (for backups it is a separate call). Identity is device and inode; spelling never decides.
+- Acceptance criteria (verifiable):
+  - [ ] AC-11 `refuses_target_inside_repository`: a pack file, a new name in the repository and in `tmp/`, each also through `..` and through a linked parent directory; refused, and a listing of all repository files with their bytes is unchanged.
+  - [ ] AC-22 `refuses_repository_path_in_other_case`: refused on APFS; on a case-sensitive file system the test prints that it did not apply.
+  - [ ] A repository whose `packs` directory is a link to another place: a new name in that place is refused.
+  - [ ] An open file that is a repository file is refused although its parents are not in the repository (unit test on the comparison, as a mount needs root).
+  - [ ] The check of the parents runs again right before an absent target is created.
+  - [ ] If any identity cannot be read, the target is refused.
+  - [ ] A directory whose name only starts like that of the repository is accepted.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_inside_repository`
+- Gate: host    Risk/notes: comparing with every pack costs one `stat` each, only when an existing file is overwritten.
+
+#### T-39 — Check the whole backup before the target is modified          [ ] todo
+- Type: slice
+- Requirements: FR-06, FR-07, FR-12, FR-22
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — forged repository content decides whether an existing file is destroyed
+- Depends on: T-38
+- Files owned (may modify): `repo/src/{check,commit,reader,lib}.rs`, `repo/tests/check_backup.rs`, `engine/src/restore.rs`, `engine/src/restore/**`, `engine/tests/restore_checks.rs`, `engine/tests/support/**`     Must not touch: `repo/src/{session,mem_index,pack_writer,storage}*`, `engine/src/{backup*,target_file*}`
+- Context: `commit.rs` already checks maps, blobs and lengths, but privately and with `InvalidArgument`, which is right for a writer only. A reader gets `Corrupt` naming the pack, or `Missing`. repository-maintenance (verify) will use the same check.
+- Acceptance criteria (verifiable):
+  - [ ] AC-06 `contradicting_manifest_leaves_target_untouched`: a manifest with a correct checksum whose stream position differs from its GPT gives `Corrupt`; bytes and modification time of the target are unchanged.
+  - [ ] AC-07 `missing_data_leaves_target_untouched`: a deleted pack, a truncated pack, a damaged map, an id that no index lists and a data blob shorter than its chunk, each with an existing and an absent target; each error names the object.
+  - [ ] AC-12 `volume_backup_is_refused`: source kind 2 gives `Unsupported`, and no target exists.
+  - [ ] With the readers lock held exclusively, `Locked` is returned and the target is untouched.
+  - [ ] Existence, pack length, type and raw length must hold for the **same** copy of a blob; a good second copy is enough.
+  - [ ] Packs are listed once; an intact backup costs no storage call per data blob (asserted with the log of `FaultStorage`).
+  - [ ] The errors of `commit` are the same as before.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test check_backup --test commit --test damage`; `cargo test --locked -p imgtool-engine --test restore_checks`
+- Gate: host    Risk/notes: `BlobReader::expect_stored` asks the storage once per blob unless the packs were confirmed. See Risks for the forged rows.
+
+#### T-40 — Tables last; an interrupted restore never looks complete          [ ] todo
+- Type: slice
+- Requirements: FR-04, FR-13, FR-14, FR-15, FR-16, FR-22, BR-02, BR-03
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — ordering of writes and flushes under failure
+- Depends on: T-39
+- Files owned (may modify): `engine/src/{restore,target,target_file}.rs`, `engine/src/restore/**`, `engine/src/target_file/**`, `engine/tests/{restore_order,restore_interrupted}.rs`, `engine/tests/support/**`     Must not touch: `repo/**`, `engine/src/backup*`
+- Context: A28, A34, A35. A test target in `engine/tests/support/` records operations, stops after operation *n* (the failing write leaves its first half) and runs out of space at a given byte.
+- Acceptance criteria (verifiable):
+  - [ ] AC-13 `tables_are_written_after_flushed_content`: old content is discarded before the first write; a flush lies between the last content write and the first table write; another flush precedes success.
+  - [ ] AC-14 `interrupted_restore_never_looks_complete`: for every n from 0 to N over an older valid image, the target is untouched, has no valid primary GPT, or is complete; a repeated restore succeeds.
+  - [ ] AC-04 `corrupt_chunk_is_never_written`: `Corrupt` names the pack, the chunk's place reads as zeros, no valid GPT.
+  - [ ] AC-16 `full_target_is_reported_with_offset`: `Target` with the offset of the failed write; no valid GPT.
+  - [ ] A failure to write or flush the tables is `IncompleteTarget` with `Target` inside.
+  - [ ] The storage fails after operation *n* (`FaultStorage`): `Storage` or another typed error; the target is untouched if and only if the error is not `IncompleteTarget`.
+  - [ ] The target is never deleted.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_order --test restore_interrupted`
+- Gate: host    Risk/notes: the tests look for a GPT with the parser of `imgtool-format`, not with restore code.
+
+#### T-41 — Cancel, progress and a killed process          [ ] todo
+- Type: slice
+- Requirements: FR-15, FR-16, FR-20, FR-22
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a cancel must fall on the right side of two boundaries
+- Depends on: T-40
+- Files owned (may modify): `engine/src/progress.rs`, `engine/src/backup.rs` (call of `Reporter` only), `engine/src/restore.rs`, `engine/src/restore/**`, `repo/src/check.rs` (progress hook only), `engine/tests/{restore_cancel,restore_progress,restore_kill}.rs`, `engine/tests/support/**`     Must not touch: `repo/src/{reader,commit,session}.rs`, `engine/src/target_file*`
+- Context: A37. Cancel is checked per chunk while writing and per region while checking. `repo/tests/process_kill.rs` shows how to run and kill a child.
+- Acceptance criteria (verifiable):
+  - [ ] AC-17 `cancelled_restore_is_incomplete`: 20 random points between first modification and tables, chosen by a target wrapper that does not depend on how often events arrive, plus one on the last event before the tables. `Cancelled` inside `IncompleteTarget`; the target exists without a valid GPT. The seed is printed.
+  - [ ] AC-24 `cancel_during_checks_leaves_target_untouched`: 20 random points of the checks, with an existing and an absent target; plain `Cancelled`.
+  - [ ] AC-15 `killed_restore_can_be_repeated`: a child killed at 20 random moments; the target is untouched, has no valid primary GPT, or is complete; a repeated restore succeeds.
+  - [ ] Progress is monotonic in each phase, ends at the total and has at most 10 events a second besides the last one of each phase.
+  - [ ] A cancel after the first table write does not turn a success into `Cancelled`.
+  - [ ] The tests of T-30 pass unchanged.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_cancel --test restore_progress --test restore_kill --test backup_progress`
+- Gate: host    Risk/notes: an image with many partitions gives many regions to check at a small size.
+
+#### T-42 — Round trips: random images, incremental backups, sparse files          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-02, FR-05
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — tests over finished code with existing builders
+- Depends on: T-40
+- Files owned (may modify): `engine/tests/{restore_random,restore_incremental,restore_sparse}.rs`, `engine/tests/support/**`, `engine/src/restore/**` (fixes only)     Must not touch: `repo/**`, `engine/src/{backup*,target_file*}`
+- Context: the builders of `backup_random` and `backup_incremental` are reused.
+- Acceptance criteria (verifiable):
+  - [ ] AC-02 `random_images_round_trip` (property): random layouts, bitmaps, both sector sizes and several chunk sizes; used units are equal, all else is zero.
+  - [ ] AC-03 `every_incremental_backup_restores_its_own_state`: three backups of an image changed in between, each equal to its image.
+  - [ ] AC-05 `restored_image_is_sparse`: 1 GiB with 1 MiB of used data takes at most 64 MiB on APFS or ext4, also over an old file that was not sparse.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_random --test restore_incremental --test restore_sparse`
+- Gate: host    Risk/notes: for AC-05 use an NTFS volume with free space, or the unoptimised test spends its time on zeros.
+
+#### T-43 — Memory of a restore is bounded          [ ] todo
+- Type: slice
+- Requirements: NFR-01
+- Agent: implementer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D2 — a measurement with the harness of T-32
+- Depends on: T-42
+- Files owned (may modify): `engine/tests/{restore_memory,backup_memory}.rs`, `engine/tests/support/synthetic.rs`, `engine/src/restore/**` (fixes only)     Must not touch: `repo/**`, `engine/src/{backup*,target_file*}`
+- Context: own test binary. The synthetic 4 GiB source moves from `backup_memory.rs` to `support/`; the target discards what it gets, so only the repository needs disk.
+- Acceptance criteria (verifiable):
+  - [ ] `restore_memory_is_bounded`: 4 GiB of distinct chunks at 256 KiB and 4 MiB; peak heap of the restore alone at most 512 MiB plus 64 bytes per indexed blob. Peak and run time are printed.
+  - [ ] `backup_memory_is_bounded` keeps all its assertions.
+- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_memory --test backup_memory -- --nocapture`
+- Gate: host    Risk/notes: zstd's own allocations are not counted. The files are removed afterwards.
+
+#### T-44 — CLI: restore          [ ] todo
+- Type: slice
+- Requirements: FR-15, FR-18, FR-19, FR-20
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — thin command over finished APIs
+- Depends on: T-41
+- Files owned (may modify): `cli/**`, `repo/src/list.rs`, `repo/tests/backup_prefix.rs`     Must not touch: `engine/**`, other files in `repo/src/`
+- Context: `imgtool restore <BACKUP> <TARGET> --repo <PATH> [--overwrite]`. A28, A29, A36. The lookup reads names only, no manifests; forget and verify will use it too. Report to stdout, progress and errors to stderr, all text through `escape`.
+- Acceptance criteria (verifiable):
+  - [ ] AC-19 `cli_restores_by_unique_prefix`: a full id and a unique prefix succeed; 3 digits, an unknown and an ambiguous prefix exit 2 without a target. The ambiguous one lists its matches. More than 32 digits and other characters exit 2.
+  - [ ] AC-20 `cli_reports_partitions_without_content`: the output names the reserved partition by number and name.
+  - [ ] AC-21 `cli_says_target_is_incomplete`: a damaged chunk; standard error names the target as incomplete and not usable; exit 3.
+  - [ ] An error before the first modification does not say "incomplete". An existing target without `--overwrite` exits 2, a locked repository 4.
+  - [ ] The report shows bytes written, partitions without content and duration. Progress shows the phase and no "new bytes".
+  - [ ] A partition name with control characters is printed escaped.
+- Verification: GATE; `cargo test --locked -p imgtool-cli`; `cargo test --locked -p imgtool-repo --test backup_prefix`
+- Gate: host    Risk/notes: ids are random, so the ambiguous case needs a second manifest with a chosen id.
+
+#### T-45 — Documents, inspection and close          [ ] todo
+- Type: docs
+- Requirements: NFR-02, NFR-03, spec "Required document changes"
+- Agent: implementer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D1 — listed text changes and searches
+- Depends on: T-43, T-44
+- Files owned (may modify): `docs/architecture.md` (sections 3, 4, 6, 9)     Must not touch: `crates/**`, `reqs/**`, `docs/format.md`
+- Context: this plan's A28 to A34 become part of the design.
+- Acceptance criteria (verifiable):
+  - [ ] Section 4: the checks before the first write and the order of the tables. Section 9: links, existing files, several hard links and paths inside the repository are refused, by file identity (A31); systems other than Unix (A33). Section 3: `BlockTarget`. Section 6: `IncompleteTarget`.
+  - [ ] NFR-02: the searches below find writes only in `target_file*` outside `#[cfg(test)]`, and no disk or volume path.
+  - [ ] NFR-03: `cargo test --locked` passes on macOS and, if the host is available, on Linux with its file system named; otherwise Linux is reported as NOT VERIFIED.
+- Verification: GATE; `grep -rnE "OpenOptions|File::(create|options)|fs::(write|rename|copy|remove)|set_len" crates/imgtool-engine/src crates/imgtool-cli/src`; `grep -rnEi "/dev/(r?disk|sd|hd|vd|nvme|mapper|loop)|PhysicalDrive" crates/*/src`
+- Gate: host    Risk/notes: none.
+
+### Traceability
+| Requirement | Tasks | Verified by (test/procedure) |
+|---|---|---|
+| FR-01 | T-36, T-42 | AC-01, AC-02, AC-03 |
+| FR-02 | T-36, T-42 | AC-01, AC-02 |
+| FR-03 | T-36 | AC-01 |
+| FR-04 | T-36, T-40 | AC-04, chunk length criterion |
+| FR-05 | T-42 | AC-05 |
+| FR-06 | T-39 | AC-06 |
+| FR-07 | T-39 | AC-07 |
+| FR-08 | T-37 | AC-08 |
+| FR-09 | T-37 | AC-09 |
+| FR-10 | T-37 | AC-10 |
+| FR-11 | T-38 | AC-11, AC-22 |
+| FR-12 | T-39 | AC-12 |
+| FR-13 | T-37, T-40 | AC-10, AC-13 |
+| FR-14 | T-36, T-40 | AC-13 |
+| FR-15 | T-40, T-41, T-44 | AC-04, AC-14 to AC-17, AC-21 |
+| FR-16 | T-40, T-41 | AC-14, AC-15 |
+| FR-17 | T-37 | AC-18 |
+| FR-18 | T-44 | AC-19 |
+| FR-19 | T-44 | AC-20 |
+| FR-20 | T-41, T-44 | AC-17, AC-24, progress criterion |
+| FR-21 | T-37 | AC-23 |
+| FR-22 | T-39, T-40, T-41 | AC-07, AC-24, storage failure criterion |
+| BR-01 | T-37 | AC-08, AC-09, AC-23, check before discarding |
+| BR-02 | T-36, T-40 | "never deleted" criterion; search in T-45 |
+| BR-03 | T-36, T-40 | AC-13, table failure criterion |
+| BR-04 | T-37, T-45 | Test inspection |
+| BR-05 | T-38 | AC-11, AC-22 |
+| NFR-01 | T-43 | 4 GiB memory test |
+| NFR-02 | T-45 | grep inspection |
+| NFR-03 | T-45 | Test run on macOS; Linux NOT VERIFIED until Q4 is settled |
+
+| Acceptance criteria | Task |
+|---|---|
+| AC-01 | T-36 |
+| AC-08, 09, 10, 18, 23 | T-37 |
+| AC-11, 22 | T-38 |
+| AC-06, 07, 12 | T-39 |
+| AC-04, 13, 14, 16 | T-40 |
+| AC-15, 17, 24 | T-41 |
+| AC-02, 03, 05 | T-42 |
+| AC-19, 20, 21 | T-44 |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-24: plan created, T-36 to T-45, all todo.
+- 2026-12-24: user approved the plan, with a local commit after each task.
+
+---
+
+## Plan: Verify backups and reclaim space          spec: reqs/repository-maintenance.md   planned: 2026-12-24   status: planned
+
+Milestone 2, part 4 of 4. Design: [architecture](docs/architecture.md) (sections 3, 6, 7, 8), [format](docs/format.md) (sections 7, 9), [test plan](docs/test-plan.md) (sections 4, 5). Engineer for every task: `implementer`. Task ids continue. T-36 to T-45 are done before T-46 starts.
+
+### Assumptions / open risks
+
+Where the spec contradicts itself or the code (resolved by the plan; change here if wrong)
+- A40 AC-09 wants `InvalidArgument` for an unknown and an ambiguous id. The library takes full ids only, so it returns that for an unknown one. An ambiguous prefix is found earlier, by the lookup of T-44, and is a failure of the CLI (exit 2, as A29). Both delete nothing.
+- A41 The error table says that a stopped prune suggests forgetting the backup. FR-13 refuses that for a manifest that is unreadable or of a newer version. The hint therefore depends on the cause: forget it, use a newer version, or restore access.
+- A42 BR-03 says that FR-30 removes a "damaged or unreadable" tombstone; FR-30 and AC-31 say "damaged". Only one whose content was read and found damaged is deleted. An unreadable one stays and is reported, because it may be intact (as FR-13 does for manifests). FR-29 stays in effect until it can be read.
+- A43 BR-05 gives exit code 3 for any damage. But an interrupted sweep leaves an index that lists deleted packs, which BR-08 calls safe. A pack that is **gone** and holds no blob that the verified backups reference is a warning (exit 0). A truncated pack stays damage.
+- A44 FR-01 reads each copy once, and FR-04 names every backup for each damaged object. A list of backups per blob would break NFR-01. If damage was found, the maps are therefore walked a second time to name the backups. A clean run reads everything once.
+- A45 BR-01 needs the live blobs of a pack that no index lists. Its directory is read for that. If the directory is damaged, the pack counts as empty, because nothing could ever use it; if it cannot be read, the pack is kept and reported.
+- A46 `ObjectName` has no name for the writer lock file, so `LockHandle` also gets the modification time, read from the open handle.
+- A47 `BlobReader` uses "a backup may reuse it" also as "it exists", to avoid asking the storage. With tombstones the two differ, so the index keeps both facts for each pack. Otherwise each blob in a pack with a tombstone would cost a restore one storage call.
+- A48 Repeated ids are not only in `any_index`, as the spec says. `index_tombstone.rs`, `conformance.rs` (limits) and `alloc_limits.rs` build files from one repeated id and must use distinct ones.
+
+Gaps in the spec, filled by assumption
+- A49 With chosen backups, verify still checks all manifests, indexes, tombstones and pack lengths, but maps and blobs only of the chosen ones. `--retire-damaged` together with chosen backups is a usage error, because it reads everything.
+- A50 Forget deletes nothing if any of the chosen manifests is refused (FR-13). If a removal fails after others succeeded, the error names the backups that are already gone. A "no" at the prompt deletes nothing and exits 1.
+- A51 `--retire-damaged` writes no second tombstone for a pack that a readable one lists, and none for a pack that is gone. It deletes damaged tombstones only if every index in force was usable, because otherwise not every blob was read.
+- A52 A tombstone of a newer format version is `Unsupported` for backup and prune, as an index is today.
+- A53 Exit codes: a prune that finished but met a damaged tombstone gives 3, an unreadable one 1 (as A23). A prune without backups gives 0. A damaged kept copy with an intact replacement is a warning, 0. `rebuild-index` gives 3 if it had to leave out a damaged pack, 1 if one could not be read.
+- A54 A pack with a live blob that has no intact copy is left as it is, with its other blobs (BR-06). Moving only the good ones would copy them again at each prune.
+- A55 A kept copy is chosen by properties of its pack only: no tombstone first, then the smaller pack id. A choice by listing order could split duplicates over two packs, and AC-33 would never end.
+- A56 No requirement asks for progress of verify and prune, so there is none. A full verify of a large repository is silent until its report.
+
+Risks
+- T-54 to T-56 delete user data. Until the crash and history tests of T-57 and T-58 pass, prune is reachable only from tests; the command comes in T-59.
+- An index file is in force again when the last index that supersedes it is deleted. A deletion in the wrong order would revive a list of deleted packs, or a damaged index that stops prune (T-55).
+- Prune takes locks that `Repository::reader`, `backups` and `start_session` also take. Called while prune or forget holds the readers lock, they fail with `Locked` in the same process.
+- The check for repeated ids needs memory for up to 16.7 million ids. `alloc_limits.rs` must keep its limits.
+- NFR-01: 512 MiB hides a set of ids for 1 000 000 blobs (about 60 MB), so T-60 also measures the growth per blob. Index files of up to 256 MiB, which only a rebuild writes, take twice that when parsed.
+- After an index file was **lost** (not damaged), a rebuild can bring back a bad pack whose damaged tombstone was deleted. The next `--retire-damaged` finds it again.
+- T-46 changes parsers, so all ten fuzz targets need their 30 minutes again (T-61): 5 hours in sequence.
+- Not verified here: file times, locks and directory flushes over SMB (M3), real power loss. Linux: NOT VERIFIED until the SSH name of the host is known (Q4).
+
+### Code that changes outside the new modules
+New modules: `repo/src/verify.rs` and `verify/`, `repo/src/prune.rs` and `prune/`, `repo/src/tombstones.rs`, and `repo/src/removal.rs` (the only one that deletes published files, NFR-02). The CLI calls `imgtool-repo` directly.
+
+| Where | Change | Task |
+|---|---|---|
+| `format/src/{index,tombstone}.rs` | Repeated ids and an index that supersedes itself are refused | T-46 |
+| `repo/src/check.rs` (from T-39) | The walk over maps and blobs can report and go on; commit and restore still stop at the first error | T-47 |
+| `repo/src/mem_index.rs` | A few bits for each entry; entries in pack order; "exists" and "reusable" apart | T-47, T-51 |
+| `repo/src/storage.rs`, all implementations of `Storage` and `LockHandle` in tests | Two operations: modification time, durable names | T-49 |
+| `repo/tests/common/fault_storage.rs` | Log of read ranges; loss of names, a clock, full for every kind | T-47, T-49 |
+| `repo/src/{error,lib}.rs`, `engine/src/error.rs`, `cli/src/failure.rs` | New variants; both conversions are exhaustive, so they change together | T-50, T-53 |
+| `repo/src/session.rs`, `engine/src/backup*`, `engine/src/report.rs`, `cli/src/commands.rs` | Tombstones decide what is reused; new warning | T-51 |
+| `repo/src/{pack_writer,rebuild}.rs` | Prune writes packs and indexes with them, each made durable | T-55, T-56 |
+
+### Definition of Done (all tasks)
+- Code formatted, linted and builds; task acceptance tests written first and passing, with exactly the test names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; docs updated; no secrets; one local commit per task only if the user's approval for the last plan is extended to this one.
+- Functions at most 40 lines, files at most 400 lines, new test files included.
+- **Published files are deleted only by `repo/src/removal.rs`.** Any doubt keeps the file.
+- "Every backup has its full content" is checked against the bytes the test recorded, not with `verify`.
+- Tests write only in temporary directories. Ageing sets the file time of the tombstone (`File::set_modified`); no test waits, and no option shortens the 72 h.
+- Platform-specific code is behind `cfg`. Tests run with plain `cargo test` on macOS and Linux, without root, network or extra tools. "Cannot be read" is simulated with `FaultStorage`, so that it also works as root.
+- **GATE** (run from the repository root after every task):
+  `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+- A named test that does not appear in the test output counts as a failure.
+- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/imgtool-format/**` unless listed as owned.
+- Paths below: `format/`, `repo/`, `engine/`, `cli/` mean `crates/imgtool-format/`, `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+
+### Execution order
+Walking skeleton: T-47 (after the format change T-46). Parallel groups: none; run T-46 to T-62 in id order. Verify and forget are T-47 to T-52, prune is T-53 to T-60.
+Critical path: T-46 -> T-47 -> T-48 -> T-49 -> T-50 -> T-51 -> T-52 -> T-53 -> T-54 -> T-55 -> T-56 -> T-57 -> T-58 -> T-59 -> T-61 -> T-62.
+With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it needs a fix in `repo/src`.
+
+### Tasks
+
+#### T-46 — The format refuses repeated ids          [ ] todo
+- Type: enabling (one meaning for every index and tombstone that prune writes and reads)
+- Requirements: FR-02, spec "Required document changes" (format.md)
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — parsers of untrusted input, with an allocation limit
+- Depends on: none (T-45 done)
+- Files owned (may modify): `format/src/{index,tombstone}.rs`, `format/tests/{index_tombstone,conformance}.rs`, `repo/tests/alloc_limits.rs`, `repo/src/mem_index/tests.rs`, `docs/format.md` (sections 7, 9)     Must not touch: `repo/src/**` otherwise, golden files
+- Context: A48. First, because it restarts the fuzz clock (NFR-03).
+- Acceptance criteria (verifiable):
+  - [ ] Parsing gives `Corrupt`, and building gives `InvalidArgument`, for an index that supersedes itself, one that names a superseded index twice, one that lists a pack twice (also with another length), and a tombstone that lists a pack twice.
+  - [ ] The size limits stay inclusive, tested with distinct ids. `alloc_limits` passes with unchanged limits.
+  - [ ] The golden repository is byte for byte unchanged and accepted.
+  - [ ] format.md has the two rows of the spec.
+- Verification: GATE; `cargo test --locked -p imgtool-format --test index_tombstone --test conformance`; `cargo test --locked -p imgtool-repo --test alloc_limits --test golden`; `cargo +nightly fuzz run fuzz_index -- -max_total_time=60`, the same for `fuzz_tombstone`
+- Gate: host    Risk/notes: sort references or positions, do not build a set.
+
+#### T-47 — Walking skeleton: `imgtool verify` reads everything back          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-03, FR-04, BR-04, BR-09
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — public API, and the walk and the marks that prune will rely on
+- Depends on: T-46
+- Files owned (may modify): `repo/src/{verify,check,mem_index,reader,list,lib}.rs`, `repo/src/verify/**`, `repo/src/mem_index/**`, `repo/tests/verify_content.rs`, `repo/tests/common/**`, `cli/src/**`, `cli/tests/cli_verify.rs`     Must not touch: `repo/src/{session,pack_writer,rebuild,storage}*`, `engine/**`
+- Context: proves the path from the command to the report. A44. `backup` already prints "reused chunks were not read again: N; `imgtool verify` checks them", which was a usage error until now (A22).
+- Setup:
+  - `imgtool verify --repo <PATH>`. The shared readers lock is held from before the manifests are listed until the end. Order: manifests, indexes, packs.
+  - What was seen, read and found bad is one bit each per index entry, no set of ids.
+  - Blobs are read pack by pack in the order of their offsets, with each pack opened once.
+  - The report has the damaged objects with the affected backups, and blobs and bytes read.
+- Acceptance criteria (verifiable):
+  - [ ] AC-01 `verify_reads_every_referenced_copy_once`: asserted with the read ranges in the log of `FaultStorage`; nothing unreferenced is read.
+  - [ ] AC-02 `verify_finds_damage_in_reused_chunk`: pack and both backups; the CLI prints them and exits 3.
+  - [ ] After a second backup of the same image has printed its notice, `imgtool verify` on that repository exits 0 and the number of blobs read covers the reused chunks.
+  - [ ] A storage that disappears ends verify with `Storage`, not with a list of missing packs. A cancel gives `Cancelled`.
+  - [ ] The tests of commit and restore pass unchanged, with the same errors.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_content --test commit --test check_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Gate: host    Risk/notes: two references to one blob can expect different lengths, so the length is checked for each reference.
+
+#### T-48 — Verify: every kind of damage, quick check, chosen backups          [ ] todo
+- Type: slice
+- Requirements: FR-02, FR-03, FR-05, FR-06, FR-07, BR-05, BR-09
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — many kinds of damaged input, beside running backups
+- Depends on: T-47
+- Files owned (may modify): `repo/src/{verify,check,list,lib,tombstones}.rs`, `repo/src/verify/**`, `repo/tests/{verify_damage,verify_beside_backup}.rs`, `repo/tests/common/**`, `cli/src/**`, `cli/tests/cli_verify.rs`     Must not touch: `repo/src/{session,pack_writer,rebuild,storage}*`, `engine/**`
+- Context: `[BACKUP]...`, `--quick`. A43, A49. `repo/src/tombstones.rs` reads all tombstones and sorts them into usable, damaged and unreadable; T-51 to T-56 use it.
+- Acceptance criteria (verifiable):
+  - [ ] AC-03 `verify_continues_after_damage`: all eight in one run.
+  - [ ] AC-04 `verify_tolerates_damaged_second_copy`: for each of the two copies; exit 0 with a warning.
+  - [ ] AC-05 `quick_verify_reads_no_data_blobs`: asserted with the read ranges; the output says that content was not checked.
+  - [ ] AC-06 `verify_changes_nothing`: names, bytes and times.
+  - [ ] AC-32 `verify_beside_a_running_backup_is_clean`: a storage wrapper commits a backup before each storage call of verify in turn.
+  - [ ] A repository of a newer minor version is verified.
+  - [ ] An indexed pack that is gone and holds nothing referenced is a warning, exit 0; a truncated one exits 3 (A43).
+  - [ ] With one chosen backup, damage to a chunk that only another one references is not reported, damage to another manifest is. An unknown or ambiguous prefix exits 2, and so does a prefix of a damaged backup.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_damage --test verify_beside_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Gate: host    Risk/notes: packs that no index lists are not damage.
+
+#### T-49 — Storage: durable names, file times, and a storage that loses names          [ ] todo
+- Type: enabling (without it, the crash tests of forget and prune would test nothing)
+- Requirements: FR-28, BR-01 (age), spec "Effect on M1"
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a trait of the whole repository, durability, and the test double that all later safety tests trust
+- Depends on: T-48
+- Files owned (may modify): `repo/src/{storage,error}.rs`, `repo/src/storage/**`, `repo/src/repository/files.rs`, `repo/src/pack_writer/tests.rs`, `repo/tests/{fault_storage,create,recovery,session_guards}.rs`, `repo/tests/common/fault_storage.rs`, `engine/tests/{backup_cancel,backup_failures}.rs`, other test implementations of `Storage` that T-36 to T-45 added     Must not touch: `repo/src/{session,commit,prune,removal}*`
+- Context: A46. `publish` flushes no directory and `remove` flushes nothing. The new methods have no default, so that no wrapper can forget them.
+- Acceptance criteria (verifiable):
+  - [ ] Making names durable flushes, on Unix, each directory above the given names up to and including the repository directory, once. On Windows it does nothing yet (M3), which its documentation says. An error is returned, not ignored.
+  - [ ] The modification time of a published file is that of its last write; a rename keeps it. The time of the held writer lock is newer after `confirm`, also if the same byte is written again.
+  - [ ] `FaultStorage` can undo all publications and removals that were not made durable; a restored file has its bytes and its time. A second mode undoes only the publications and keeps the removals, which is the worst order a file system may choose.
+  - [ ] `FaultStorage` has a clock that shifts all file times, including that of the lock, and can be full for every kind of file.
+  - [ ] A writer that deletes before it makes the replacement durable loses data in a test of `FaultStorage` itself.
+  - [ ] All M1 crash tests pass unchanged.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test crash_safety`; `cargo test --locked -p imgtool-repo --lib storage`
+- Gate: host    Risk/notes: `File::sync_all` on a directory is `F_FULLFSYNC` on macOS and `fsync` on Linux. `FaultStorage` may leave out the real flush, as it simulates the loss.
+
+#### T-50 — Forget backups          [ ] todo
+- Type: slice
+- Requirements: FR-10, FR-11, FR-12, FR-13, FR-14, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — the first code that deletes published files
+- Depends on: T-49
+- Files owned (may modify): `repo/src/{removal,forget,list,error,lib}.rs`, `repo/tests/forget.rs`, `engine/src/error.rs`, `cli/src/**`, `cli/tests/cli_forget.rs`     Must not touch: `repo/src/{session,commit,reader,verify,storage}*`, `engine/src/{backup,restore}*`
+- Context: `imgtool forget <BACKUP>... --repo <PATH> [--yes]`. A40, A50. Locks: writer first, then readers, both exclusive; then the repository is found present with the same id. All ids are checked before the first removal. `removal.rs` takes the held locks as arguments, so that nothing can be deleted without them.
+- Acceptance criteria (verifiable):
+  - [ ] AC-08 `forget_deletes_only_chosen_manifests`: a listing of all other files with their bytes is unchanged.
+  - [ ] AC-09 `forget_with_unknown_id_deletes_nothing`: see A40; both halves.
+  - [ ] AC-10 `forget_removes_damaged_manifest`: the damaged one also if it is listed under a prefix, but only by its full id.
+  - [ ] AC-11 `forget_needs_confirmation`: exit 2 without a terminal; 0 with `--yes`. The prompt itself is a unit test with a given input: only "y" and "yes" delete, the end of the input does not.
+  - [ ] The backups are printed before they are deleted, escaped.
+  - [ ] With a session or a reader open in another process, `Locked` within 1 s (exit 4) and nothing is deleted. A newer minor version gives `Unsupported`.
+  - [ ] The removal is durable before success is reported. If storage stops after operation n, for every n, only chosen manifests are missing and the others have their full content.
+  - [ ] The same id given twice counts once.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test forget`; `cargo test --locked -p imgtool-cli --test cli_forget`
+- Gate: host    Risk/notes: the lookup for the prompt runs without the locks, so forget checks the full ids again under them.
+
+#### T-51 — Backups do not rely on packs with a tombstone          [ ] todo
+- Type: slice
+- Requirements: FR-09, FR-29, BR-03
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a wrong "already stored" loses data without a sign, and the pipeline asks from several threads
+- Depends on: T-50
+- Files owned (may modify): `repo/src/{session,mem_index,reader,tombstones}.rs`, `repo/src/mem_index/**`, `repo/tests/{session_tombstones,stored_before,parallel_put}.rs`, `engine/src/{backup,report}.rs`, `engine/src/backup/store.rs`, `engine/tests/backup_tombstones.rs`, `cli/src/commands.rs`     Must not touch: `repo/src/{verify,removal,forget,prune}*`
+- Context: A47, A52. With a damaged or unreadable tombstone, each stored blob is read before it is reused. The check is in the session, so that `put`, which also stores the maps, cannot pass it by. The answer is remembered for each entry, so that a blob is read once.
+- Acceptance criteria (verifiable):
+  - [ ] A blob whose only copy is in a pack with a tombstone is stored again and counts as new. With a second copy elsewhere it is reused.
+  - [ ] With a damaged tombstone and with an unreadable one: a damaged chunk and a damaged map are stored again, intact ones are reused after one read each, and the backup reports a warning that names the tombstone. The CLI prints it.
+  - [ ] Without an unusable tombstone, a backup reads no stored blob.
+  - [ ] Restoring a backup whose chunks are in a pack with a tombstone works and asks the storage for no length of single packs.
+  - [ ] If the storage disappears during such a check, the backup ends with `Storage` and stores nothing more.
+  - [ ] The result does not depend on the number of threads (tests of T-26 pass).
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test session_tombstones --test stored_before --test parallel_put`; `cargo test --locked -p imgtool-engine --test backup_tombstones --test backup_threads --test backup_incremental`
+- Gate: host    Risk/notes: the checks run under the lock of the store, one at a time. The spec accepts that such a backup is slow.
+
+#### T-52 — `verify --retire-damaged`          [ ] todo
+- Type: slice
+- Requirements: FR-08, FR-30, BR-03, BR-04, BR-05
+- Agent: implementer    Priority: P1    Size: M    Parallel group: -
+- Difficulty: D3 — writes and deletes tombstones, which decide what prune may delete
+- Depends on: T-51
+- Files owned (may modify): `repo/src/{verify,tombstones,removal,lib}.rs`, `repo/src/verify/**`, `repo/tests/retire.rs`, `engine/tests/retire_damaged.rs`, `engine/tests/support/**`, `cli/src/**`, `cli/tests/cli_verify.rs`     Must not touch: `repo/src/{session,mem_index,storage}*`, `engine/src/**`
+- Context: A42, A49, A51. The writer lock is taken before reading starts, confirmed before a tombstone is published, and held until the damaged tombstones are deleted.
+- Acceptance criteria (verifiable):
+  - [ ] AC-07 `retired_damage_is_stored_again`: exactly that chunk is new; both backups are restored and equal the image.
+  - [ ] AC-30 `retiring_damage_needs_the_writer_lock`.
+  - [ ] A damaged blob that no backup references also gives its pack a tombstone. An intact pack gets none.
+  - [ ] A damaged tombstone is deleted only after the new ones are durable, and stays if the run was cancelled, a read failed because the storage disappeared, or an index in force is damaged. An unreadable one stays.
+  - [ ] A second run writes nothing.
+  - [ ] No pack, index or manifest is written or deleted. With `--quick` or a chosen backup it is a usage error. A newer minor version gives `Unsupported`.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test retire`; `cargo test --locked -p imgtool-engine --test retire_damaged`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Gate: host    Risk/notes: `process_kill.rs` shows how to hold a session open in a child process.
+
+#### T-53 — Prune: find what is live, and mark dead packs          [ ] todo
+- Type: slice
+- Requirements: FR-15, FR-16, FR-22, BR-02, BR-04, BR-07
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — every later deletion trusts this mark
+- Depends on: T-52
+- Files owned (may modify): `repo/src/{prune,mem_index,tombstones,error,lib}.rs`, `repo/src/prune/**`, `repo/src/mem_index/**`, `repo/tests/{prune_mark,prune_stops}.rs`, `repo/tests/common/**`, `engine/src/error.rs`, `cli/src/failure.rs`     Must not touch: `repo/src/{session,storage,removal}*`
+- Context: steps 1 and 3 of BR-08; nothing is deleted yet. A41, A55. A live blob is one with a kept copy, so one bit per entry is enough.
+- Setup: writer lock, repository present, manifests listed; without any, prune ends here (FR-22). Then `tmp/` is cleared. `manifests/` is made durable before anything is written, because a forget may have been interrupted.
+- Acceptance criteria (verifiable):
+  - [ ] AC-12 `prune_stops_on_any_unusable_object`: all eight rows; the error names the object and the backup, and its hint fits the cause.
+  - [ ] AC-13 `dead_pack_is_only_marked_at_first`: the second run writes no further tombstone.
+  - [ ] AC-24 `prune_without_backups_changes_nothing`.
+  - [ ] A pack that no index lists gets a tombstone. A damaged index that another one supersedes does not stop prune.
+  - [ ] The kept copies are the same for any order in which the storage lists its files.
+  - [ ] With a session open in another process, `Locked` within 1 s and nothing changed. A newer minor version gives `Unsupported`.
+  - [ ] A map is read and checked against its id; if one copy is damaged and another is intact, prune goes on.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_mark --test prune_stops`
+- Gate: host    Risk/notes: `backups` and `reader` take the readers lock; the mark uses their inner functions without a lock.
+
+#### T-54 — Prune: delete a pack only if every condition holds          [ ] todo
+- Type: slice
+- Requirements: FR-17, FR-23, BR-01, BR-02, BR-03, BR-06, BR-07
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — irreversible deletion of user data
+- Depends on: T-53
+- Files owned (may modify): `repo/src/{prune,removal}.rs`, `repo/src/prune/**`, `repo/src/rebuild.rs` (sharing `read_pack` only), `repo/tests/{prune_sweep,prune_age}.rs`, `repo/tests/common/**`     Must not touch: `repo/src/{session,mem_index,storage,verify}*`, `engine/src/**`
+- Context: the first half of step 2. A45. The decision is one function that returns either a permit or the reason to keep the pack; `removal.rs` deletes a pack only with a permit.
+- Acceptance criteria (verifiable):
+  - [ ] AC-14 `aged_dead_pack_is_deleted`: kept at 71 h 59 min, deleted at 72 h.
+  - [ ] AC-15 `tombstone_age_ignores_client_clock`: 100 h in either direction; a tombstone from the future has age 0.
+  - [ ] AC-16 `revived_pack_is_not_deleted`: the new manifest is committed by a session that started before the tombstone was written, as by a writer that lost its lock.
+  - [ ] AC-17 `kept_copy_is_checked_before_deletion`.
+  - [ ] AC-19 `orphaned_packs_are_reclaimed`.
+  - [ ] Table: with exactly one condition of BR-01 violated at a time, the pack stays. The rows include: only a damaged tombstone lists it; a kept copy that only an unindexed, a truncated or this same pack has; a repository that was replaced after the mark; a failed `confirm`.
+  - [ ] Before the first deletion, `packs/`, `index/` and `manifests/` are durable, whoever wrote the files.
+  - [ ] If all copies of a live blob are damaged, all packs with one stay, the backups are named, other packs are still deleted.
+  - [ ] If the readers lock is held elsewhere, no pack is deleted and the report says so.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_sweep --test prune_age`
+- Gate: host    Risk/notes: the replacement for a bad kept copy is looked for in packs without a tombstone first, otherwise the pack to be deleted keeps itself alive for ever.
+
+#### T-55 — Prune: index, superseded files and tombstones after a sweep          [ ] todo
+- Type: slice
+- Requirements: FR-19, FR-20, FR-23, FR-28, BR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — order of deletions; a wrong one revives an old index
+- Depends on: T-54
+- Files owned (may modify): `repo/src/{prune,removal,rebuild}.rs`, `repo/src/prune/**`, `repo/src/rebuild/**`, `repo/tests/prune_cleanup.rs`, `repo/tests/common/**`, `engine/tests/prune_beside_restore.rs`, `engine/tests/support/**`     Must not touch: `repo/src/{session,mem_index,storage,verify}*`, `engine/src/**`
+- Context: the second half of step 2. The new index lists the remaining packs of the index files it replaces. The writer of `rebuild.rs` already splits a large index and names superseded files only in the last part; it moves to a place that both use.
+- Acceptance criteria (verifiable):
+  - [ ] AC-20 `no_index_lists_deleted_packs`: also if two index files listed the pack.
+  - [ ] AC-25 `sweep_waits_for_readers`: a restore in a child process; the restored image is equal.
+  - [ ] AC-34 `sweep_works_on_full_storage`.
+  - [ ] Packs that an earlier, interrupted sweep deleted are taken out of the index although nothing is deleted now.
+  - [ ] Chain: C supersedes B, B supersedes A. At no point, also after a loss of names, is A or B in force again.
+  - [ ] A tombstone stays as long as one of its packs exists. A damaged or unreadable one stays.
+  - [ ] A prune with nothing to do writes no index.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_cleanup --test recovery`; `cargo test --locked -p imgtool-engine --test prune_beside_restore`
+- Gate: host    Risk/notes: the new index names every index file that it replaces **and** those that were superseded before and still exist. Index files written here have at most as many blobs as those of a session, which bounds memory.
+
+#### T-56 — Prune: repack mostly dead and retired packs          [ ] todo
+- Type: slice
+- Requirements: FR-18, FR-28, FR-29, FR-30, BR-06, BR-07, BR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — moves the only copy of live data
+- Depends on: T-55
+- Files owned (may modify): `repo/src/{prune,pack_writer}.rs`, `repo/src/prune/**`, `repo/src/pack_writer/**`, `repo/tests/{prune_repack,prune_tombstones}.rs`, `repo/tests/common/**`     Must not touch: `repo/src/{session,storage,verify,removal}*`, `engine/**`
+- Context: step 4 of BR-08. A54. Each record is checked against its id and then copied as stored. New packs are durable before the index that lists them, and that one before the tombstones. `PackWriter` publishes an index in between for large amounts; the same order holds there. Sessions keep their behaviour.
+- Acceptance criteria (verifiable):
+  - [ ] AC-18 `mostly_dead_pack_is_repacked`: exactly 50 % is not repacked.
+  - [ ] AC-23 `full_storage_during_repack_keeps_backups`.
+  - [ ] AC-31 `damaged_tombstone_does_not_revive_a_bad_pack`: the whole sequence, including `--retire-damaged` at the end.
+  - [ ] AC-33 `one_copy_of_a_duplicate_survives`: with a limit on the number of runs.
+  - [ ] A retired pack with intact live blobs is emptied; aged, it is deleted.
+  - [ ] A pack with a live blob that has no intact copy is kept, reported with its backups, and the other packs are repacked. The next prune writes no new pack.
+  - [ ] After AC-17 a repeated, aged prune deletes the pack and then writes nothing more.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_repack --test prune_tombstones --test commit`
+- Gate: host    Risk/notes: a pack that already has a readable tombstone needs no second one.
+
+#### T-57 — Prune: interrupted at every step          [ ] todo
+- Type: slice
+- Requirements: FR-21, FR-28, BR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — crash safety of the only code that destroys data
+- Depends on: T-56
+- Files owned (may modify): `repo/tests/{prune_order,prune_crash,prune_kill}.rs`, `repo/tests/common/**`, `repo/src/prune/**`, `repo/src/{prune,removal}.rs` (fixes only)     Must not touch: `repo/src/{session,storage,verify}*`, `engine/**`
+- Context: these tests are the main defence (spec Risks) and are not thinned out to save time. One scenario makes a single prune do everything: aged dead packs, a superseded index, a used-up tombstone, new dead packs, a mostly dead pack, a retired pack and a duplicate. The test asserts from the log that each of these happened.
+- Acceptance criteria (verifiable):
+  - [ ] AC-35 `removals_wait_for_durable_replacements`: from the log; also for the chain of T-55.
+  - [ ] AC-21 `prune_crash_at_every_step_keeps_backups`: every n from 0 to N, without loss, with loss of everything not durable, and with loss of publications only (T-49). N is printed.
+  - [ ] After each of these cases, a backup that reuses chunks succeeds, and prune, aged and repeated, ends in a repository that verifies clean.
+  - [ ] AC-22 `killed_prune_keeps_backups`: 50 random moments; the seed is printed.
+  - [ ] A cancel at every point at which prune asks for it gives `Cancelled` and the state of an interruption.
+  - [ ] A deliberately wrong order (new index after the superseded one is deleted, in a test build of the steps or by a changed log) makes the check fail.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_order --test prune_crash --test prune_kill -- --nocapture`
+- Gate: host    Risk/notes: small chunks and packs keep N low; split the range of n over several test functions if one takes too long.
+
+#### T-58 — Prune: concurrent use and random histories          [ ] todo
+- Type: slice
+- Requirements: FR-10, FR-17, FR-21, FR-23, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — concurrency between processes, and a property over all operations
+- Depends on: T-57
+- Files owned (may modify): `repo/tests/{prune_concurrent,random_histories}.rs`, `repo/tests/common/**`, `engine/tests/forget_and_prune.rs`, `engine/tests/support/**`, `repo/src/**` (fixes only)     Must not touch: `engine/src/**`, `cli/**`
+- Context: AC-28 is the second main defence. Its model holds the recorded content of each backup and is independent of the code under test.
+- Acceptance criteria (verifiable):
+  - [ ] AC-28 `random_histories_never_lose_data` (property): the operations of the spec, interruption with each kind of loss of T-49. A failing history is printed in a form that can be repeated.
+  - [ ] AC-26 `later_backups_survive_forgetting_the_first`: images restored with the engine.
+  - [ ] A backup, a restore, a plain verify and a second prune start in another process before each storage call of a prune in turn: each either gets `Locked` or succeeds with the right content, and no backup loses content. A verify that succeeds is clean.
+  - [ ] A reader opened before the sweep reads its whole backup after prune has ended.
+  - [ ] A prune starts while a backup runs: `Locked`, and the backup commits.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_concurrent --test random_histories -- --nocapture`; `cargo test --locked -p imgtool-engine --test forget_and_prune`
+- Gate: host    Risk/notes: file locks belong to an open file, so a second `Repository` in the same process counts as another holder; at least one case uses a real child process.
+
+#### T-59 — CLI: prune, dry run and rebuild-index          [ ] todo
+- Type: slice
+- Requirements: FR-22, FR-23, FR-24, FR-25, FR-26, BR-05, BR-06
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — makes the deletion available to users, and the dry run is a second path through it
+- Depends on: T-58
+- Files owned (may modify): `repo/src/prune.rs`, `repo/src/prune/**`, `repo/tests/prune_dry_run.rs`, `cli/**`     Must not touch: `engine/**`, other files in `repo/src/`
+- Context: `imgtool prune --repo <PATH> [--dry-run]`, `imgtool rebuild-index --repo <PATH>`. A53. The dry run makes the same decisions with the same locks and reads, and leaves out only the writes and deletions. No force option and no option for the 72 h.
+- Acceptance criteria (verifiable):
+  - [ ] AC-27 `dry_run_changes_nothing`: also with the scenario of T-57; apart from `locks/`.
+  - [ ] AC-29 `cli_maintenance_reports`.
+  - [ ] The output says why nothing was done without backups, and that the sweep was skipped (both exit 0).
+  - [ ] A stopped prune names the object and the backup, with the hint of A41. Exit codes as A53 and BR-06; a repository in use exits 4.
+  - [ ] A tombstone that cannot be used is reported.
+  - [ ] All tests of T-57 and T-58 pass unchanged.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_dry_run --test prune_crash`; `cargo test --locked -p imgtool-cli`
+- Gate: host    Risk/notes: the report must not contain random ids of new files or a duration, or the two reports cannot be equal.
+
+#### T-60 — Memory of verify and prune is bounded          [ ] todo
+- Type: slice
+- Requirements: NFR-01
+- Agent: implementer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D2 — a measurement with the harness of T-05 and T-32
+- Depends on: T-58
+- Files owned (may modify): `repo/tests/maintenance_memory.rs`, `repo/tests/support/**`, `repo/src/{verify,prune,mem_index}*` (fixes only)     Must not touch: `engine/**`, `cli/**`
+- Context: own test binary with the counting allocator. 1 000 000 blobs of zeros with a counter compress to a few bytes, so the repository stays small.
+- Acceptance criteria (verifiable):
+  - [ ] `maintenance_memory_is_bounded`: verify, `--retire-damaged` and prune with a sweep and a repack each stay below 512 MiB plus 72 bytes per indexed blob.
+  - [ ] From 250 000 to 1 000 000 blobs, the peak grows by at most 72 bytes per blob (see Risks). Peaks and run time are printed.
+  - [ ] `index_memory_per_blob` keeps its limit.
+- Verification: GATE; `cargo test --locked -p imgtool-repo --test maintenance_memory --test index_memory -- --nocapture`
+- Gate: host    Risk/notes: the hash table doubles at 7/8 of a power of two, so compare counts at the same fill level. Report the run time if it is above two minutes.
+
+#### T-61 — Documents, inspection and the last fuzz run          [ ] todo
+- Type: docs
+- Requirements: NFR-02, NFR-03 (fuzzing), spec "Required document changes" (architecture.md)
+- Agent: implementer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D1 — listed text changes, searches and running existing targets
+- Depends on: T-59, T-60
+- Files owned (may modify): `docs/architecture.md` (sections 3, 6, 7, 8), `fuzz/examples/seed_corpus.rs` (only if a seed is refused now)     Must not touch: `crates/**`, `reqs/**`
+- Context: the list in the spec, plus this plan's A42, A45, A46, A47, A51, A54 and A55.
+- Acceptance criteria (verifiable):
+  - [ ] Section 7 has the lock table of BR-04 and what "success" does not cover; section 8 the order of BR-08, kept copies and the stop rules; section 3 the two operations; section 6 the new errors.
+  - [ ] NFR-02: the search finds removals of published files only in `repo/src/removal.rs`; besides that only `clear_tmp` and `LocalStorage::remove`.
+  - [ ] NFR-03: each of the ten fuzz targets ran 1800 s without a finding at a commit after the last change in `format/src` or `engine/src/ntfs*`; the commit is recorded in the status log.
+- Verification: GATE; `grep -rnE "\bremove\(|remove_file|remove_dir" crates/*/src`; `cargo +nightly fuzz run <target> -- -max_total_time=1800` for each target
+- Gate: host    Risk/notes: a finding is fixed with `@debugger` and a regression test, and restarts the run for that parser.
+
+#### T-62 — End-to-end tests of the `imgtool` binary; close milestone 2          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-08, FR-10, FR-17, FR-24, NFR-03; FR-16 of image-backup; FR-01 of image-restore
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — tests over finished commands
+- Depends on: T-61
+- Files owned (may modify): `cli/tests/end_to_end.rs`, `cli/tests/support/**`     Must not touch: `crates/*/src/**`, `docs/**`, `reqs/**`
+- Context: replaces manual testing. Runs only the binary, with plain `cargo test`, on macOS and Linux. Windows follows in M3.
+- Acceptance criteria (verifiable):
+  - [ ] `backup_restore_forget_prune_round_trip`: `init`, three backups of a changing image with an NTFS fixture, `restore` of each, `verify`, `forget --yes` of the first, `prune`, tombstones aged, `prune`: files are gone, the other two restore identically, `verify` exits 0.
+  - [ ] `damage_is_found_retired_and_repaired`: a changed byte; `verify` exits 3 and names the backups; `--retire-damaged`, `backup` and `restore` give the image again.
+  - [ ] `commands_respect_each_other`: with a lock held, each command exits 4 or runs, as in BR-04.
+  - [ ] The whole test suite passes on macOS arm64 and, if the host is available, on Linux with its file system named; otherwise Linux is reported as NOT VERIFIED.
+- Verification: GATE; `cargo test --locked -p imgtool-cli --test end_to_end`; `cargo test --locked` on both systems
+- Gate: host    Risk/notes: a bug found here is fixed in the crate concerned with a test there. A change to a parser repeats the fuzz run of T-61.
+
+### Traceability
+| Requirement | Tasks | Verified by (test/procedure) |
+|---|---|---|
+| FR-01 | T-47, T-48, T-62 | AC-01, AC-02, AC-32 |
+| FR-02 | T-46, T-48 | AC-03, repeated ids |
+| FR-03 | T-47, T-48 | AC-03 |
+| FR-04 | T-47 | AC-02 |
+| FR-05 | T-48 | AC-04 |
+| FR-06 | T-48 | AC-05 |
+| FR-07 | T-48 | AC-06 |
+| FR-08 | T-52 | AC-07, AC-30 |
+| FR-09 | T-51, T-52 | AC-07, session criterion |
+| FR-10 | T-50, T-58 | AC-08, AC-26 |
+| FR-11 | T-50 | AC-09 |
+| FR-12, FR-13 | T-50 | AC-10 |
+| FR-14 | T-50 | AC-11 |
+| FR-15 | T-53 | AC-12 |
+| FR-16 | T-53, T-54, T-56 | AC-13, AC-19, AC-33 |
+| FR-17 | T-54, T-56, T-58 | AC-14 to AC-17, AC-26, AC-28, AC-33 |
+| FR-18 | T-56 | AC-18 |
+| FR-19, FR-20 | T-55 | AC-20 |
+| FR-21 | T-56, T-57, T-58 | AC-21, AC-22, AC-23, AC-28 |
+| FR-22 | T-53, T-59 | AC-24 |
+| FR-23 | T-54, T-55, T-58 | AC-25 |
+| FR-24 | T-59 | AC-29 |
+| FR-25 | T-59 | AC-27 |
+| FR-26 | T-59 | AC-29 |
+| FR-27 | - | Won't (part 2) |
+| FR-28 | T-49, T-55, T-56, T-57 | AC-34, AC-35 |
+| FR-29 | T-51, T-56 | AC-31 |
+| FR-30 | T-52, T-56 | AC-31 |
+| BR-01 | T-49, T-54 | AC-14 to AC-17, condition table |
+| BR-02 | T-53, T-54, T-59 | AC-14; no option exists |
+| BR-03 | T-51, T-52, T-54, T-56 | AC-31, condition table |
+| BR-04 | T-47, T-50, T-52, T-53, T-58, T-62 | AC-30, lock criteria |
+| BR-05 | T-47, T-48, T-59 | AC-04, exit code criteria |
+| BR-06 | T-54, T-56, T-59 | damaged copies criteria |
+| BR-07 | T-53, T-54, T-56 | AC-17, AC-33, listing order criterion |
+| BR-08 | T-55, T-56, T-57 | AC-34, AC-35 |
+| BR-09 | T-47, T-48 | AC-32 |
+| NFR-01 | T-60 | memory test |
+| NFR-02 | T-61 | grep inspection |
+| NFR-03 | T-61, T-62 | fuzz logs, test runs; Linux NOT VERIFIED until Q4 is settled |
+
+| Acceptance criteria | Task |
+|---|---|
+| AC-01, 02 | T-47 |
+| AC-03, 04, 05, 06, 32 | T-48 |
+| AC-08, 09, 10, 11 | T-50 |
+| AC-07, 30 | T-52 |
+| AC-12, 13, 24 | T-53 |
+| AC-14, 15, 16, 17, 19 | T-54 |
+| AC-20, 25, 34 | T-55 |
+| AC-18, 23, 31, 33 | T-56 |
+| AC-21, 22, 35 | T-57 |
+| AC-26, 28 | T-58 |
+| AC-27, 29 | T-59 |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-24: plan created, T-46 to T-62, all todo.
+- 2026-12-24: user approved the plan, with a local commit after each task.

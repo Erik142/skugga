@@ -119,7 +119,7 @@ One criterion = one test. "Content of a backup" is read by a test helper that us
 - AC-19 `cli_says_reused_chunks_were_not_read` (FR-16): Given a second backup of the same image, When it finishes, Then the output has the number of reused chunks, the statement that they were not read again and `imgtool verify` And the first backup into a new repository prints no such statement.
 - AC-20 `cli_exit_codes` (FR-18): Given a success, a missing image, an unknown option, a damaged manifest at `list` and a locked repository, When run, Then the codes are 0, 1, 2, 3 and 4.
 - AC-21 `cli_escapes_control_characters` (FR-19): Given a label with escape sequences and a line break, When listed, Then no byte below 0x20 other than the line ends of the list, and neither 0x7F nor U+0080 to U+009F, is printed.
-- AC-22 `cli_refuses_damaged_image` (FR-18): Given an image with a damaged primary table, one that is cut off, and an MBR disk, When backed up, Then the exit code is 1, standard error names the table or the kind of disk And no pack was written.
+- AC-22 `cli_refuses_damaged_image` (FR-18): Given an image with a damaged primary table, one that is cut off, and an MBR disk, When backed up, Then the exit code is 1, standard error names the table or the kind of disk, or, for an image whose length is no multiple of the sector size, says that the image is not supported, And no pack was written.
 
 ### Non-Functional Requirements
 - NFR-01: A backup uses at most 512 MiB plus 64 bytes per indexed blob of heap memory, measured with a synthetic 4 GiB image of distinct chunks at chunk sizes 256 KiB and 4 MiB, and 16 workers.
