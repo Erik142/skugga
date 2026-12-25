@@ -16,6 +16,7 @@ const GIB: u64 = 1 << 30;
 struct Lengths {
     tmp: Arc<Mutex<u64>>,
     published: Arc<Mutex<Vec<(ObjectName, u64)>>>,
+    steps: Arc<Mutex<Vec<(&'static str, ObjectName)>>>,
 }
 
 impl Lengths {
@@ -71,14 +72,18 @@ impl Storage for Lengths {
     fn publish(&self, _: &ObjectId, name: &ObjectName) -> io::Result<()> {
         let len = *self.tmp.lock().unwrap();
         self.published.lock().unwrap().push((*name, len));
+        self.steps.lock().unwrap().push(("publish", *name));
         Ok(())
     }
 
-    fn sync_published(&self, _: &ObjectName) -> io::Result<()> {
+    fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
+        self.steps.lock().unwrap().push(("flush", *name));
         Ok(())
     }
 
-    fn sync_names(&self, _: &[ObjectName]) -> io::Result<()> {
+    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
+        let steps = names.iter().map(|name| ("flush name", *name));
+        self.steps.lock().unwrap().extend(steps);
         Ok(())
     }
 
@@ -209,4 +214,37 @@ fn splits_an_index_above_the_limit() {
     let last = (EMPTY_INDEX_LEN + pack_len(1)) as u64;
     assert_eq!(storage.packs().len(), 5);
     assert_eq!(storage.indexes(), [full, full, last]);
+}
+
+/// Also if an index is published before the last pack is written.
+#[test]
+fn packs_are_durable_before_their_index_on_request() {
+    let (repository, storage) = repository();
+    storage.steps.lock().unwrap().clear();
+    let mut writer = PackWriter::new(&repository, u64::MAX).durable();
+    writer.max_unindexed_blobs = 1;
+    append(&mut writer, 1, 2);
+
+    let published = storage.published.lock().unwrap();
+    let names: Vec<_> = published.iter().map(|(name, _)| *name).collect();
+    let [.., first_pack, first_index, second_pack, second_index] = names[..] else {
+        panic!("{names:?}")
+    };
+    let steps = [first_pack, first_index, second_pack, second_index]
+        .map(|name| ["publish", "flush", "flush name"].map(|step| (step, name)));
+    assert_eq!(*storage.steps.lock().unwrap(), steps.concat());
+}
+
+/// The commit of a session makes its backup durable.
+#[test]
+fn nothing_is_flushed_again_without_a_request() {
+    let (repository, storage) = repository();
+    storage.steps.lock().unwrap().clear();
+    append(&mut PackWriter::new(&repository, u64::MAX), 1, 2);
+
+    let steps = storage.steps.lock().unwrap();
+    assert!(
+        steps.iter().all(|(step, _)| *step == "publish"),
+        "{steps:?}"
+    );
 }

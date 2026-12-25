@@ -306,6 +306,23 @@ impl MemIndex {
         self.keys_of(id).filter(is_wanted).collect()
     }
 
+    /// The copies of a blob that can be relied on, because their pack exists with the expected
+    /// length. Those without a tombstone come first, then those in the pack with the smaller id,
+    /// so that the order does not depend on how the storage lists its files.
+    pub(crate) fn candidates(&self, id: &BlobId, blob_type: BlobType) -> Vec<EntryKey> {
+        let mut candidates = self.copies(id, blob_type);
+        candidates.retain(|&key| self.pack_of(key).exists);
+        candidates.sort_by_key(|&key| {
+            let pack = self.pack_of(key);
+            (pack.retired, pack.id, self.location(key).entry.offset)
+        });
+        candidates
+    }
+
+    fn pack_of(&self, key: EntryKey) -> &Pack {
+        &self.packs[self.entry(key.0 as usize).pack.0 as usize]
+    }
+
     pub(crate) fn location(&self, key: EntryKey) -> BlobLocation {
         self.locate(self.entry(key.0 as usize))
     }

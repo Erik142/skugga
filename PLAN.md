@@ -1432,7 +1432,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test retire`; `cargo test --locked -p imgtool-engine --test retire_damaged`; `cargo test --locked -p imgtool-cli --test cli_verify`
 - Gate: host    Risk/notes: `process_kill.rs` shows how to hold a session open in a child process.
 
-#### T-53 — Prune: find what is live, and mark dead packs          [ ] todo
+#### T-53 — Prune: find what is live, and mark dead packs          [x] done
 - Type: slice
 - Requirements: FR-15, FR-16, FR-22, BR-02, BR-04, BR-07
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1452,7 +1452,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_mark --test prune_stops`
 - Gate: host    Risk/notes: `backups` and `reader` take the readers lock; the mark uses their inner functions without a lock.
 
-#### T-54 — Prune: delete a pack only if every condition holds          [ ] todo
+#### T-54 — Prune: delete a pack only if every condition holds          [x] done
 - Type: slice
 - Requirements: FR-17, FR-23, BR-01, BR-02, BR-03, BR-06, BR-07
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1473,7 +1473,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_sweep --test prune_age`
 - Gate: host    Risk/notes: the replacement for a bad kept copy is looked for in packs without a tombstone first, otherwise the pack to be deleted keeps itself alive for ever.
 
-#### T-55 — Prune: index, superseded files and tombstones after a sweep          [ ] todo
+#### T-55 — Prune: index, superseded files and tombstones after a sweep          [x] done
 - Type: slice
 - Requirements: FR-19, FR-20, FR-23, FR-28, BR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1492,7 +1492,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_cleanup --test recovery`; `cargo test --locked -p imgtool-engine --test prune_beside_restore`
 - Gate: host    Risk/notes: the new index names every index file that it replaces **and** those that were superseded before and still exist. Index files written here have at most as many blobs as those of a session, which bounds memory.
 
-#### T-56 — Prune: repack mostly dead and retired packs          [ ] todo
+#### T-56 — Prune: repack mostly dead and retired packs          [x] done
 - Type: slice
 - Requirements: FR-18, FR-28, FR-29, FR-30, BR-06, BR-07, BR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1511,7 +1511,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_repack --test prune_tombstones --test commit`
 - Gate: host    Risk/notes: a pack that already has a readable tombstone needs no second one.
 
-#### T-57 — Prune: interrupted at every step          [ ] todo
+#### T-57 — Prune: interrupted at every step          [x] done
 - Type: slice
 - Requirements: FR-21, FR-28, BR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1529,7 +1529,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_order --test prune_crash --test prune_kill -- --nocapture`
 - Gate: host    Risk/notes: small chunks and packs keep N low; split the range of n over several test functions if one takes too long.
 
-#### T-58 — Prune: concurrent use and random histories          [ ] todo
+#### T-58 — Prune: concurrent use and random histories          [x] done
 - Type: slice
 - Requirements: FR-10, FR-17, FR-21, FR-23, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -

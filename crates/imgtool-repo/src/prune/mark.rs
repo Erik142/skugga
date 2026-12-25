@@ -1,0 +1,157 @@
+//! Finding everything that the backups refer to.
+
+use std::collections::{HashMap, HashSet};
+
+use imgtool_format::blob::{BlobId, BlobType};
+use imgtool_format::header::ObjectId;
+use imgtool_format::manifest::StreamContent;
+
+use super::cleanup::IndexFiles;
+use super::copies::Copies;
+use crate::cancel::CancelToken;
+use crate::check::{Region, WRONG_CHUNK_LEN};
+use crate::error::{Error, MissingObject, Remedy};
+use crate::mem_index::{EntryKey, MemIndex};
+use crate::reader::{blame_file, expect_pack, missing_blob, read_index};
+use crate::repository::{Repository, files};
+use crate::storage::{ObjectKind, ObjectName};
+
+/// Loads all index files in force, of which none may be unusable: blobs that only it lists would
+/// count as missing, and packs that it lists as leftovers. Also returns what the files
+/// say.
+pub(super) fn load_index(repository: &Repository) -> Result<(MemIndex, IndexFiles), Error> {
+    let files = files::list_files(repository.storage(), ObjectKind::Index)?;
+    let ids: Vec<_> = files.into_iter().map(|(id, _)| id).collect();
+    let mut unusable = HashMap::new();
+    let mut index_files = IndexFiles::default();
+    let index = MemIndex::load(&ids, |id| {
+        let index = read_index(repository, id)?;
+        let index = index.inspect(|index| index_files.add(id, index));
+        Ok(index.map_err(|error| unusable.insert(id, error)).ok())
+    })?;
+    let first = index.damaged().iter().min();
+    match first.and_then(|id| Some((*id, unusable.remove(id)?))) {
+        Some((id, error)) => Err(stopped(file(ObjectName::Index(id)), None, error)),
+        None => {
+            index_files.ids = ids;
+            Ok((index, index_files))
+        }
+    }
+}
+
+const fn file(name: ObjectName) -> MissingObject {
+    MissingObject::File(name)
+}
+
+/// Names the object because of which nothing can be pruned, and what to do about it.
+fn stopped(object: MissingObject, backup: Option<ObjectId>, error: Error) -> Error {
+    let remedy = match (&error, object) {
+        (Error::Unsupported { .. }, _) => Remedy::UseNewerVersion,
+        (Error::Storage { .. }, _) => Remedy::RestoreAccess,
+        (_, MissingObject::Blob(_) | MissingObject::File(ObjectName::Index(_))) => {
+            Remedy::RebuildIndex
+        }
+        _ => Remedy::ForgetBackup,
+    };
+    Error::PruneStopped {
+        object,
+        backup,
+        remedy,
+        source: Box::new(error),
+    }
+}
+
+/// Maps that were walked: the copy, and what it had to describe. Backups share maps, and one that
+/// fits one region need not fit another.
+type Walked = HashSet<(EntryKey, u64, u32, bool)>;
+
+/// Chooses a kept copy for each blob that a backup refers to, and reads all maps.
+pub(super) struct Marker<'a, 'r> {
+    pub(super) repository: &'r Repository,
+    pub(super) cancel: &'r CancelToken,
+    pub(super) copies: &'a mut Copies<'r>,
+    pub(super) walked: Walked,
+}
+
+impl Marker<'_, '_> {
+    /// Fails with [`Error::PruneStopped`] if anything that the backup needs is not there.
+    pub(super) fn mark(&mut self, backup: ObjectId) -> Result<(), Error> {
+        self.cancel.check()?;
+        let manifest = match self.repository.manifest(&backup) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let error = blame_file(self.repository, error)?;
+                let object = file(ObjectName::Manifest(backup));
+                return Err(stopped(object, Some(backup), error));
+            }
+        };
+        let chunk_size = self.repository.config().chunk_size();
+        Region::all_of(&manifest, chunk_size).try_for_each(|region| self.mark_region(&region))
+    }
+
+    fn mark_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
+        self.cancel.check()?;
+        let map = self.keep(region.backup, region.map_id, None)?;
+        let unit = region.stream.allocation_unit.bytes();
+        let all_used = region.stream.content == StreamContent::AllSectors;
+        if !self.walked.insert((map, region.len(), unit, all_used)) {
+            return Ok(());
+        }
+        let raw = self.read_map(region.backup, map)?;
+        let map = region.parse_map(&raw).map_err(|error| {
+            let object = file(ObjectName::Manifest(region.backup));
+            stopped(object, Some(region.backup), error)
+        })?;
+        for (id, len) in region.data(&map) {
+            self.keep(region.backup, id, Some(len))?;
+        }
+        Ok(())
+    }
+
+    fn read_map(&mut self, backup: ObjectId, map: EntryKey) -> Result<Vec<u8>, Error> {
+        if let Some(raw) = self.copies.read_kept(map)? {
+            return Ok(raw);
+        }
+        let location = self.copies.index.location(map);
+        // The kept copy was tried, so there is an error for its pack.
+        let error = self.copies.damage.remove(&location.pack);
+        let error = error.unwrap_or_else(|| missing_blob(&location.entry.info.id));
+        let object = file(ObjectName::Pack(location.pack));
+        Err(stopped(object, Some(backup), error))
+    }
+
+    /// A chunk has a length, a map has none that is known.
+    fn keep(&mut self, backup: ObjectId, id: &BlobId, len: Option<u64>) -> Result<EntryKey, Error> {
+        let blob_type = len.map_or(BlobType::Map, |_| BlobType::Data);
+        match self.copies.keep(id, blob_type, len) {
+            Some(kept) => Ok(kept),
+            None => {
+                let (object, error) = self.why_unusable(id, blob_type);
+                let error = blame_file(self.repository, error)?;
+                Err(stopped(object, Some(backup), error))
+            }
+        }
+    }
+
+    /// Why no copy of a blob can be kept.
+    fn why_unusable(&self, id: &BlobId, blob_type: BlobType) -> (MissingObject, Error) {
+        let index = &self.copies.index;
+        let copies = index.candidates(id, blob_type);
+        if let Some(&copy) = copies.first() {
+            let object = ObjectName::Pack(index.location(copy).pack);
+            let detail = WRONG_CHUNK_LEN;
+            return (file(object), Error::Corrupt { object, detail });
+        }
+        let copies = index.copies(id, blob_type).into_iter();
+        let first = copies
+            .map(|key| index.location(key))
+            .min_by_key(|it| it.pack);
+        let Some(copy) = first else {
+            return (MissingObject::Blob(*id), missing_blob(id));
+        };
+        let object = file(ObjectName::Pack(copy.pack));
+        // A pack that a link leads to is not listed, and nothing may rely on it.
+        let error = expect_pack(self.repository, copy.pack, copy.pack_len).err();
+        (object, error.unwrap_or(Error::Missing { object }))
+    }
+}

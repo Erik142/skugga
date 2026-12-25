@@ -64,19 +64,22 @@ impl fmt::Debug for HookedStorage {
 
 impl Storage for HookedStorage {
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
-        self.call().create_tmp(id)
+        Ok(Box::new(UnflushedFile(self.call().create_tmp(id)?)))
     }
 
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
         self.call().publish(tmp, name)
     }
 
+    /// Flushes nothing, like [`UnflushedFile`].
     fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
-        self.call().sync_published(name)
+        self.call().len(name).map(drop)
     }
 
-    fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
-        self.call().sync_names(names)
+    /// Flushes nothing, like [`UnflushedFile`].
+    fn sync_names(&self, _: &[ObjectName]) -> io::Result<()> {
+        self.call();
+        Ok(())
     }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>> {
@@ -104,6 +107,25 @@ impl Storage for HookedStorage {
 
     fn lock(&self, name: LockName, mode: LockMode) -> io::Result<Option<Box<dyn LockHandle>>> {
         self.call().lock(name, mode)
+    }
+}
+
+/// Flushing takes long, and no test with this storage loses anything.
+struct UnflushedFile(Box<dyn TmpFile>);
+
+impl io::Write for UnflushedFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl TmpFile for UnflushedFile {
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.flush()
     }
 }
 

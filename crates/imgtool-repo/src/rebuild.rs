@@ -4,15 +4,19 @@
 //! files are superseded. Healthy ones stay in force: one may list a pack that cannot be read
 //! completely now, whose intact blobs would otherwise be lost.
 
+mod index_writer;
+
 use imgtool_format::header::{HEADER_LEN, ObjectId};
-use imgtool_format::index::{EMPTY_INDEX_LEN, Index, IndexedPack, MAX_INDEX_LEN};
+use imgtool_format::index::IndexedPack;
 use imgtool_format::pack::{FOOTER_LEN, PackOutline};
 
 use crate::cancel::CancelToken;
 use crate::error::{Error, StorageOp};
 use crate::reader::{DamagedIndex, blame_file, read_at, read_index};
-use crate::repository::{Repository, files, random_id};
+use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
+
+pub(crate) use index_writer::IndexWriter;
 
 /// What a rebuild did.
 #[derive(Debug, Default)]
@@ -42,19 +46,20 @@ impl Repository {
     /// been superseded. An index that a newer version wrote is refused with
     /// [`Error::Unsupported`].
     pub fn rebuild_index(&self, cancel: &CancelToken) -> Result<RebuildReport, Error> {
-        rebuild(self, cancel, MAX_INDEX_LEN)
+        rebuild(self, cancel, IndexWriter::new)
     }
 }
 
-fn rebuild(
-    repository: &Repository,
+/// `start` gets the index files to supersede.
+fn rebuild<'r>(
+    repository: &'r Repository,
     cancel: &CancelToken,
-    max_index_len: usize,
+    start: impl FnOnce(&'r Repository, Vec<ObjectId>) -> IndexWriter<'r>,
 ) -> Result<RebuildReport, Error> {
     let _lock = repository.lock_for_writing()?;
     let mut report = RebuildReport::default();
     let damaged = damaged_indexes(repository, cancel, &mut report)?;
-    let mut writer = IndexWriter::new(repository, damaged, max_index_len);
+    let mut writer = start(repository, damaged);
     for (id, _) in files::list_files(repository.storage(), ObjectKind::Pack)? {
         cancel.check()?;
         match read_pack(repository, id) {
@@ -98,7 +103,7 @@ fn damaged_indexes(
 }
 
 /// Reads and verifies the header, directory and footer of a pack.
-fn read_pack(repository: &Repository, id: ObjectId) -> Result<IndexedPack, Error> {
+pub(crate) fn read_pack(repository: &Repository, id: ObjectId) -> Result<IndexedPack, Error> {
     let name = ObjectName::Pack(id);
     let invalid = |error| Error::format(name, error);
     let chunk_size = repository.config().chunk_size();
@@ -127,60 +132,6 @@ fn read_pack(repository: &Repository, id: ObjectId) -> Result<IndexedPack, Error
     read_at(file.as_mut(), name, range.start, &mut directory)?;
     let entries = outline.entries(&directory, chunk_size).map_err(invalid)?;
     IndexedPack::new(id, entries, chunk_size).map_err(invalid)
-}
-
-/// Publishes index files for packs, as many as the size limit requires.
-struct IndexWriter<'r> {
-    repository: &'r Repository,
-    /// Named by the last file only, so that nothing is superseded before all packs are listed.
-    superseded: Vec<ObjectId>,
-    packs: Vec<IndexedPack>,
-    /// The length of an index file with `packs` and `superseded`.
-    len: usize,
-    empty_len: usize,
-    max_len: usize,
-}
-
-impl<'r> IndexWriter<'r> {
-    fn new(repository: &'r Repository, superseded: Vec<ObjectId>, max_len: usize) -> Self {
-        let empty_len = EMPTY_INDEX_LEN + size_of_val(superseded.as_slice());
-        Self {
-            repository,
-            superseded,
-            packs: Vec::new(),
-            len: empty_len,
-            empty_len,
-            max_len,
-        }
-    }
-
-    fn add(&mut self, pack: IndexedPack) -> Result<(), Error> {
-        if !self.packs.is_empty() && self.len + pack.encoded_len() > self.max_len {
-            let packs = std::mem::take(&mut self.packs);
-            self.publish(vec![], packs)?;
-            self.len = self.empty_len;
-        }
-        self.len += pack.encoded_len();
-        self.packs.push(pack);
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<(), Error> {
-        let superseded = std::mem::take(&mut self.superseded);
-        let packs = std::mem::take(&mut self.packs);
-        if superseded.is_empty() && packs.is_empty() {
-            return Ok(());
-        }
-        self.publish(superseded, packs)
-    }
-
-    fn publish(&self, superseded: Vec<ObjectId>, packs: Vec<IndexedPack>) -> Result<(), Error> {
-        let id = random_id()?;
-        let name = ObjectName::Index(id);
-        let index = Index::new(self.repository.id(), id, superseded, packs)
-            .map_err(|error| Error::format(name, error))?;
-        files::publish_file(self.repository.storage(), &id, &name, &index.encode())
-    }
 }
 
 #[cfg(test)]

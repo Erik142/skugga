@@ -30,9 +30,10 @@ impl Write for FaultTmpFile {
 }
 
 impl TmpFile for FaultTmpFile {
+    /// Flushes only to the operating system, because losses are simulated.
     fn sync(&mut self) -> io::Result<()> {
         self.faults.begin(Op::Sync(self.id))?;
-        self.inner.sync()?;
+        self.inner.flush()?;
         self.faults.flushed(ObjectName::Tmp(self.id));
         Ok(())
     }

@@ -5,7 +5,7 @@ use std::io;
 use imgtool_format::Feature;
 use imgtool_format::gpt::{GptError, TableCopy};
 use imgtool_format::header::ObjectId;
-use imgtool_repo::error::{MissingObject, StorageOp};
+use imgtool_repo::error::{MissingObject, Remedy, StorageOp, needed_by};
 use imgtool_repo::storage::ObjectName;
 
 /// Why an engine operation failed.
@@ -77,6 +77,16 @@ pub enum Error {
         forgotten: Vec<ObjectId>,
         source: Box<Self>,
     },
+    /// Pruning stopped before it changed anything, because this object cannot be used. Without
+    /// it, it is not known what the backups need.
+    #[error("nothing was pruned, because {object}{} cannot be used; {remedy}", needed_by(.backup))]
+    PruneStopped {
+        object: MissingObject,
+        /// The backup that needs the object, if that is known.
+        backup: Option<ObjectId>,
+        remedy: Remedy,
+        source: Box<Self>,
+    },
 }
 
 /// The step at which a target failed.
@@ -139,6 +149,17 @@ impl From<imgtool_repo::Error> for Error {
             },
             Repo::PartlyForgotten { forgotten, source } => Self::PartlyForgotten {
                 forgotten,
+                source: Box::new((*source).into()),
+            },
+            Repo::PruneStopped {
+                object,
+                backup,
+                remedy,
+                source,
+            } => Self::PruneStopped {
+                object,
+                backup,
+                remedy,
                 source: Box::new((*source).into()),
             },
         }

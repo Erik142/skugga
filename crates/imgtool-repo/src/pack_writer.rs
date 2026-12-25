@@ -12,7 +12,7 @@ use crate::storage::{ObjectName, TmpFile};
 
 /// Blobs that no index file lists yet are kept in lists of 48 bytes each, up to three at a time
 /// while a pack is finished. With this limit they take about 20 MiB, however small the blobs are.
-const MAX_UNINDEXED_BLOBS: usize = 1 << 17;
+pub(crate) const MAX_UNINDEXED_BLOBS: usize = 1 << 17;
 
 /// Fills one pack after the other. After an error it must not be used any more.
 pub(crate) struct PackWriter<'r> {
@@ -20,6 +20,7 @@ pub(crate) struct PackWriter<'r> {
     index_interval: u64,
     max_index_len: usize,
     max_unindexed_blobs: usize,
+    is_durable: bool,
     open: Option<OpenPack>,
     /// Published packs that no index file lists yet, their total size, the number of their blobs,
     /// and the length of an index file for them.
@@ -38,11 +39,21 @@ impl<'r> PackWriter<'r> {
             index_interval,
             max_index_len: MAX_INDEX_LEN,
             max_unindexed_blobs: MAX_UNINDEXED_BLOBS,
+            is_durable: false,
             open: None,
             unindexed: Vec::new(),
             unindexed_len: 0,
             unindexed_blobs: 0,
             index_len: EMPTY_INDEX_LEN,
+        }
+    }
+
+    /// Makes packs durable before an index lists them, and then the index, so that other copies of
+    /// the blobs can be deleted.
+    pub(crate) fn durable(self) -> Self {
+        Self {
+            is_durable: true,
+            ..self
         }
     }
 
@@ -105,6 +116,8 @@ impl<'r> PackWriter<'r> {
             return Ok(());
         }
         let packs = std::mem::take(&mut self.unindexed);
+        let names: Vec<_> = packs.iter().map(|it| ObjectName::Pack(it.id())).collect();
+        self.make_durable(&names)?;
         self.unindexed_len = 0;
         self.unindexed_blobs = 0;
         self.index_len = EMPTY_INDEX_LEN;
@@ -112,7 +125,18 @@ impl<'r> PackWriter<'r> {
         let name = ObjectName::Index(id);
         let index = Index::new(self.repository.id(), id, vec![], packs)
             .map_err(|error| Error::format(name, error))?;
-        files::publish_file(self.repository.storage(), &id, &name, &index.encode())
+        files::publish_file(self.repository.storage(), &id, &name, &index.encode())?;
+        self.make_durable(&[name])
+    }
+
+    fn make_durable(&self, published: &[ObjectName]) -> Result<(), Error> {
+        if !self.is_durable {
+            return Ok(());
+        }
+        let storage = self.repository.storage();
+        let mut names = published.iter();
+        names.try_for_each(|name| files::sync_published(storage, name))?;
+        files::sync_names(storage, published)
     }
 }
 

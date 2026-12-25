@@ -71,6 +71,14 @@ impl Faults {
         lost.map(|change| self.undo(change)).count()
     }
 
+    /// Makes everything durable, as a system does by itself after some time.
+    pub fn settle(&self) {
+        let mut state = self.state();
+        state.changes.clear();
+        let files = state.files.values_mut();
+        files.for_each(|file| file.flushed = file.len);
+    }
+
     fn undo(&self, change: Change) {
         let path = |name: ObjectName| self.root.join(name.to_string());
         let files = &mut self.state().files;

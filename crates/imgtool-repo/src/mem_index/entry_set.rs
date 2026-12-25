@@ -25,7 +25,13 @@ impl EntrySet {
         is_new
     }
 
+    pub(crate) fn remove(&mut self, key: EntryKey) {
+        self.words[(key.0 / WORD_BITS) as usize] &= !(1 << (key.0 % WORD_BITS));
+    }
+
+    /// False for entries that were added to the index after the set was created.
     pub(crate) fn contains(&self, key: EntryKey) -> bool {
-        self.words[(key.0 / WORD_BITS) as usize] & 1 << (key.0 % WORD_BITS) != 0
+        let word = self.words.get((key.0 / WORD_BITS) as usize);
+        word.is_some_and(|word| word & 1 << (key.0 % WORD_BITS) != 0)
     }
 }

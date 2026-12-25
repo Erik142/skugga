@@ -1,0 +1,194 @@
+//! Reclaiming the space of what no backup needs.
+//!
+//! Packs are not deleted at once, but listed in a tombstone, so that a writer which lost its lock
+//! without noticing cannot commit a backup that relies on a pack which is gone.
+
+mod affected;
+mod cleanup;
+mod copies;
+mod mark;
+mod permit;
+mod repack;
+mod sweep;
+
+use std::collections::{BTreeMap, HashSet};
+
+use imgtool_format::header::ObjectId;
+
+use crate::cancel::CancelToken;
+use crate::error::{Error, StorageOp};
+use crate::removal::WriterLock;
+use crate::repository::{Repository, files};
+use crate::storage::{ObjectKind, ObjectName};
+use crate::tombstones::{Tombstones, UnusableTombstone, publish_tombstones};
+
+use cleanup::IndexFiles;
+use copies::Copies;
+use mark::{Marker, load_index};
+pub(crate) use permit::Permit;
+
+/// What [`Repository::prune`] did.
+#[derive(Debug, Default)]
+pub struct PruneReport {
+    /// If false, nothing was done, because everything would have counted as not needed.
+    pub has_backups: bool,
+    /// Packs that were listed in a new tombstone, in ascending order.
+    pub retired: Vec<ObjectId>,
+    /// If true, nothing was deleted, because somebody was reading from the repository.
+    pub is_sweep_skipped: bool,
+    /// Packs whose needed blobs were copied to new packs, in ascending order. The next calls delete
+    /// them like others that are not needed.
+    pub repacked: Vec<ObjectId>,
+    /// Packs that were deleted, in ascending order.
+    pub deleted: Vec<ObjectId>,
+    /// The size of the deleted packs.
+    pub bytes_freed: u64,
+    /// Packs that have a bad blob or cannot be read, in ascending order. One without which a backup
+    /// is incomplete was not deleted.
+    pub damaged: Vec<DamagedPack>,
+    /// Tombstones that could not be used. They stay, and nothing that only they list is deleted.
+    pub unusable_tombstones: Vec<UnusableTombstone>,
+}
+
+/// A pack in which something is damaged. Only what had to be read was checked.
+#[derive(Debug)]
+pub struct DamagedPack {
+    pub pack: ObjectId,
+    /// The first problem found.
+    pub error: Error,
+    /// The backups that are incomplete because of it, in ascending order. Empty if there is an
+    /// intact copy of everything that is needed.
+    pub backups: Vec<ObjectId>,
+}
+
+impl Repository {
+    /// Deletes packs that no backup needs, if a tombstone has listed them for 72 hours. Lists
+    /// others that no backup needs in a tombstone, so that a later call can delete them. If a
+    /// pack has a tombstone or a damaged blob, or less than half of it is needed, what is needed is
+    /// copied to a new pack first.
+    ///
+    /// Everything that the backups need must be there. Otherwise this fails with
+    /// [`Error::PruneStopped`] and changes nothing. The content of chunks is not read for that.
+    /// A repository without backups is left as it is.
+    ///
+    /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
+    pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
+        let mut writer = WriterLock::take(self)?;
+        let backups = self.manifest_ids()?;
+        if backups.is_empty() {
+            return Ok(PruneReport::default());
+        }
+        self.storage()
+            .clear_tmp()
+            .map_err(|source| Error::storage(StorageOp::Remove, source))?;
+        let mut pruner = Pruner::mark(self, backups, cancel)?;
+        pruner.make_durable()?;
+        pruner.sweep(&mut writer)?;
+        let to_empty = pruner.check_packs_to_empty()?;
+        pruner.retire_useless_packs(&mut writer)?;
+        pruner.repack(&mut writer, to_empty)?;
+        pruner.into_report()
+    }
+}
+
+/// What is known about the repository. It stays true because of the writer lock.
+struct Pruner<'r> {
+    repository: &'r Repository,
+    cancel: &'r CancelToken,
+    /// In ascending order.
+    backups: Vec<ObjectId>,
+    index_files: IndexFiles,
+    copies: Copies<'r>,
+    /// All pack files that exist, and their lengths.
+    packs: BTreeMap<ObjectId, u64>,
+    tombstones: Tombstones,
+    report: PruneReport,
+}
+
+impl<'r> Pruner<'r> {
+    /// Reads everything but the chunks. Changes nothing.
+    fn mark(
+        repository: &'r Repository,
+        mut backups: Vec<ObjectId>,
+        cancel: &'r CancelToken,
+    ) -> Result<Self, Error> {
+        backups.sort_unstable();
+        let (mut index, index_files) = load_index(repository)?;
+        let packs = files::list_files(repository.storage(), ObjectKind::Pack)?;
+        let packs: BTreeMap<_, _> = packs.into_iter().collect();
+        let tombstones = Tombstones::read(repository)?;
+        // An empty directory in place of the repository would have no tombstones.
+        repository.expect_present()?;
+        index.confirm_packs(packs.iter().map(|(&id, &len)| (id, len)));
+        index.retire_packs(&tombstones.retired);
+        let mut copies = Copies::new(repository, index);
+        let mut marker = Marker {
+            repository,
+            cancel,
+            copies: &mut copies,
+            walked: HashSet::new(),
+        };
+        backups.iter().try_for_each(|&id| marker.mark(id))?;
+        Ok(Self {
+            repository,
+            cancel,
+            backups,
+            index_files,
+            copies,
+            packs,
+            tombstones,
+            report: PruneReport {
+                has_backups: true,
+                ..PruneReport::default()
+            },
+        })
+    }
+
+    /// Makes durable what others have done: a crash must neither bring back a backup after what
+    /// it needs is gone, nor undo a file because of which others are deleted.
+    fn make_durable(&self) -> Result<(), Error> {
+        let storage = self.repository.storage();
+        let manifests = self.backups.iter().copied().map(ObjectName::Manifest);
+        let indexes = self.index_files.ids.iter().copied().map(ObjectName::Index);
+        let packs = self.packs.keys().copied().map(ObjectName::Pack);
+        let names: Vec<_> = manifests.chain(indexes).chain(packs).collect();
+        files::sync_names(storage, &names)
+    }
+
+    /// Lists dead packs in a tombstone, also those that no index lists, and packs with a bad copy
+    /// of a blob that has an intact one. Later prunes and backups could rely on the bad one, and
+    /// after an interruption nobody would know about it.
+    fn retire_useless_packs(&mut self, writer: &mut WriterLock) -> Result<(), Error> {
+        let usage = self.copies.usage(&self.packs);
+        let is_useful = |pack| {
+            let usage = usage.get(pack);
+            usage.is_some_and(|usage| usage.has_kept && !usage.has_replaced)
+        };
+        let useless = self.packs.keys().filter(|pack| !is_useful(pack));
+        self.retire(writer, useless.copied().collect())
+    }
+
+    /// Lists those of the packs in a tombstone that no usable one lists.
+    fn retire(&mut self, writer: &mut WriterLock, mut packs: Vec<ObjectId>) -> Result<(), Error> {
+        packs.retain(|pack| !self.tombstones.retired.contains(pack));
+        publish_tombstones(self.repository, writer, &packs)?;
+        self.tombstones.retired.extend(&packs);
+        self.copies.index.retire_packs(&self.tombstones.retired);
+        self.report.retired.extend(packs);
+        Ok(())
+    }
+
+    fn into_report(mut self) -> Result<PruneReport, Error> {
+        let mut affected = self.affected_backups()?;
+        let damage = std::mem::take(&mut self.copies.damage).into_iter();
+        let damaged = damage.map(|(pack, error)| DamagedPack {
+            pack,
+            error,
+            backups: affected.remove(&pack).unwrap_or_default(),
+        });
+        self.report.damaged = damaged.collect();
+        self.report.retired.sort_unstable();
+        self.report.unusable_tombstones = self.tombstones.unusable;
+        Ok(self.report)
+    }
+}

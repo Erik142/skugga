@@ -17,6 +17,7 @@ pub mod cancel;
 pub mod error;
 pub mod list;
 pub mod mem_index;
+pub mod prune;
 pub mod reader;
 pub mod rebuild;
 pub mod repository;

@@ -4,6 +4,8 @@
 //! that reaches the repository. Dropping a handle and `io::Write::flush` are not operations.
 
 // Tests of other crates include this file by its path too.
+#[path = "fault_storage/damage.rs"]
+mod damage;
 #[path = "fault_storage/handles.rs"]
 mod handles;
 #[path = "fault_storage/names.rs"]
@@ -12,16 +14,18 @@ mod names;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use imgtool_format::header::{FileHeader, FileKind, ObjectId};
+use imgtool_format::header::ObjectId;
 use imgtool_repo::storage::{
     ListedObject, LocalStorage, LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile,
     Storage, TmpFile,
 };
 
+pub use damage::Damage;
+use damage::{damage_file, kind_of_content, kind_of_name};
 use handles::{FaultLock, FaultReadFile, FaultTmpFile};
 use names::Change;
 
@@ -71,15 +75,6 @@ pub enum NameLoss {
     Publications,
 }
 
-/// How a file is damaged right after it is published.
-#[derive(Debug, Clone, Copy)]
-pub enum Damage {
-    /// The last byte is removed.
-    Truncate,
-    /// The middle byte is inverted.
-    Alter,
-}
-
 /// A file written through this storage.
 #[derive(Debug, Default)]
 struct Written {
@@ -103,6 +98,7 @@ struct State {
     changes: Vec<Change>,
     /// Hours by which the clock of the storage is ahead.
     clock_ahead: i64,
+    lists_backwards: bool,
 }
 
 /// The switches and the log of a [`FaultStorage`], usable after the storage was handed over.
@@ -153,6 +149,11 @@ impl Faults {
     /// number means that its clock is behind.
     pub fn set_clock_ahead(&self, hours: i64) {
         self.state().clock_ahead = hours;
+    }
+
+    /// Lists files in the opposite order from now on. The order is that of the ids otherwise.
+    pub fn list_backwards(&self) {
+        self.state().lists_backwards = true;
     }
 
     fn by_storage_clock(&self, time: SystemTime) -> SystemTime {
@@ -263,40 +264,6 @@ impl Faults {
     }
 }
 
-fn damage_file(path: &Path, damage: Damage) -> io::Result<()> {
-    let mut bytes = fs::read(path)?;
-    let middle = bytes.len() / 2;
-    match damage {
-        Damage::Truncate => drop(bytes.pop()),
-        Damage::Alter => bytes.iter_mut().skip(middle).take(1).for_each(|b| *b = !*b),
-    }
-    fs::write(path, bytes)
-}
-
-fn kind_of_content(magic: &[u8]) -> Option<ObjectKind> {
-    let id = ObjectId::from_bytes([0; 16]);
-    [
-        (FileKind::Pack, ObjectKind::Pack),
-        (FileKind::Index, ObjectKind::Index),
-        (FileKind::Manifest, ObjectKind::Manifest),
-        (FileKind::Tombstone, ObjectKind::Tombstone),
-    ]
-    .into_iter()
-    .find(|&(file, _)| FileHeader::new(id, id).encode(file)[..MAGIC_LEN] == *magic)
-    .map(|(_, kind)| kind)
-}
-
-fn kind_of_name(name: &ObjectName) -> Option<ObjectKind> {
-    match name {
-        ObjectName::Config => None,
-        ObjectName::Pack(_) => Some(ObjectKind::Pack),
-        ObjectName::Index(_) => Some(ObjectKind::Index),
-        ObjectName::Manifest(_) => Some(ObjectKind::Manifest),
-        ObjectName::Tombstone(_) => Some(ObjectKind::Tombstone),
-        ObjectName::Tmp(_) => Some(ObjectKind::Tmp),
-    }
-}
-
 /// Local storage whose faults are controlled through [`Faults`].
 #[derive(Debug)]
 pub struct FaultStorage {
@@ -341,14 +308,16 @@ impl Storage for FaultStorage {
         self.faults.published(tmp, name)
     }
 
+    /// Opens the file like [`LocalStorage`], but flushes nothing, because losses are simulated.
     fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
         self.faults.begin(Op::SyncPublished(*name))?;
-        self.inner.sync_published(name)?;
+        let path = self.faults.root.join(name.to_string());
+        fs::OpenOptions::new().write(true).open(path)?;
         self.faults.synced_name(name);
         Ok(())
     }
 
-    /// Flushes nothing, because losses are only simulated.
+    /// Flushes nothing, because losses are simulated.
     fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {
         self.faults.begin(Op::SyncNames(names.to_vec()))?;
         self.faults.synced_directories_of(names);
@@ -366,7 +335,12 @@ impl Storage for FaultStorage {
 
     fn list(&self, kind: ObjectKind) -> io::Result<Vec<ListedObject>> {
         self.faults.begin(Op::List(kind))?;
-        self.inner.list(kind)
+        let mut found = self.inner.list(kind)?;
+        found.sort_by_key(|file| file.name);
+        if self.faults.state().lists_backwards {
+            found.reverse();
+        }
+        Ok(found)
     }
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {

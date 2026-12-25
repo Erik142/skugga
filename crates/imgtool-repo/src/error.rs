@@ -53,6 +53,22 @@ pub enum Error {
         forgotten: Vec<ObjectId>,
         source: Box<Self>,
     },
+    /// Pruning stopped before it changed anything, because this object cannot be used. Without
+    /// it, it is not known what the backups need.
+    #[error("nothing was pruned, because {object}{} cannot be used; {remedy}", needed_by(.backup))]
+    PruneStopped {
+        object: MissingObject,
+        /// The backup that needs the object, if that is known.
+        backup: Option<ObjectId>,
+        remedy: Remedy,
+        source: Box<Self>,
+    },
+}
+
+/// For the error messages of this crate and of those that wrap it.
+#[must_use]
+pub fn needed_by(backup: &Option<ObjectId>) -> String {
+    backup.map_or_else(String::new, |id| format!(", which backup {id} needs,"))
 }
 
 impl Error {
@@ -74,7 +90,7 @@ impl Error {
     }
 }
 
-/// What a [`Error::Missing`] refers to.
+/// What an [`Error::Missing`] or an [`Error::PruneStopped`] refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MissingObject {
     /// A file that another file refers to.
@@ -83,6 +99,21 @@ pub enum MissingObject {
     /// A blob that no index lists.
     #[error("blob {0}")]
     Blob(BlobId),
+}
+
+/// What makes pruning possible again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Remedy {
+    #[error("forget that backup")]
+    ForgetBackup,
+    #[error("rebuild the index, and forget the backup only if that does not help")]
+    RebuildIndex,
+    /// The object may be intact, so nothing should be forgotten.
+    #[error("use a newer version of this program")]
+    UseNewerVersion,
+    /// The object may be intact, so nothing should be forgotten.
+    #[error("make sure that the file can be read")]
+    RestoreAccess,
 }
 
 /// The step at which the storage failed.

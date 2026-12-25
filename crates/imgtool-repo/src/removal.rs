@@ -3,9 +3,12 @@
 //! What is deleted here is gone for good, so every function takes the locks that it needs, and
 //! the decision what to delete is made by the caller under the same locks.
 
+use std::time::SystemTime;
+
 use imgtool_format::header::ObjectId;
 
 use crate::error::{Error, StorageOp};
+use crate::prune::Permit;
 use crate::repository::{Repository, files};
 use crate::storage::{LockHandle, LockMode, LockName, ObjectName};
 
@@ -23,6 +26,13 @@ impl WriterLock {
         self.0
             .confirm()
             .map_err(|source| Error::storage(StorageOp::ConfirmLock, source))
+    }
+
+    /// Right after [`confirm`](Self::confirm), this is the time by the clock of the storage.
+    pub(crate) fn modified(&self) -> Result<SystemTime, Error> {
+        self.0
+            .modified()
+            .map_err(|source| Error::storage(StorageOp::Modified, source))
     }
 }
 
@@ -67,9 +77,39 @@ pub(crate) fn remove_manifests(
     })
 }
 
-/// Deletes damaged tombstones and makes that durable. Those that replace them must be durable.
+/// Deletes packs and makes that durable.
+pub(crate) fn remove_packs(
+    repository: &Repository,
+    (writer, _): (&mut WriterLock, &NoReaders),
+    permits: &[Permit],
+) -> Result<(), Error> {
+    let names = permits.iter().map(|it| ObjectName::Pack(it.pack()));
+    remove(repository, writer, &names.collect::<Vec<_>>())
+}
+
+/// Deletes index files and makes that durable. Each must be superseded by one that is durable and
+/// stays.
+pub(crate) fn remove_indexes(
+    repository: &Repository,
+    (writer, _): (&mut WriterLock, &NoReaders),
+    ids: &[ObjectId],
+) -> Result<(), Error> {
+    let names: Vec<_> = ids.iter().copied().map(ObjectName::Index).collect();
+    remove(repository, writer, &names)
+}
+
+/// Deletes tombstones and makes that durable. Those that replace damaged ones must be durable, and
+/// the packs of a readable one must be gone.
 /// Needs no exclusive readers lock, because readers can do without tombstones.
 pub(crate) fn remove_tombstones(
+    repository: &Repository,
+    writer: &mut WriterLock,
+    names: &[ObjectName],
+) -> Result<(), Error> {
+    remove(repository, writer, names)
+}
+
+fn remove(
     repository: &Repository,
     writer: &mut WriterLock,
     names: &[ObjectName],
@@ -78,6 +118,8 @@ pub(crate) fn remove_tombstones(
         return Ok(());
     }
     writer.confirm()?;
+    // The lock says nothing about the path, and much time may have passed.
+    repository.expect_present()?;
     let storage = repository.storage();
     for name in names {
         storage

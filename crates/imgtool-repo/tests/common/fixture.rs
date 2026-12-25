@@ -14,6 +14,7 @@ use imgtool_format::manifest::{
 use imgtool_format::pack::{FOOTER_LEN, PackEntry, PackOutline};
 use imgtool_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
 use imgtool_repo::cancel::CancelToken;
+use imgtool_repo::reader::BlobReader;
 use imgtool_repo::session::{Session, SessionOptions};
 use imgtool_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 use imgtool_repo::{CreateOptions, Error, Repository};
@@ -165,7 +166,11 @@ pub fn back_up(
 /// Reads the chunks of a backup made by [`back_up`] from full chunks.
 pub fn read_chunks(repository: &Repository, id: &ObjectId) -> Result<Vec<Vec<u8>>, Error> {
     let manifest = repository.manifest(id)?;
-    let reader = repository.reader()?;
+    read_from(&repository.reader()?, &manifest)
+}
+
+/// Like [`read_chunks`] with a reader that is open already.
+pub fn read_from(reader: &BlobReader<'_>, manifest: &Manifest) -> Result<Vec<Vec<u8>>, Error> {
     let stream = &manifest.content().streams[0];
     let shape = stream.region_shape(0, chunk_size()).unwrap();
     let map = reader.read_blob(&stream.map_ids[0])?;

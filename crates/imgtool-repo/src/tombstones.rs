@@ -31,6 +31,7 @@ pub struct UnusableTombstone {
 pub(crate) struct Tombstones {
     /// The packs that a usable one lists.
     pub(crate) retired: HashSet<ObjectId>,
+    pub(crate) usable: Vec<(ObjectName, Tombstone)>,
     pub(crate) unusable: Vec<UnusableTombstone>,
 }
 
@@ -41,11 +42,13 @@ impl Tombstones {
         let mut tombstones = Self::default();
         for (file, tombstone) in read_tombstones(repository)? {
             match tombstone {
-                Ok(tombstone) => tombstones.retired.extend(tombstone.packs()),
+                Ok(tombstone) => tombstones.usable.push((file, tombstone)),
                 Err(error @ Error::Unsupported { .. }) => return Err(error),
                 Err(error) => tombstones.unusable.push(UnusableTombstone { file, error }),
             }
         }
+        let packs = tombstones.usable.iter().flat_map(|(_, it)| it.packs());
+        tombstones.retired = packs.copied().collect();
         Ok(tombstones)
     }
 }

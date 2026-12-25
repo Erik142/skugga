@@ -146,7 +146,8 @@ const fn code(error: &Error) -> u8 {
         Error::Locked => LOCKED,
         Error::Unverified { source, .. }
         | Error::IncompleteTarget { source }
-        | Error::PartlyForgotten { source, .. } => code(source),
+        | Error::PartlyForgotten { source, .. }
+        | Error::PruneStopped { source, .. } => code(source),
         Error::Unsupported { .. }
         | Error::InvalidTable { .. }
         | Error::Source { .. }
@@ -168,7 +169,7 @@ mod tests {
     use imgtool_engine::error::TargetOp;
     use imgtool_format::Feature;
     use imgtool_format::gpt::TableCopy;
-    use imgtool_repo::error::{MissingObject, StorageOp};
+    use imgtool_repo::error::{MissingObject, Remedy, StorageOp};
     use imgtool_repo::storage::ObjectName;
 
     use super::*;
@@ -205,6 +206,15 @@ mod tests {
                 ObjectId::from_bytes([0xab; 16]),
                 ObjectId::from_bytes([1; 16]),
             ],
+            source: Box::new(cause),
+        }
+    }
+
+    fn prune_stopped(backup: Option<ObjectId>, remedy: Remedy, cause: Error) -> Error {
+        Error::PruneStopped {
+            object: MissingObject::File(ObjectName::Manifest(ObjectId::from_bytes([1; 16]))),
+            backup,
+            remedy,
             source: Box::new(cause),
         }
     }
@@ -257,6 +267,8 @@ mod tests {
             (incomplete(corrupt()), 3),
             (incomplete(target_full()), 1),
             (partly_forgotten(unreadable()), 1),
+            (prune_stopped(None, Remedy::RebuildIndex, corrupt()), 3),
+            (prune_stopped(None, Remedy::UseNewerVersion, newer()), 1),
         ];
         for (error, expected) in cases {
             let name = format!("{error:?}");
@@ -284,6 +296,26 @@ mod tests {
             "cannot forget: already deleted: abababababababababababababababab, \
              01010101010101010101010101010101; then it failed: \
              storage operation Read failed: permission denied"
+        );
+    }
+
+    #[test]
+    fn message_says_what_stopped_pruning_and_what_to_do() {
+        let backup = Some(ObjectId::from_bytes([1; 16]));
+        let stopped = prune_stopped(backup, Remedy::ForgetBackup, corrupt());
+        assert_eq!(
+            Failure::from(stopped).message("cannot prune"),
+            "cannot prune: nothing was pruned, because \
+             manifests/01010101010101010101010101010101.man, which backup \
+             01010101010101010101010101010101 needs, cannot be used; forget that backup: \
+             repo.cfg is damaged: "
+        );
+        let stopped = prune_stopped(None, Remedy::RestoreAccess, unreadable());
+        assert_eq!(
+            Failure::from(stopped).message("cannot prune"),
+            "cannot prune: nothing was pruned, because \
+             manifests/01010101010101010101010101010101.man cannot be used; \
+             make sure that the file can be read: storage operation Read failed: permission denied"
         );
     }
 
