@@ -36,6 +36,9 @@ pub enum Warning {
         partition: u32,
         reason: &'static str,
     },
+    /// A partition with the type of a Microsoft reserved partition was not stored, although it is
+    /// larger than one or holds a file system.
+    ReservedSkipped { partition: u32, len: u64 },
     /// An index file of the repository cannot be used. What only it lists was stored again.
     DamagedIndex { file: ObjectName },
     /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged

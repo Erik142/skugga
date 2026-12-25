@@ -125,9 +125,11 @@ fn synthetic() -> Synthetic {
     };
     let marked = MARKED_BLOCKS * BLOCK as u64 * 8;
     assert!(volume.system_clusters().iter().all(|&at| at < marked));
-    Synthetic {
-        metadata: volume.metadata(),
-    }
+    let mut metadata = volume.metadata();
+    // The marks of a RAID or LVM member are looked for behind the boot sector.
+    let (_, boot) = metadata.iter_mut().find(|(start, _)| *start == 0).unwrap();
+    boot.resize(8192, 0);
+    Synthetic { metadata }
 }
 
 #[test]

@@ -45,6 +45,7 @@ use tempfile::TempDir;
 const CHUNK: usize = 64 << 10;
 const RESERVED: [u8; 16] = *b"\x16\xE3\xC9\xE3\x5C\x0B\xB8\x4D\x81\x7D\xF9\x2D\xF0\x02\x15\xAE";
 const OTHER: [u8; 16] = [7; 16];
+const BASIC_DATA: [u8; 16] = *b"\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7";
 /// Most of its chunks are unused.
 const NTFS: NtfsPartition = NtfsPartition {
     sector_size: SECTOR,
@@ -128,7 +129,11 @@ fn progress_total_is_the_size_of_all_stored_partitions() {
     let ntfs = NTFS.build(Vec::new(), &[]);
     let cases = [
         (
-            vec![(OTHER, noise(1, unknown)), reserved(), (OTHER, ntfs.bytes)],
+            vec![
+                (OTHER, noise(1, unknown)),
+                reserved(),
+                (BASIC_DATA, ntfs.bytes),
+            ],
             unknown + NTFS.len(),
         ),
         (vec![reserved()], 0),

@@ -56,6 +56,8 @@ Terms: *cluster* = NTFS allocation unit. *Used* = must be stored. *Fallback* = t
   - Its unnamed data attribute is non-resident and not compressed, sparse or encrypted. Its runs lie inside the volume. Its valid length covers every cluster.
   - The clusters of the boot sector, the first `$MFT` record and `$Bitmap` itself are marked used.
   - Valid structures outside these rules, such as an attribute list on `$Bitmap`, also lead to the fallback.
+  - The partition carries no label of a volume set: no Linux md superblock at byte 4096 (metadata 1.2) and no LVM `LABELONE` at the start of one of the first four 512-byte sectors. Such a label survives beside an older, intact NTFS volume.
+  - When a disk is backed up, its partition type is Basic Data (EBD0A0A2-B9E5-4433-87C0-68B6B72699C7) or Windows Recovery (DE94BBA4-06D1-4D40-A16A-BFD50179D6AC). Under any other type, such as a dynamic disk, the volume can be one part of a larger structure whose other data `$Bitmap` does not show (BR-01 of image-backup).
 - BR-03: A volume counts as clean only if the dirty flag (0x0001) and the "chkdsk underway" flag (0x4000) in `$Volume` are clear **and** `$LogFile` meets one of these conditions. Otherwise clusters may be in use that `$Bitmap` does not show yet.
   - It was emptied: every byte is 0xFF.
   - Both restart pages, at offset 0 and at the system page size, are valid: signature `RSTR`, correct fixups, and all offsets and lengths inside the page. Of these, the page with the higher `current_lsn` (the first if equal) has log version 1.1, and either no client in use (0xFFFF) or the clean flag (0x0002).

@@ -27,6 +27,7 @@ use imgtool_format::manifest::{Encryption, FileSystem, StreamContent};
 use imgtool_repo::storage::{LocalStorage, ObjectKind, Storage};
 
 const CHUNK: usize = 64 << 10;
+const BASIC_DATA: [u8; 16] = *b"\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7";
 const RESERVED: [u8; 16] = *b"\x16\xE3\xC9\xE3\x5C\x0B\xB8\x4D\x81\x7D\xF9\x2D\xF0\x02\x15\xAE";
 
 /// Two partitions with 3 MiB between them, and nothing else between the tables.
@@ -61,7 +62,8 @@ fn ntfs_with_impossible_sizes_is_stored_in_full_with_a_warning() {
     };
     let mut broken = noise(2, 2 * CHUNK);
     broken[..512].copy_from_slice(&boot.build());
-    let image = Image::new(&[noise(1, CHUNK), broken.clone()]);
+    let parts = [([1; 16], noise(1, CHUNK)), (BASIC_DATA, broken.clone())];
+    let image = Image::with_types(SECTOR, &parts);
     let range = image.partitions[1].start as u64..image.partitions[1].end as u64;
     let source = MemorySource::new(image.bytes);
     let allocation = Allocation::read(&source, range, SectorSize::B512).unwrap();

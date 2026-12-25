@@ -11,6 +11,7 @@ use imgtool_format::region_map::AllocationUnit;
 use crate::Error;
 use crate::probe::{self, Allocation, UsedClusters};
 use crate::report::Warning;
+use crate::signature;
 use crate::source::{BlockSource, Provenance, read_range};
 
 /// The unit of partitions whose allocation is not known.
@@ -19,6 +20,22 @@ const DEFAULT_UNIT: u32 = 4096;
 const RESERVED: Guid = [
     0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
 ];
+
+/// Basic data, EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, and Windows recovery,
+/// DE94BBA4-06D1-4D40-A16A-BFD50179D6AC. Only they say that a partition is one NTFS volume: a
+/// dynamic disk or a RAID member can start like one and hold other data.
+const WINDOWS_DATA: [Guid; 2] = [
+    [
+        0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99,
+        0xC7,
+    ],
+    [
+        0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6,
+        0xAC,
+    ],
+];
+/// A Microsoft reserved partition is at most this large.
+const MAX_RESERVED_LEN: u64 = 128 << 20;
 
 /// A partition and where its used units are recorded.
 pub(super) struct Planned {
@@ -38,6 +55,7 @@ pub(super) fn plan(
     for (index, partition) in (0..).zip(&gpt.partitions) {
         let stream = unknown(index, partition, source.provenance().consistency);
         planned.push(if partition.type_guid == RESERVED {
+            warnings.extend(skipped(source, gpt.sector_size, &stream)?);
             not_stored(stream)
         } else {
             examine(source, gpt.sector_size, stream, &mut warnings)?
@@ -57,6 +75,20 @@ fn not_stored(stream: Stream) -> Planned {
         stream,
         clusters: None,
     }
+}
+
+/// Says so if a partition that is not stored may hold data.
+fn skipped(
+    source: &dyn BlockSource,
+    sector_size: SectorSize,
+    stream: &Stream,
+) -> Result<Option<Warning>, Error> {
+    let range = source_range(stream, sector_size.bytes());
+    let holds_data = stream.len > MAX_RESERVED_LEN || signature::has_content(source, &range)?;
+    Ok(holds_data.then_some(Warning::ReservedSkipped {
+        partition: stream.partition_number,
+        len: stream.len,
+    }))
 }
 
 /// `stream` is returned as it is unless it holds NTFS. BitLocker is refused.
@@ -87,7 +119,7 @@ fn examine(
     stream.encryption = Encryption::None;
     stream.volume_serial = boot.map_or(0, |boot| boot.serial_number);
     let mut clusters = None;
-    match Allocation::read(source, range, sector_size)? {
+    match allocation(source, range, sector_size, &stream.type_guid)? {
         Allocation::Used(used) => {
             let boot = boot.expect("clusters are only read if the boot sector is valid");
             stream.content = StreamContent::UsedUnits;
@@ -101,6 +133,21 @@ fn examine(
         }),
     }
     Ok(Planned { stream, clusters })
+}
+
+/// What has to be stored of an NTFS volume in a partition of this type.
+fn allocation(
+    source: &dyn BlockSource,
+    range: Range<u64>,
+    sector_size: SectorSize,
+    type_guid: &Guid,
+) -> Result<Allocation, Error> {
+    if WINDOWS_DATA.contains(type_guid) {
+        return Allocation::read(source, range, sector_size);
+    }
+    Ok(Allocation::AllUsed {
+        reason: "the partition type does not say that it holds NTFS",
+    })
 }
 
 /// A source whose content at the start of a partition was read once and stays the same.

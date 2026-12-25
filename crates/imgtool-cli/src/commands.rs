@@ -215,6 +215,10 @@ fn describe(warning: &Warning) -> String {
         Warning::AllSectorsStored { partition, reason } => {
             format!("partition {partition}: free space was stored too: {reason}")
         }
+        Warning::ReservedSkipped { partition, len } => format!(
+            "partition {partition}: not stored because it is marked as reserved, \
+             although it has {len} bytes that may hold data"
+        ),
         Warning::DamagedIndex { file } => {
             format!("{file} is damaged; what only it lists was stored again")
         }

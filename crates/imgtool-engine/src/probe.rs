@@ -6,6 +6,7 @@ use imgtool_format::gpt::SectorSize;
 
 use crate::Error;
 use crate::ntfs::volume::Failure;
+use crate::signature;
 use crate::source::{BlockSource, read_range};
 
 pub use crate::ntfs::bitmap::UsedClusters;
@@ -70,6 +71,11 @@ impl Allocation {
         };
         if &sector[OEM_ID] != NTFS_ID {
             return Ok(not_ntfs);
+        }
+        if signature::is_volume_set_member(source, &partition)? {
+            return Ok(Self::AllUsed {
+                reason: "the partition is marked as a member of a software RAID or LVM",
+            });
         }
         match UsedClusters::read(source, &partition, &sector, sector_size) {
             Ok(used) => Ok(Self::Used(used)),

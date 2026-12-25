@@ -50,10 +50,12 @@ Terms: *chunk*, *region*, *blob*, *session* as in [repository-core](repository-c
 
   | Partition | Content | File system | Encryption |
   |---|---|---|---|
-  | NTFS with trusted allocation data | Used units; unit = cluster | NTFS | none |
+  | NTFS with trusted allocation data, type Basic Data or Windows Recovery | Used units; unit = cluster | NTFS | none |
   | NTFS with fallback | All sectors; unit 4096; plus a warning with the reason | NTFS | none |
   | Microsoft reserved (by type GUID) | Not stored | unknown | none |
   | Anything else | All sectors; unit 4096 | unknown | unknown |
+
+  An NTFS boot sector under any other partition type, or beside an md or LVM label (BR-02 of disk-layout), is "NTFS with fallback". A Microsoft reserved partition that is larger than 128 MiB, or starts like a known file system, md or LVM, is still not stored, and the report warns of it.
 
 - BR-02: A used chunk that is all zeros -> recorded as zero, no blob.
 - BR-03: Exit codes: 0 success; 1 other failure; 2 wrong usage or argument; 3 damaged or missing repository data; 4 repository locked.

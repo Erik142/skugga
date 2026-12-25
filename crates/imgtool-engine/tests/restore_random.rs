@@ -43,6 +43,7 @@ use tempfile::TempDir;
 
 const RESERVED: [u8; 16] = *b"\x16\xE3\xC9\xE3\x5C\x0B\xB8\x4D\x81\x7D\xF9\x2D\xF0\x02\x15\xAE";
 const OTHER: [u8; 16] = [7; 16];
+const BASIC_DATA: [u8; 16] = *b"\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7";
 /// Keeps the test fast. Volumes with large clusters are larger, because they need a few.
 const MAX_LEN: usize = 6 << 20;
 
@@ -142,7 +143,7 @@ fn build(partition: &Partition, sector_size: usize) -> (([u8; 16], Vec<u8>), Hel
         Partition::Unknown(sectors) => ((OTHER, stamped(sectors * sector_size)), Held::All),
         Partition::Ntfs(volume) => {
             let (content, held) = volume.build(sector_size);
-            ((OTHER, content), held)
+            ((BASIC_DATA, content), held)
         }
     }
 }

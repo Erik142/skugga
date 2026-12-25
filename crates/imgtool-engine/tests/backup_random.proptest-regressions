@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d8e6d81d6bf337742f7bf1a6543ea2a1ee5828f56976693781c683c963cb6327 # shrinks to sector_size = 512, chunk_shift = 16, partitions = [Ntfs(Volume { cluster_shift: 9, clusters: Index(0), tail_sectors: 0, dirty: false, all_used: false, changes: [], zero: [] })]

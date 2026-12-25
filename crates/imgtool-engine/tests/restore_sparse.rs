@@ -77,7 +77,8 @@ fn image() -> Vec<u8> {
     write_volume(&mut image, &volume, &bitmap);
 
     let entry = Entry {
-        type_guid: [1; 16],
+        // Basic data, so that only the used clusters are stored.
+        type_guid: *b"\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7",
         guid: [2; 16],
         first_lba: (START / SECTOR) as u64,
         // The backup boot sector follows the last cluster.
