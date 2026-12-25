@@ -3,17 +3,27 @@
 use std::error::Error;
 
 /// Replaces control characters, C0, DEL and C1, with escapes such as `\n` and `\u{1b}`, so that
-/// text from images, paths and repositories cannot steer a terminal or add lines.
+/// text from images, paths and repositories cannot steer a terminal or add lines. The same goes
+/// for characters that reorder text or are invisible, which can make a path look like another.
 pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() {
+        if c.is_control() || is_deceptive(c) {
             escaped.extend(c.escape_default());
         } else {
             escaped.push(c);
         }
     }
     escaped
+}
+
+/// Controls for the direction of text, characters without width, and line separators.
+const fn is_deceptive(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 /// The message of an error, followed by those of its causes.
@@ -62,15 +72,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_control_characters_and_nothing_else() {
+    fn escapes_what_steers_or_hides_text_and_nothing_else() {
         let cases = [
             ("plain \\ 'text' \"ü€\"", "plain \\ 'text' \"ü€\""),
             ("\0\t\n\r", "\\u{0}\\t\\n\\r"),
             ("\x1b[1m\x1f ", "\\u{1b}[1m\\u{1f} "),
             ("~\x7f\u{80}\u{9f}\u{a0}", "~\\u{7f}\\u{80}\\u{9f}\u{a0}"),
+            // Neighbours of the escaped ranges, and text that runs from right to left.
+            (
+                "\u{61b}\u{200a}\u{2010}\u{2027}\u{202f}\u{205f}\u{2070}\u{5d0}",
+                "\u{61b}\u{200a}\u{2010}\u{2027}\u{202f}\u{205f}\u{2070}\u{5d0}",
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(escape(text), expected, "{text:?}");
+        }
+        let bidi = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
+                    \u{2066}\u{2067}\u{2068}\u{2069}";
+        let zero_width = "\u{180e}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}";
+        for c in [bidi, zero_width, "\u{2028}\u{2029}"].concat().chars() {
+            let expected = format!("a\\u{{{:x}}}b", u32::from(c));
+            assert_eq!(escape(&format!("a{c}b")), expected);
         }
     }
 

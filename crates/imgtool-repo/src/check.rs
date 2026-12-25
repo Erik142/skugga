@@ -121,21 +121,18 @@ impl References<'_> {
 }
 
 /// The part of a stream that one map describes.
-#[derive(Clone, Copy)]
-pub(crate) struct Region<'a> {
+#[derive(Debug, Clone, Copy)]
+pub struct Region<'a> {
     pub(crate) backup: ObjectId,
-    pub(crate) stream: &'a Stream,
+    pub stream: &'a Stream,
     number: usize,
-    pub(crate) map_id: &'a BlobId,
+    pub map_id: &'a BlobId,
     chunk_size: ChunkSize,
 }
 
 impl<'a> Region<'a> {
     /// The regions of all streams of a manifest.
-    pub(crate) fn all_of(
-        manifest: &'a Manifest,
-        chunk_size: ChunkSize,
-    ) -> impl Iterator<Item = Self> {
+    pub fn all_of(manifest: &'a Manifest, chunk_size: ChunkSize) -> impl Iterator<Item = Self> {
         let backup = manifest.backup_id();
         let streams = manifest.content().streams.iter();
         streams.flat_map(move |stream| {
@@ -151,7 +148,7 @@ impl<'a> Region<'a> {
     }
 
     /// Takes the content of the blob [`map_id`](Self::map_id).
-    pub(crate) fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
+    pub fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
         let shape = self
             .stream
             .region_shape(self.number, self.chunk_size)
@@ -163,8 +160,9 @@ impl<'a> Region<'a> {
         RegionMap::parse(raw, &shape).map_err(|error| Error::format(name, error))
     }
 
-    /// The chunks of the map of this region with their lengths.
-    pub(crate) fn chunks<'m>(&self, map: &'m RegionMap) -> impl Iterator<Item = (&'m Chunk, u64)> {
+    /// The chunks of the map of this region with their lengths. They follow each other from
+    /// [`start`](Self::start).
+    pub fn chunks<'m>(&self, map: &'m RegionMap) -> impl Iterator<Item = (&'m Chunk, u64)> {
         map.chunks().iter().zip(self.chunk_lens())
     }
 
@@ -186,7 +184,8 @@ impl<'a> Region<'a> {
     }
 
     /// In bytes from the start of the stream.
-    fn start(&self) -> u64 {
+    #[must_use]
+    pub fn start(&self) -> u64 {
         self.number as u64 * self.max_len()
     }
 

@@ -3,6 +3,7 @@
 use std::io::{self, ErrorKind};
 
 use imgtool_engine::Error;
+use imgtool_engine::error::TargetOp;
 use imgtool_engine::target::BlockTarget;
 use imgtool_engine::target_file::TargetFile;
 
@@ -48,7 +49,8 @@ impl FaultTarget {
 
 impl BlockTarget for FaultTarget {
     fn discard(&mut self) -> Result<(), Error> {
-        let failed = |source| Error::Target { offset: 0, source };
+        let op = TargetOp::Discard;
+        let failed = |source| Error::Target { op, source };
         self.check().map_err(failed)?;
         self.inner.discard()?;
         self.log.push(Operation::Discard);

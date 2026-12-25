@@ -192,6 +192,125 @@ fn directory_that_became_part_of_the_repository_is_refused() {
     }
 }
 
+/// The target is found at the path at first, and moves before the restore begins to write.
+#[test]
+fn existing_target_that_moved_into_the_repository_is_refused() {
+    let backup = StoredBackup::new();
+    let index = backup.root.path().join("index");
+    for moves_directory in [false, true] {
+        let parent = TempDir::new().unwrap();
+        let directory = parent.path().join("images");
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("disk.img");
+        fs::write(&path, "precious").unwrap();
+        let mut target = backup.open(&path, Existing::Overwrite).unwrap();
+        let moved = if moves_directory {
+            replace_with_link(&directory, &index.join("images"));
+            index.join("images/disk.img")
+        } else {
+            fs::rename(&path, index.join("disk.img")).unwrap();
+            index.join("disk.img")
+        };
+
+        let result = backup.restore_to(&mut target);
+
+        assert_eq!(fs::read(moved).unwrap(), b"precious");
+        if moves_directory {
+            // The path still leads to the same file.
+            assert_inside(&result, "directory");
+        } else {
+            assert!(
+                matches!(result, Err(Error::InvalidArgument { .. })),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+/// The names come from a repository in use, so that none can be forgotten.
+#[test]
+fn refuses_every_directory_that_the_repository_uses() {
+    let backup = StoredBackup::new();
+    let root = backup.root.path();
+    let entries = fs::read_dir(root).unwrap().map(|entry| entry.unwrap());
+    let directories = entries.filter(|entry| entry.file_type().unwrap().is_dir());
+    let mut names: Vec<_> = directories.map(|entry| entry.file_name()).collect();
+    assert!(names.len() >= 5, "{names:?}");
+    fs::create_dir(root.join("tombstones")).unwrap();
+    names.push("tombstones".into());
+    for name in names {
+        let elsewhere = TempDir::new().unwrap();
+        let moved = elsewhere.path().join("moved");
+        replace_with_link(&root.join(&name), &moved);
+        fs::write(moved.join("file"), "precious").unwrap();
+
+        for target in ["new", "file"] {
+            let result = backup.open(&moved.join(target), Existing::Overwrite);
+            assert_inside(&result, (&name, target));
+        }
+
+        fs::remove_file(moved.join("file")).unwrap();
+        fs::remove_file(root.join(&name)).unwrap();
+        fs::rename(&moved, root.join(&name)).unwrap();
+    }
+}
+
+/// The root of a volume has such directories, and anybody can put a link anywhere.
+#[test]
+fn foreign_entries_of_the_repository_do_not_prevent_a_restore() {
+    let backup = StoredBackup::new();
+    let root = backup.root.path();
+    let foreign = root.join(".Trashes");
+    fs::create_dir(&foreign).unwrap();
+    fs::set_permissions(&foreign, Permissions::from_mode(0o0)).unwrap();
+    symlink("nothing", root.join("link")).unwrap();
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("disk.img");
+
+    let results = [Existing::Refuse, Existing::Overwrite].map(|it| backup.restore(&path, it));
+
+    fs::set_permissions(&foreign, Permissions::from_mode(0o700)).unwrap();
+    for result in results {
+        result.unwrap();
+    }
+}
+
+#[test]
+fn target_is_refused_if_a_directory_of_the_repository_cannot_be_examined() {
+    let backup = StoredBackup::new();
+    let root = backup.root.path();
+    let directory = TempDir::new().unwrap();
+    let old = directory.path().join("old");
+    fs::write(&old, "precious").unwrap();
+    let assert_blamed = |path: &Path| {
+        let result = backup.open(&old, Existing::Overwrite);
+        let Err(Error::Storage { source, .. }) = &result else {
+            panic!("{path:?}: {result:?}");
+        };
+        assert!(source.to_string().contains(path.to_str().unwrap()));
+    };
+    for name in ["packs", "index", "manifests", "tombstones", "tmp", "locks"] {
+        let place = root.join(name);
+        fs::create_dir_all(&place).unwrap();
+        fs::set_permissions(&place, Permissions::from_mode(0o0)).unwrap();
+        if fs::read_dir(&place).is_err() {
+            assert_blamed(&place);
+        } else {
+            println!("NOT APPLICABLE: this user may read everything");
+        }
+        fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+
+        let moved = directory.path().join(name);
+        fs::rename(&place, &moved).unwrap();
+        symlink("nothing", &place).unwrap();
+        assert_blamed(&place);
+        fs::remove_file(&place).unwrap();
+        fs::rename(&moved, &place).unwrap();
+    }
+    backup.open(&old, Existing::Overwrite).unwrap();
+    assert_eq!(fs::read(&old).unwrap(), b"precious");
+}
+
 #[test]
 fn target_is_refused_if_the_repository_cannot_be_examined() {
     let backup = StoredBackup::new();

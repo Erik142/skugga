@@ -53,7 +53,7 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | `AllocationMap` | `used_extents(source)` | "everything used", NTFS `$Bitmap` parser (M2), Windows volume bitmap (M3) |
 | `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `open_read`, `list`, `len`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
-`BlockTarget` is written from scratch and never read. `discard` empties or creates the target, and an error from it means that the target is as it was. After `set_len`, everything not yet written reads as zeros, so unused and zero chunks are skipped and take no space where the file system supports sparse files.
+`BlockTarget` is written from scratch and never read. `discard` empties or creates the target, and an error from it means that the target is as it was, unless it is `IncompleteTarget`. After `set_len`, everything not yet written reads as zeros, so unused and zero chunks are skipped and take no space where the file system supports sparse files.
 
 `Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
 
@@ -84,11 +84,11 @@ Details that are easy to miss:
 
 **Restore to a raw image (M2).** The target is a regular file (section 9). The steps, in this order:
 
-1. Open the target without changing it, and take the shared readers lock, which keeps packs from being removed until the end.
+1. Open the target without changing it, lock it against other restores (section 9), and take the shared readers lock, which keeps packs from being removed until the end.
 2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`.
-3. Discard the old content or create the file, then set its length.
+3. Discard the old content or create the file, then set its length. After creating it, its directory is flushed too.
 4. Write the data chunks, each only after its content matched its id. Flush.
-5. Write the backup table, then the primary table. Flush. Only then report success.
+5. Write the backup table, then the primary table. Flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
 
 Up to the end of step 2, any failure or cancel leaves the target as it was, so a damaged backup never costs an existing file. After that, a failure is reported as `IncompleteTarget` (section 6), and the file stays: the tool never deletes a target. Until step 5 it has no valid table. An interruption between the two table writes can leave a valid backup table, but no primary one. Once step 5 has begun, a cancel has no effect. Repeating the restore with overwriting completes it.
 
@@ -116,7 +116,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 - Every long operation takes `&dyn ProgressSink` and `&CancelToken` and returns `Result<Report, Error>`. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
 - Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{offset, source}`, `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
 - CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked.
@@ -180,8 +180,9 @@ In M2 there is no disk writing at all: the raw-image writer only creates or writ
 
 - a target that is a link, a device, a FIFO, a socket or a directory. The type is checked before opening, because opening a device can have effects. The file is then opened without following links, and checked again on the open handle that is written;
 - an existing file, unless overwriting was requested. A new file is created with `create_new`, so one that appeared in the meantime is not touched, and on Unix with mode 0600;
-- an existing file with several hard links, checked on the handle, and again right before its content is discarded;
-- a target inside the repository. This is decided by file identity (device and inode), not by spelling: the target's directory and each one above it are compared with the repository directory and each of its subdirectories, and an existing file is compared with every file in the repository. This also covers links, mounts and other letter case. The directories are checked again right before a new file is created. If an identity cannot be read, the target is refused with the cause.
+- an existing file with several hard links, checked on the handle, and again right before its content is discarded. At that point the path must still lead to the open file, so a file that was moved in the meantime is not overwritten under its new name;
+- a target that another restore uses. The open file is locked (`File::try_lock`) from before the checks to the end of the restore, a new one as soon as it was created. The lock is advisory: it does not stop other programs. The exit code is 2, because 4 stands for the repository;
+- a target inside the repository. This is decided by file identity (device and inode), not by spelling: the target's directory and each one above it are compared with the repository directory and each directory in it that the repository uses (`packs` and those in it, `index`, `manifests`, `tombstones`, `tmp`, `locks`), and an existing file is compared with `repo.cfg` and every file in those directories. This also covers links, mounts and other letter case. The directories are checked again right before the old content is discarded or a new file is created. If one of these places cannot be examined, the target is refused with the cause and the path. Anything else in the repository directory is ignored.
 
 Known gaps: the same share mounted a second time under another device number is not recognised. `std` cannot create a file relative to an open directory, so someone who swaps the parent directory at the last moment can move a *new* file elsewhere, but can never make the tool overwrite one.
 

@@ -1,4 +1,5 @@
 //! Restoring a backup to a new image file (image-restore FR-01 to FR-04, FR-14).
+#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

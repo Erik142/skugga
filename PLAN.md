@@ -1225,6 +1225,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-24: plan created, T-36 to T-45, all todo.
 - 2026-12-24: user approved the plan, with a local commit after each task.
+- 2026-12-25: restore review done (A31, A35 revised): only the directories the repository uses are compared; `Target{op, source}` names the failed step; a target is locked while restored, in use is `InvalidArgument`; each flush checks path, link count and length. Open: spec error table lacks these cases; spec FR-19 mentions control characters only.
 
 ---
 

@@ -145,6 +145,7 @@ const fn code(error: &Error) -> u8 {
 mod tests {
     use std::io;
 
+    use imgtool_engine::error::TargetOp;
     use imgtool_format::Feature;
     use imgtool_format::gpt::TableCopy;
     use imgtool_repo::error::{MissingObject, StorageOp};
@@ -180,7 +181,7 @@ mod tests {
 
     fn target_full() -> Error {
         Error::Target {
-            offset: 0,
+            op: TargetOp::Write { offset: 0 },
             source: io::ErrorKind::StorageFull.into(),
         }
     }

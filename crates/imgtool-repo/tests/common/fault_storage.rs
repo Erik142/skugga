@@ -3,9 +3,13 @@
 //! An operation is a call of a [`Storage`], [`TmpFile`], [`ReadFile`] or [`LockHandle`] method
 //! that reaches the repository. Dropping a handle and `io::Write::flush` are not operations.
 
+// Tests of other crates include this file by its path too.
+#[path = "fault_storage/handles.rs"]
+mod handles;
+
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -14,6 +18,8 @@ use imgtool_repo::storage::{
     ListedObject, LocalStorage, LockHandle, LockMode, LockName, ObjectKind, ObjectName, ReadFile,
     Storage, TmpFile,
 };
+
+use handles::{FaultLock, FaultReadFile, FaultTmpFile};
 
 /// Length of the magic bytes that tell what a file under `tmp/` is going to be.
 const MAGIC_LEN: usize = 8;
@@ -328,75 +334,5 @@ impl Storage for FaultStorage {
             let faults = self.faults();
             Box::new(FaultLock { inner, faults }) as Box<dyn LockHandle>
         }))
-    }
-}
-
-struct FaultTmpFile {
-    inner: Box<dyn TmpFile>,
-    id: ObjectId,
-    faults: Faults,
-}
-
-impl Write for FaultTmpFile {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.faults.begin(Op::Write(self.id, buf.len()))?;
-        let name = ObjectName::Tmp(self.id);
-        let fitting = self.faults.fitting(name, buf)?;
-        let written = self.inner.write(&buf[..fitting])?;
-        self.faults.wrote(name, &buf[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-impl TmpFile for FaultTmpFile {
-    fn sync(&mut self) -> io::Result<()> {
-        self.faults.begin(Op::Sync(self.id))?;
-        self.inner.sync()?;
-        self.faults.flushed(ObjectName::Tmp(self.id));
-        Ok(())
-    }
-}
-
-struct FaultReadFile {
-    inner: Box<dyn ReadFile>,
-    name: ObjectName,
-    faults: Faults,
-}
-
-impl ReadFile for FaultReadFile {
-    fn size(&self) -> io::Result<u64> {
-        self.faults.begin(Op::Size(self.name))?;
-        self.inner.size()
-    }
-
-    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        self.faults.begin(Op::Read(self.name))?;
-        let mut state = self.faults.state();
-        state
-            .reads
-            .push((self.name, offset, offset + buf.len() as u64));
-        if state.unreadable == Some(self.name) {
-            return Err(io::Error::other("injected fault: unreadable file"));
-        }
-        self.inner.read_exact_at(offset, buf)
-    }
-}
-
-struct FaultLock {
-    inner: Box<dyn LockHandle>,
-    faults: Faults,
-}
-
-impl LockHandle for FaultLock {
-    fn confirm(&mut self) -> io::Result<()> {
-        self.faults.begin(Op::Confirm)?;
-        if self.faults.state().confirm_fails {
-            return Err(io::Error::other("injected fault: lock lost"));
-        }
-        self.inner.confirm()
     }
 }

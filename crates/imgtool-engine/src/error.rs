@@ -25,10 +25,8 @@ pub enum Error {
     /// `offset` is where the failed read started, in bytes from the start of the source.
     #[error("reading the source at offset {offset} failed")]
     Source { offset: u64, source: io::Error },
-    /// `offset` is where the failed write started, in bytes from the start of the target, or 0 if
-    /// something else than a write failed.
-    #[error("writing the target at offset {offset} failed")]
-    Target { offset: u64, source: io::Error },
+    #[error("{op} failed")]
+    Target { op: TargetOp, source: io::Error },
     /// A restore stopped after it began to change the target, which is not usable now. After any
     /// other error of a restore, the target is as it was.
     #[error("the target is incomplete")]
@@ -74,6 +72,35 @@ pub enum Error {
     Unverified { backup: ObjectId, source: Box<Self> },
 }
 
+/// The step at which a target failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TargetOp {
+    #[error("examining the target")]
+    Examine,
+    #[error("opening the target")]
+    Open,
+    #[error("locking the target")]
+    Lock,
+    #[error("creating the target")]
+    Create,
+    #[error("discarding the old content of the target")]
+    Discard,
+    #[error("setting the length of the target")]
+    SetLen,
+    /// `offset` is where the write started, in bytes from the start of the target.
+    #[error("writing the target at offset {offset}")]
+    Write { offset: u64 },
+    #[error("flushing the target")]
+    Flush,
+}
+
+impl Error {
+    /// For `map_err`.
+    pub(crate) const fn target(op: TargetOp) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::Target { op, source }
+    }
+}
+
 impl From<GptError> for Error {
     fn from(error: GptError) -> Self {
         match error {
@@ -103,6 +130,35 @@ impl From<imgtool_repo::Error> for Error {
                 backup,
                 source: Box::new((*source).into()),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_failed_write_names_an_offset() {
+        let cases = [
+            (TargetOp::Examine, "examining the target failed"),
+            (TargetOp::Open, "opening the target failed"),
+            (TargetOp::Lock, "locking the target failed"),
+            (TargetOp::Create, "creating the target failed"),
+            (
+                TargetOp::Discard,
+                "discarding the old content of the target failed",
+            ),
+            (TargetOp::SetLen, "setting the length of the target failed"),
+            (
+                TargetOp::Write { offset: 7 },
+                "writing the target at offset 7 failed",
+            ),
+            (TargetOp::Flush, "flushing the target failed"),
+        ];
+        for (op, expected) in cases {
+            let error = Error::target(op)(io::ErrorKind::PermissionDenied.into());
+            assert_eq!(error.to_string(), expected);
         }
     }
 }

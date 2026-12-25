@@ -2,21 +2,18 @@
 
 use std::time::Instant;
 
-use imgtool_format::FormatError;
-use imgtool_format::blob::BlobId;
 use imgtool_format::config::ChunkSize;
 use imgtool_format::header::ObjectId;
-use imgtool_format::manifest::{
-    ExtentRole, Manifest, ManifestContent, RawExtent, Stream, StreamContent,
-};
-use imgtool_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
-use imgtool_repo::Repository;
+use imgtool_format::manifest::{ExtentRole, Manifest, ManifestContent, RawExtent, StreamContent};
+use imgtool_format::region_map::Chunk;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::reader::BlobReader;
 use imgtool_repo::storage::ObjectName;
+use imgtool_repo::{Region, Repository};
 
 use crate::Error;
 use crate::backup::Control;
+use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnstoredPartition};
 use crate::target::BlockTarget;
@@ -115,47 +112,35 @@ impl Restore<'_> {
     fn write_all(&mut self, tables: [&RawExtent; 2]) -> Result<(), Error> {
         // The manifest is valid, so neither this nor the position of a stream overflows.
         let len = self.manifest.content().disk.total_sectors * self.sector_size();
-        self.target.set_len(len).map_err(target_failed)?;
+        self.target
+            .set_len(len)
+            .map_err(Error::target(TargetOp::SetLen))?;
 
-        for stream in &self.manifest.content().streams {
-            self.write_stream(stream)?;
+        for region in Region::all_of(self.manifest, self.chunk_size) {
+            self.write_region(&region)?;
         }
         // Flushing can take long.
         expect_not_cancelled(self.cancel)?;
-        self.target.flush().map_err(target_failed)?;
+        self.target
+            .flush()
+            .map_err(Error::target(TargetOp::Flush))?;
         self.progress.report();
         expect_not_cancelled(self.cancel)?;
         for table in tables {
             self.write(table.offset, &table.bytes)?;
         }
-        self.target.flush().map_err(target_failed)
+        self.target.flush().map_err(Error::target(TargetOp::Flush))
     }
 
-    fn write_stream(&mut self, stream: &Stream) -> Result<(), Error> {
-        for (region, map_id) in stream.map_ids.iter().enumerate() {
-            self.write_region(stream, region, map_id)?;
-        }
-        Ok(())
-    }
-
-    fn write_region(
-        &mut self,
-        stream: &Stream,
-        region: usize,
-        map_id: &BlobId,
-    ) -> Result<(), Error> {
-        let shape = stream
-            .region_shape(region, self.chunk_size)
-            .expect("a valid manifest has one map for each region of a stream");
-        let map = self.blobs.read_blob(map_id)?;
-        let map = RegionMap::parse(&map, &shape).map_err(|error| self.unfit_map(error))?;
-
-        let first_chunk = region as u64 * u64::from(CHUNKS_PER_REGION);
-        for (position, chunk) in (first_chunk..).zip(map.chunks()) {
+    fn write_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
+        let map = region.parse_map(&self.blobs.read_blob(region.map_id)?)?;
+        let mut offset = region.stream.first_lba * self.sector_size() + region.start();
+        for (chunk, len) in region.chunks(&map) {
             expect_not_cancelled(self.cancel)?;
             self.progress.report_if_due();
-            let len = self.write_chunk(stream, position, chunk)?;
+            self.write_chunk(offset, chunk, len)?;
             self.progress.counts().update(len, 0);
+            offset += len;
         }
         Ok(())
     }
@@ -164,55 +149,30 @@ impl Restore<'_> {
         self.manifest.content().disk.logical_sector_size.into()
     }
 
-    /// `position` counts the chunks of the stream. Returns the length of the chunk.
-    fn write_chunk(&mut self, stream: &Stream, position: u64, chunk: &Chunk) -> Result<u64, Error> {
-        let chunk_size = u64::from(self.chunk_size.bytes());
-        // The map fits the stream, so the chunk starts before the end of the stream.
-        let offset = position * chunk_size;
-        let len = chunk_size.min(stream.len - offset);
+    fn write_chunk(&mut self, offset: u64, chunk: &Chunk, len: u64) -> Result<(), Error> {
         let id = match chunk {
             Chunk::Data(id) => id,
             // Read as zeros without having been written.
-            Chunk::Unused | Chunk::Zero => return Ok(len),
+            Chunk::Unused | Chunk::Zero => return Ok(()),
         };
         let content = self.blobs.read_blob(id)?;
         // A longer blob would overwrite what follows the chunk.
         if content.len() as u64 != len {
-            return Err(self.damaged("the length of a data blob differs from that of its chunk"));
+            return Err(Error::Corrupt {
+                object: ObjectName::Manifest(self.manifest.backup_id()),
+                detail: "the length of a data blob differs from that of its chunk",
+            });
         }
-        self.write(stream.first_lba * self.sector_size() + offset, &content)?;
-        Ok(len)
+        self.write(offset, &content)
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
         self.target
             .write_at(offset, bytes)
-            .map_err(|source| Error::Target { offset, source })?;
+            .map_err(Error::target(TargetOp::Write { offset }))?;
         self.written_bytes += bytes.len() as u64;
         Ok(())
     }
-
-    /// The bytes of the map match its id, so the backup refers to a wrong one.
-    fn unfit_map(&self, error: FormatError) -> Error {
-        match error {
-            FormatError::InvalidArgument { detail } | FormatError::Corrupt { detail } => {
-                self.damaged(detail)
-            }
-            FormatError::Unsupported { what } => Error::UnsupportedFormat { what },
-        }
-    }
-
-    const fn damaged(&self, detail: &'static str) -> Error {
-        Error::Corrupt {
-            object: ObjectName::Manifest(self.manifest.backup_id()),
-            detail,
-        }
-    }
-}
-
-/// For everything but writing at an offset.
-const fn target_failed(source: std::io::Error) -> Error {
-    Error::Target { offset: 0, source }
 }
 
 fn unstored(content: &ManifestContent) -> Vec<UnstoredPartition> {

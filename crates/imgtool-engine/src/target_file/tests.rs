@@ -56,6 +56,27 @@ fn file_that_took_the_place_of_another_is_refused() {
 }
 
 #[test]
+fn directory_that_took_the_place_of_another_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = |name| parent.path().join(name);
+    fs::create_dir(path("found")).unwrap();
+    fs::create_dir(path("other")).unwrap();
+    symlink("found", path("link")).unwrap();
+    let found = fs::metadata(path("link")).unwrap();
+    let expected = path("found").canonicalize().unwrap();
+    assert_eq!(resolve(&path("link"), &found).unwrap(), expected);
+
+    fs::remove_file(path("link")).unwrap();
+    symlink("other", path("link")).unwrap();
+    let result = resolve(&path("link"), &found);
+
+    assert!(
+        matches!(result, Err(Error::InvalidArgument { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn nothing_is_written_before_the_target_is_discarded() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("disk.img");

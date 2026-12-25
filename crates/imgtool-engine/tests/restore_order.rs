@@ -32,6 +32,7 @@ use std::io::ErrorKind;
 
 use fault_target::{FaultTarget, Operation};
 use imgtool_engine::Error;
+use imgtool_engine::error::TargetOp;
 use imgtool_engine::report::RestoreReport;
 use imgtool_engine::target_file::Existing;
 use imgtool_repo::storage::{LocalStorage, ObjectKind, Storage};
@@ -107,14 +108,19 @@ fn failure_to_write_or_flush_the_tables_is_reported_as_incomplete() {
     let (_, log) = restore_with(&scenario, |_| {});
     let [backup, primary] = table_offsets(&scenario);
     // The last operations are: flush, both tables, flush.
-    for (before_end, expected) in [(4, 0), (3, backup), (2, primary), (1, 0)] {
+    for (before_end, expected) in [
+        (4, TargetOp::Flush),
+        (3, TargetOp::Write { offset: backup }),
+        (2, TargetOp::Write { offset: primary }),
+        (1, TargetOp::Flush),
+    ] {
         let stop_after = log.len() - before_end;
         let (result, _) = restore_with(&scenario, |target| target.stop_after = Some(stop_after));
 
         let cause = cause(result);
 
         assert!(
-            matches!(cause, Error::Target { offset, .. } if offset == expected),
+            matches!(cause, Error::Target { op, .. } if op == expected),
             "{before_end}: {cause:?}"
         );
     }
@@ -138,7 +144,7 @@ fn full_target_is_reported_with_offset() {
             let cause = cause(result);
 
             assert!(
-                matches!(&cause, Error::Target { offset, source }
+                matches!(&cause, Error::Target { op: TargetOp::Write { offset }, source }
                     if *offset == expected && source.kind() == ErrorKind::StorageFull),
                 "{room}: {cause:?}"
             );

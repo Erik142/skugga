@@ -197,7 +197,7 @@ fn restored_file_is_private() {
 #[test]
 fn target_that_changed_since_it_was_checked_is_refused() {
     type Change = fn(&Path) -> io::Result<()>;
-    let cases: [(&str, bool, Change); 5] = [
+    let cases: [(&str, bool, Change); 8] = [
         ("file appeared", false, |path| fs::write(path, "precious")),
         ("link appeared", false, |path| {
             symlink("linked", path)?;
@@ -211,6 +211,17 @@ fn target_that_changed_since_it_was_checked_is_refused() {
         }),
         // Everything would be written to a file that nobody can find.
         ("file was removed", true, |path| fs::remove_file(path)),
+        ("file was renamed", true, |path| {
+            fs::rename(path, path.with_extension("renamed"))
+        }),
+        ("file was replaced", true, |path| {
+            fs::rename(path, path.with_extension("renamed"))?;
+            fs::write(path, "other")
+        }),
+        ("file was replaced by a link to it", true, |path| {
+            fs::rename(path, path.with_extension("renamed"))?;
+            symlink("disk.renamed", path)
+        }),
     ];
     let backup = StoredBackup::new();
     for (case, exists, change) in cases {
@@ -280,4 +291,24 @@ fn path_to_an_open_file_is_refused() {
 
     assert_refused(&result, open_file);
     assert_eq!(fs::read(&path).unwrap(), b"precious");
+}
+
+/// The name of a new file is only safe from a power failure once its directory was flushed. That
+/// needs the right to read it, which is found out before anything is created.
+#[test]
+fn new_target_needs_a_directory_that_can_be_flushed() {
+    let backup = StoredBackup::new();
+    let directory = TempDir::new().unwrap();
+    let set_mode = |mode| fs::set_permissions(directory.path(), Permissions::from_mode(mode));
+    set_mode(0o300).unwrap();
+    if fs::read_dir(directory.path()).is_ok() {
+        println!("NOT APPLICABLE: this user may read everything");
+        return;
+    }
+
+    let result = backup.restore(&directory.path().join("disk.img"), Existing::Refuse);
+
+    set_mode(0o700).unwrap();
+    assert!(matches!(result, Err(Error::Target { .. })), "{result:?}");
+    assert!(listing(directory.path()).is_empty());
 }

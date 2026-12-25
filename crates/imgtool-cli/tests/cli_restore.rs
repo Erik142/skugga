@@ -9,6 +9,8 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
+use std::fs::{File, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
@@ -244,4 +246,42 @@ fn cli_says_that_a_restore_it_cannot_report_is_complete() {
     assert!(last.starts_with(expected), "{stderr}");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(fs::read(backup.target()).unwrap() == backup.image);
+}
+
+#[test]
+fn cli_refuses_a_target_that_another_restore_writes() {
+    let backup = Backup::new();
+    let target = backup.target();
+    fs::write(&target, "other").unwrap();
+    let other = File::options().write(true).open(&target).unwrap();
+    other.lock().unwrap();
+
+    let run = backup.overwrite(&target);
+
+    assert_refused(&run, 2, "in use");
+    assert!(run.stderr.contains("the target is in use"), "{run:?}");
+    assert_eq!(fs::read(&target).unwrap(), b"other");
+    drop(other);
+    backup.overwrite(&target).succeeded();
+}
+
+#[test]
+fn cli_names_the_operation_that_failed() {
+    let backup = Backup::new();
+    let target = backup.target();
+    fs::write(&target, "precious").unwrap();
+    fs::set_permissions(&target, Permissions::from_mode(0o400)).unwrap();
+    if File::options().write(true).open(&target).is_ok() {
+        println!("NOT APPLICABLE: this user may write everything");
+        return;
+    }
+
+    let run = backup.overwrite(&target);
+
+    assert_refused(&run, 1, "read-only");
+    assert!(
+        run.stderr.contains(": opening the target failed: "),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("offset"), "{run:?}");
 }
