@@ -10,7 +10,7 @@ use imgtool_repo::verify::{RetireReport, VerifyOptions, VerifyReport};
 use imgtool_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
-use crate::failure::{Failure, reported};
+use crate::failure::{Failure, expect_manifests, reported};
 use crate::output::{Results, settle};
 use crate::prune::print_undeleted;
 use crate::text::{escape, with_causes};
@@ -39,7 +39,8 @@ pub(crate) fn verify(
         )?;
     }
     let written = out.finish().map_err(Failure::from);
-    settle(Failure::unless_intact(&causes), written)
+    let verdict = Failure::unless_intact(&causes).and_then(|()| expect_manifests(&repository));
+    settle(verdict, written)
 }
 
 /// `verify --retire-damaged`. Fails if there is damage, although it is dealt with now, because

@@ -180,3 +180,26 @@ fn late_failure_of_prune_says_what_was_deleted() {
     assert!(run.stdout.contains("deleted packs: 1"), "{run:?}");
     assert!(run.stderr.contains("Publish failed"), "{run:?}");
 }
+
+/// A partial copy can lose `manifests/`, which looks like a repository without backups.
+#[test]
+fn missing_manifest_directory_is_not_a_clean_result() {
+    let (workspace, _) = one_backup();
+    fs::remove_dir_all(workspace.repo().join("manifests")).unwrap();
+
+    for command in ["list", "verify"] {
+        let run = workspace.run([&command]);
+
+        assert_eq!(run.code, Some(3), "{run:?}");
+        assert!(run.stderr.contains("manifests/ is missing"), "{run:?}");
+    }
+}
+
+#[test]
+fn repository_without_any_backup_yet_is_clean() {
+    let workspace = Workspace::new();
+    workspace.run([&"init"]).succeeded();
+
+    workspace.run([&"list"]).succeeded();
+    workspace.run([&"verify"]).succeeded();
+}

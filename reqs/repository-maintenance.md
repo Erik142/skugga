@@ -116,6 +116,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 | Prune or `--retire-damaged` fails after it found or deleted something | The report up to then is printed, then the failure. Exit code 3 if damage was found, with the failure as a warning; otherwise that of the failure |
 | Tombstone damaged or unreadable | Verify: reported as damage. Prune: BR-03. Backup: FR-29 |
 | Live blob only in a missing or truncated pack | Prune stops (FR-15). The user forgets the backup, or backs up a source that still has the data |
+| `manifests/` is missing although there are packs (`verify`, `list`) | Said so, exit code 3 |
 | Repository vanishes | `Storage`; nothing more is deleted |
 | Newer minor version | Forget, prune, `--retire-damaged`: `Unsupported`; verify runs |
 | Cancelled | `Cancelled`; state as after an interruption |

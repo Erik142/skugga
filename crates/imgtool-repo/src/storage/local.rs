@@ -309,6 +309,10 @@ impl Storage for LocalStorage {
         Ok(others.map(|(name, _)| name).collect())
     }
 
+    fn has_manifest_directory(&self) -> io::Result<bool> {
+        self.root.join("manifests").try_exists()
+    }
+
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         let path = self.path(name);
         match fs::metadata(&path) {

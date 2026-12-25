@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use imgtool_format::header::{FileKind, ObjectId};
 use imgtool_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
 
-use crate::error::Error;
+use crate::error::{Error, StorageOp};
 use crate::reader::{blame_file, check_still_there};
 use crate::repository::{Repository, files};
 use crate::storage::{ObjectKind, ObjectName};
@@ -129,6 +129,17 @@ impl Repository {
             .collect();
         found.sort_unstable();
         Ok(found)
+    }
+
+    /// Whether there are packs but no directory for manifests, which looks like a repository
+    /// without backups. See [`Storage::has_manifest_directory`](crate::storage::Storage).
+    pub fn is_missing_manifests(&self) -> Result<bool, Error> {
+        let has_directory = self.storage().has_manifest_directory();
+        if has_directory.map_err(|source| Error::storage(StorageOp::List, source))? {
+            return Ok(false);
+        }
+        let packs = files::list_files(self.storage(), ObjectKind::Pack)?;
+        Ok(!packs.is_empty())
     }
 
     /// The ids of all backups, in no particular order. The caller holds a lock.

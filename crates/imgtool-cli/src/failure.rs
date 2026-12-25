@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use imgtool_engine::Error;
 use imgtool_format::header::ObjectId;
+use imgtool_repo::Repository;
 use imgtool_repo::error::Interrupted;
 
 use crate::text::{escape, with_causes};
@@ -35,6 +36,8 @@ pub(crate) enum Failure {
     AmbiguousBackup { matches: Vec<ObjectId> },
     #[error("backup {backup} is damaged and must be given by its whole id")]
     DamagedBackup { backup: ObjectId },
+    #[error("the directory manifests/ is missing although there are packs: backups may be lost")]
+    ManifestsMissing,
     #[error("deleting backups needs a confirmation: there is no terminal, so pass --yes")]
     NoTerminal,
     #[error("nothing was deleted, because it was not confirmed")]
@@ -67,6 +70,14 @@ pub(crate) fn reported<R>(
             Some(report) => Ok((*report, Some(error))),
             None => Err(error.into()),
         },
+    }
+}
+
+/// Fails for a repository that looks empty although it may have lost its backups.
+pub(crate) fn expect_manifests(repository: &Repository) -> Result<(), Failure> {
+    match repository.is_missing_manifests()? {
+        true => Err(Failure::ManifestsMissing),
+        false => Ok(()),
     }
 }
 
@@ -155,6 +166,7 @@ impl Failure {
             | Self::UnknownBackup
             | Self::AmbiguousBackup { .. }
             | Self::DamagedBackup { .. }
+            | Self::ManifestsMissing
             | Self::UnusableBackups { .. } => format!("{context}: {causes}"),
         }
     }
@@ -173,6 +185,7 @@ impl Failure {
             | Self::AmbiguousBackup { .. }
             | Self::DamagedBackup { .. }
             | Self::NoTerminal => USAGE,
+            Self::ManifestsMissing => DAMAGED,
             Self::UnusableBackups { code, .. } | Self::Damage { code, .. } => *code,
         }
     }

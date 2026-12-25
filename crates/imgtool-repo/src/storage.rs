@@ -130,6 +130,15 @@ pub trait Storage: fmt::Debug + Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Whether the directory of the manifests is there. It is created with the first one and
+    /// stays, so its absence beside packs means that backups were lost, or that the first one
+    /// never finished.
+    ///
+    /// The default says that it is.
+    fn has_manifest_directory(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
     /// The length of a file in bytes.
     fn len(&self, name: &ObjectName) -> io::Result<u64>;
 

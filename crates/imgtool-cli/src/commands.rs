@@ -18,7 +18,7 @@ use imgtool_repo::list::Backup;
 use imgtool_repo::{CreateOptions, Error, Repository};
 
 use crate::Command;
-use crate::failure::Failure;
+use crate::failure::{Failure, expect_manifests};
 use crate::forget::forget;
 use crate::output::{Results, settle};
 use crate::prune::{prune, rebuild_index};
@@ -296,5 +296,6 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
         causes.push(damaged.error.into());
     }
     let written = out.finish().map_err(Failure::from);
-    settle(Failure::unless_all_usable(&causes), written)
+    let verdict = Failure::unless_all_usable(&causes).and_then(|()| expect_manifests(&repository));
+    settle(verdict, written)
 }
