@@ -20,8 +20,8 @@ use crate::manifest::{Guid, RawExtent};
 /// Largest accepted table, from the start of its extent to the end.
 pub const MAX_TABLE_LEN: u64 = 1 << 20;
 /// Limits of a manifest (`docs/format.md` section 12).
-const MAX_PARTITIONS: usize = 128;
-const MAX_PARTITION_LEN: u64 = 64 << 40;
+pub(crate) const MAX_PARTITIONS: usize = 128;
+pub(crate) const MAX_PARTITION_LEN: u64 = 64 << 40;
 
 /// Why partition tables were refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

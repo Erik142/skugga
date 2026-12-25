@@ -5,12 +5,11 @@ use super::{
     PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
 };
 use crate::config::ChunkSize;
-use crate::gpt::{DiskSize, Gpt, Partition, SectorSize};
+use crate::gpt::{
+    DiskSize, Gpt, MAX_PARTITION_LEN, MAX_PARTITIONS, MAX_TABLE_LEN, Partition, SectorSize,
+};
 use crate::region_map::region_len;
 
-const MAX_RAW_EXTENT_LEN: usize = 1 << 20;
-const MAX_STREAMS: usize = 128;
-const MAX_STREAM_LEN: u64 = 64 << 40;
 const MAX_STRING_LEN: usize = 1024;
 
 type Check = Result<(), &'static str>;
@@ -89,7 +88,7 @@ fn consistency(content: &ManifestContent) -> Check {
 fn raw_extents(extents: &[RawExtent], disk_len: u64) -> Check {
     for extent in extents {
         require(
-            extent.bytes.len() <= MAX_RAW_EXTENT_LEN,
+            extent.bytes.len() as u64 <= MAX_TABLE_LEN,
             "raw extent is larger than 1 MiB",
         )?;
         require(
@@ -101,7 +100,10 @@ fn raw_extents(extents: &[RawExtent], disk_len: u64) -> Check {
 }
 
 fn stream_size(stream: &Stream, disk: &Disk, chunk_size: ChunkSize) -> Check {
-    require(stream.len <= MAX_STREAM_LEN, "stream is longer than 64 TiB")?;
+    require(
+        stream.len <= MAX_PARTITION_LEN,
+        "stream is longer than 64 TiB",
+    )?;
     require(
         stream.len.is_multiple_of(disk.logical_sector_size.into()),
         "stream length is not a multiple of the sector size",
@@ -125,7 +127,7 @@ fn stream_size(stream: &Stream, disk: &Disk, chunk_size: ChunkSize) -> Check {
 /// Checks number, order and position of streams whose sizes are valid.
 fn stream_list(streams: &[Stream], disk: &Disk, disk_len: u64) -> Check {
     require(
-        (1..=MAX_STREAMS).contains(&streams.len()),
+        (1..=MAX_PARTITIONS).contains(&streams.len()),
         "number of streams is not from 1 to 128",
     )?;
     require(

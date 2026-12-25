@@ -2,6 +2,7 @@
 
 use crate::bytes::Reader;
 use crate::header::{self, FileHeader, FileKind, ObjectId};
+use crate::region_map::CHUNKS_PER_REGION;
 use crate::section::{self, SectionSpec};
 use crate::{Feature, FormatError};
 
@@ -21,7 +22,6 @@ const CHUNKING_FIXED: u8 = 1;
 const ID_KIND_BLAKE3: u8 = 1;
 /// Content-defined chunking, or keyed BLAKE3 ids.
 const RESERVED_CHOICE: u8 = 2;
-const CHUNKS_PER_REGION: u32 = 1024;
 const PACK_SIZE_TOO_LARGE: &str = "target pack size is above 1 GiB";
 
 /// A chunk size the format allows: a power of two from 64 KiB to 4 MiB.
