@@ -220,10 +220,8 @@ pub(super) fn undo_fixups(bytes: &mut [u8]) -> Option<()> {
     }
     let table = bytes.get(offset..offset + 2 * count)?.to_vec();
     let (check, originals) = table.split_at_checked(2)?;
-    for (unit, original) in bytes
-        .chunks_exact_mut(FIXUP_UNIT)
-        .zip(originals.chunks_exact(2))
-    {
+    let units = bytes.as_chunks_mut::<FIXUP_UNIT>().0;
+    for (unit, original) in units.iter_mut().zip(originals.as_chunks::<2>().0) {
         let end = &mut unit[FIXUP_UNIT - 2..];
         if end != check {
             return None;

@@ -104,7 +104,12 @@ impl GptImage {
     fn write_table(&self, header: &mut [u8], array: &mut [u8], positions: [u64; 2]) {
         let (array, slack) = array.split_at_mut(self.entry_count as usize * ENTRY_LEN);
         slack.fill(self.reserved);
-        for (slot, entry) in array.chunks_exact_mut(ENTRY_LEN).zip(&self.entries) {
+        for (slot, entry) in array
+            .as_chunks_mut::<ENTRY_LEN>()
+            .0
+            .iter_mut()
+            .zip(&self.entries)
+        {
             write_entry(slot, entry.as_ref());
         }
         let array_crc = crc32(array);
@@ -138,7 +143,12 @@ impl GptImage {
 /// Encodes a partition name of at most 36 UTF-16 units.
 pub fn name(text: &str) -> [u8; 72] {
     let mut name = [0; 72];
-    for (slot, unit) in name.chunks_exact_mut(2).zip(text.encode_utf16()) {
+    for (slot, unit) in name
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(text.encode_utf16())
+    {
         slot.copy_from_slice(&unit.to_le_bytes());
     }
     name

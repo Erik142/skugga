@@ -24,7 +24,7 @@ impl Mbr {
         if sector.get(510..512) != SIGNATURE {
             return Self::Absent;
         }
-        let entries = || sector[ENTRIES..510].chunks_exact(ENTRY_LEN);
+        let entries = || sector[ENTRIES..510].as_chunks::<ENTRY_LEN>().0.iter();
         if entries().any(|entry| entry[TYPE] == PROTECTIVE_TYPE) {
             return Self::Protective;
         }

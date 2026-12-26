@@ -217,8 +217,12 @@ struct FirstError(OnceLock<Error>);
 impl FirstError {
     /// Returns whether there was no error.
     fn keep(&self, result: Result<(), Error>) -> bool {
-        // An earlier error stays.
-        result.map_err(|error| self.0.set(error)).is_ok()
+        result
+            .map_err(|error| {
+                // An earlier error stays.
+                let _ = self.0.set(error);
+            })
+            .is_ok()
     }
 
     fn is_set(&self) -> bool {
@@ -243,7 +247,7 @@ impl Worker<'_, '_> {
             let finished = self.finish(&mut job);
             // The reader may have ended.
             let _ = self.free.send(job.buffer);
-            self.results.send(finished)
+            self.results.send(finished).map_err(drop)
         });
     }
 

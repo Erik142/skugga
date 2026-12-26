@@ -38,7 +38,7 @@ const DISTINCT: usize = 42;
 fn test_image() -> Image {
     let distinct: Vec<_> = (0..40).map(|seed| noise(seed, CHUNK)).collect();
     let mut first = vec![0; REGION + 9 * CHUNK + SECTOR];
-    for (slot, chunk) in first.chunks_exact_mut(CHUNK).enumerate() {
+    for (slot, chunk) in first.as_chunks_mut::<CHUNK>().0.iter_mut().enumerate() {
         match slot {
             0..300 => chunk.copy_from_slice(&distinct[slot / 2 % 40]),
             // Compresses well.
