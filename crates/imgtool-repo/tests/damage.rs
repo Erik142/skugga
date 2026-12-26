@@ -18,8 +18,11 @@ use proptest::prelude::*;
 
 use common::fault_storage::{FaultStorage, Faults};
 use common::fixture::{
-    CHUNK_SIZE, back_up, backup_ids, create, noise, noise_chunks, packs, read_chunks, store,
+    CHUNK_SIZE, back_up, create, noise, noise_chunks, packs, read_chunks, store,
 };
+
+#[cfg(unix)]
+use common::fixture::backup_ids;
 
 const PACK_SIZE: u32 = 4 << 20;
 

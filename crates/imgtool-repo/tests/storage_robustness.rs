@@ -2,6 +2,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::fs;
 
 use imgtool_repo::Repository;

@@ -9,6 +9,7 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
+#[cfg(unix)]
 use gpt_builder::{Entry, GptImage, name};
 use support::{Run, Workspace};
 

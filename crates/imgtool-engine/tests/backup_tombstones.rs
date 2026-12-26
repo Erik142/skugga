@@ -35,14 +35,18 @@ use imgtool_engine::backup::{Backup, BackupOptions, Control};
 use imgtool_engine::progress::Progress;
 use imgtool_engine::report::{Report, Warning};
 use imgtool_engine::source::MemorySource;
+#[cfg(unix)]
 use imgtool_engine::target_file::{Existing, TargetFile};
 use imgtool_format::header::ObjectId;
 use imgtool_format::tombstone::Tombstone;
 use imgtool_repo::Repository;
 use imgtool_repo::cancel::CancelToken;
 use imgtool_repo::storage::ObjectName;
+#[cfg(unix)]
 use restored_image::assert_same_image;
-use stored_backup::{CHUNK, StoredBackup, restore_run::restore_quietly};
+#[cfg(unix)]
+use stored_backup::restore_run::restore_quietly;
+use stored_backup::{CHUNK, StoredBackup};
 
 const CHUNKS: usize = 6;
 const TOMBSTONE_ID: ObjectId = ObjectId::from_bytes([7; 16]);
@@ -82,6 +86,7 @@ fn back_up(repository: &Repository, workers: usize) -> Result<Report, Error> {
     backup.run(NonZeroUsize::new(workers).unwrap())
 }
 
+#[cfg(unix)]
 fn restore(repository: &Repository, stored: &StoredBackup, id: &ObjectId) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("restored.img");
@@ -111,8 +116,12 @@ fn damaged_chunk_is_stored_again_while_a_tombstone_is_unusable() {
         assert_eq!(report.reused_chunks, CHUNKS as u64 - 1);
         let warning = Warning::UnusableTombstone { file: TOMBSTONE };
         assert_eq!(report.warnings, [warning]);
-        let restored = restore(&repository, &stored, &report.backup_id);
-        assert_same_image(&restored, &stored.image, "after the backup");
+        // Restore needs Unix; the rest is checked everywhere.
+        #[cfg(unix)]
+        {
+            let restored = restore(&repository, &stored, &report.backup_id);
+            assert_same_image(&restored, &stored.image, "after the backup");
+        }
     }
 }
 
@@ -126,8 +135,11 @@ fn chunks_in_a_retired_pack_are_new_but_can_be_restored() {
     write_tombstone(&stored, vec![pack]);
     let (repository, faults) = open_logged(root);
 
-    let restored = restore(&repository, &stored, &stored.id);
-    assert_same_image(&restored, &stored.image, "from the retired pack");
+    #[cfg(unix)]
+    {
+        let restored = restore(&repository, &stored, &stored.id);
+        assert_same_image(&restored, &stored.image, "from the retired pack");
+    }
     let is_len = |op: &Op| matches!(op, Op::Len(ObjectName::Pack(_)));
     assert!(!faults.log().iter().any(is_len));
 

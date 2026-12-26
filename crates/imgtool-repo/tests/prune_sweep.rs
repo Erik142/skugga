@@ -14,7 +14,9 @@ use imgtool_repo::{Error, Repository};
 use tempfile::TempDir;
 
 use common::fault_storage::{Faults, Op};
-use common::fixture::{back_up, create, flip, names, noise_chunks, read_chunks, store};
+#[cfg(unix)]
+use common::fixture::store;
+use common::fixture::{back_up, create, flip, names, noise_chunks, read_chunks};
 use common::hooked::open_hooked;
 use common::pruned::{
     Duplicated, age_tombstones, copy_repository, pack_ids, packs_of_chunk, prune,

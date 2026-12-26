@@ -1,9 +1,12 @@
 use std::fs;
 use std::time::Duration;
 
+#[cfg(unix)]
 use tempfile::TempDir;
 
-use super::super::{entries, tests::storage};
+#[cfg(unix)]
+use super::super::entries;
+use super::super::tests::storage;
 use super::*;
 use crate::storage::Storage;
 
