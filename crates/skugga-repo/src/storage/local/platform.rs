@@ -44,6 +44,10 @@ mod unix {
         metadata.permissions().mode() & 0o077 == 0
     }
 
+    pub(in super::super) fn remove_directory_acl(path: &Path) -> io::Result<()> {
+        skugga_os::remove_acl(&File::open(path)?)
+    }
+
     /// Makes the names of the entries durable.
     pub(in super::super) fn sync_directory(path: &Path) -> io::Result<()> {
         super::super::flush::flush(&File::open(path)?)
@@ -71,6 +75,12 @@ mod windows {
 
     pub(in super::super) fn is_owner_only(_: &Metadata) -> bool {
         false
+    }
+
+    /// Does nothing: access control lists are what controls access here. A directory could not
+    /// be opened like a file either.
+    pub(in super::super) fn remove_directory_acl(_: &Path) -> io::Result<()> {
+        Ok(())
     }
 
     /// Does nothing until it is known how names become durable here.

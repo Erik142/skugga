@@ -254,7 +254,7 @@ fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {
     }
     match builder.create(path) {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Ok(()) if owner_only => File::open(path).and_then(|it| skugga_os::remove_acl(&it)),
+        Ok(()) if owner_only => platform::remove_directory_acl(path),
         result => result,
     }
 }
