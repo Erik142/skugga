@@ -20,6 +20,10 @@ use super::{
 };
 use crate::error::{Error, StorageOp};
 
+const NOT_A_DIRECTORY: Error = Error::InvalidArgument {
+    detail: "the path of the repository is not a directory",
+};
+
 /// A repository directory on a file system.
 #[derive(Debug)]
 pub struct LocalStorage {
@@ -49,16 +53,13 @@ impl LocalStorage {
         let root = root.into();
         let entries = match fs::read_dir(&root) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                create_dir_if_absent(&root, owner_only)
-                    .map_err(|source| Error::storage(StorageOp::CreateDirectory, source))?;
+                create_root(&root, owner_only)?;
                 fs::read_dir(&root)
             }
             result => result,
         };
         let mut entries = entries.map_err(|source| match source.kind() {
-            ErrorKind::NotADirectory => Error::InvalidArgument {
-                detail: "the path of the repository is not a directory",
-            },
+            ErrorKind::NotADirectory => NOT_A_DIRECTORY,
             _ => Error::storage(StorageOp::List, source),
         })?;
         if entries.next().is_some() {
@@ -172,11 +173,15 @@ impl LocalStorage {
     ) -> io::Result<Vec<(ObjectName, Metadata)>> {
         let candidates = candidates.into_iter();
         let named = candidates.filter_map(|entry| Some((self.identify(&entry, kind)?, entry)));
-        let described = named.filter_map(|(name, entry)| match entry.metadata() {
-            // Deleted after the directory was read, which readers cannot prevent.
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            metadata => Some(name_path(metadata, &entry.path()).map(|metadata| (name, metadata))),
-        });
+        // Not `entry.metadata()`, which Windows answers from what the listing returned.
+        let described =
+            named.filter_map(|(name, entry)| match fs::symlink_metadata(entry.path()) {
+                // Deleted after the directory was read, which readers cannot prevent.
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                metadata => {
+                    Some(name_path(metadata, &entry.path()).map(|metadata| (name, metadata)))
+                }
+            });
         described.collect()
     }
 
@@ -195,6 +200,16 @@ impl LocalStorage {
         };
         (self.path(&name) == path).then_some(name)
     }
+}
+
+/// Creates the absent repository directory itself.
+fn create_root(root: &Path, owner_only: bool) -> Result<(), Error> {
+    // Windows reports a path below a file as absent.
+    if root.parent().is_some_and(Path::is_file) {
+        return Err(NOT_A_DIRECTORY);
+    }
+    create_dir_if_absent(root, owner_only)
+        .map_err(|source| Error::storage(StorageOp::CreateDirectory, source))
 }
 
 /// The entries of a directory; none if it does not exist. A link to one is refused, because what
