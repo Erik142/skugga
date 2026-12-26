@@ -69,6 +69,8 @@ fn writer_lock_provides_the_readers_lock_file() {
     let held = storage.lock(LockName::Readers, Exclusive).unwrap();
     assert!(held.is_some());
     assert!(storage.lock(LockName::Writer, Exclusive).unwrap().is_some());
+    // Windows keeps others from reading a locked file.
+    drop(held);
     assert_eq!(fs::read(&readers).unwrap(), b"content");
 }
 
@@ -157,12 +159,16 @@ fn confirm_writes_to_the_lock_file() {
     let path = dir.path().join("locks/writer");
     let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
     let mut lock = lock.unwrap().unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"");
+    // Windows keeps others from reading a locked file, but not from asking for its length.
+    let len = || fs::metadata(&path).unwrap().len();
+    assert_eq!(len(), 0);
 
     for _ in 0..2 {
         lock.confirm().unwrap();
-        assert_eq!(fs::read(&path).unwrap(), [0]);
+        assert_eq!(len(), 1);
     }
+    drop(lock);
+    assert_eq!(fs::read(&path).unwrap(), [0]);
 
     let mut unwritable: Box<dyn LockHandle> = Box::new(HeldLock(File::open(&path).unwrap()));
     unwritable.confirm().unwrap_err();
@@ -247,7 +253,13 @@ fn writer_lock_file_with_content_is_refused_and_kept() {
     // It may also grow after the lock was taken.
     fs::write(&victim, b"1").unwrap();
     let mut lock = take().unwrap().unwrap();
-    fs::write(&victim, b"12").unwrap();
+    let grown = fs::write(&victim, b"12");
+    // A lock on Windows keeps others from writing, so the file cannot grow there.
+    if cfg!(windows) {
+        grown.unwrap_err();
+        return;
+    }
+    grown.unwrap();
     assert_eq!(lock.confirm().unwrap_err().kind(), ErrorKind::InvalidData);
     assert_eq!(fs::read(&victim).unwrap(), b"12");
 }

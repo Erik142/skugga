@@ -256,6 +256,8 @@ fn reader_can_be_shared_between_threads() {
     assert_send_sync::<BlobReader<'_>>();
 }
 
+// Windows refuses to rename a directory that holds open files.
+#[cfg(unix)]
 #[test]
 fn vanished_storage_is_not_reported_as_missing() {
     let parent = tempfile::tempdir().unwrap();

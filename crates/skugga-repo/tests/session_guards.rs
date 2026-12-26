@@ -469,6 +469,8 @@ fn nothing_is_read_or_created_in_place_of_a_vanished_repository() {
     }
 }
 
+// Windows refuses to rename a directory that holds open files.
+#[cfg(unix)]
 #[test]
 fn commit_is_refused_after_the_repository_vanished() {
     for replacement in [Replacement::EmptyMountPoint, Replacement::OtherRepository] {

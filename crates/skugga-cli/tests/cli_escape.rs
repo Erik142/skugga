@@ -38,12 +38,16 @@ fn cli_escapes_control_characters() {
     assert_eq!(list.stdout.lines().count(), 1, "{list:?}");
     assert!(list.stdout.contains(ESCAPED), "{list:?}");
 
-    // The default label comes from the file name, which can hold the same.
-    let named = workspace.image(&HOSTILE.replace("title", "name"));
-    assert_clean(&workspace.run([&"backup", &named]).succeeded());
-    let list = workspace.run([&"list"]).succeeded();
-    assert_clean(&list);
-    assert_eq!(list.stdout.lines().count(), 2, "{list:?}");
+    // The default label comes from the file name, which can hold the same. Not on Windows,
+    // where no file name has control characters.
+    #[cfg(unix)]
+    {
+        let named = workspace.image(&HOSTILE.replace("title", "name"));
+        assert_clean(&workspace.run([&"backup", &named]).succeeded());
+        let list = workspace.run([&"list"]).succeeded();
+        assert_clean(&list);
+        assert_eq!(list.stdout.lines().count(), 2, "{list:?}");
+    }
 
     // Errors name the paths.
     let missing = workspace.run([&"backup", &HOSTILE]);

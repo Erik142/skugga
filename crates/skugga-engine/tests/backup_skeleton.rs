@@ -185,7 +185,11 @@ fn partition_of_several_regions_reads_back_equal() {
 #[test]
 fn device_or_directory_is_no_image() {
     let directory = TempDir::new().unwrap();
-    for path in [Path::new("/dev/null"), directory.path()] {
+    let mut not_regular = vec![directory.path()];
+    if cfg!(unix) {
+        not_regular.push(Path::new("/dev/null"));
+    }
+    for path in not_regular {
         let result = ImageFile::open(path);
         assert!(
             matches!(result, Err(Error::InvalidArgument { .. })),

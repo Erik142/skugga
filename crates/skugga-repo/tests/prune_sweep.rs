@@ -9,7 +9,9 @@ use std::path::Path;
 use skugga_format::blob::BlobType;
 use skugga_format::header::ObjectId;
 use skugga_repo::cancel::CancelToken;
-use skugga_repo::storage::{LockMode, LockName, ObjectKind, ObjectName};
+#[cfg(unix)]
+use skugga_repo::storage::{LockMode, LockName};
+use skugga_repo::storage::{ObjectKind, ObjectName};
 use skugga_repo::{Error, Repository};
 use tempfile::TempDir;
 
@@ -17,10 +19,11 @@ use common::fault_storage::{Faults, Op};
 #[cfg(unix)]
 use common::fixture::store;
 use common::fixture::{back_up, create, flip, names, noise_chunks, read_chunks};
+#[cfg(unix)]
 use common::hooked::open_hooked;
-use common::pruned::{
-    Duplicated, age_tombstones, copy_repository, pack_ids, packs_of_chunk, prune,
-};
+#[cfg(unix)]
+use common::pruned::copy_repository;
+use common::pruned::{Duplicated, age_tombstones, pack_ids, packs_of_chunk, prune};
 use common::tombstoned::{TOMBSTONE, path, write_tombstone};
 use common::verified::{open_logged, sorted};
 
@@ -293,6 +296,8 @@ fn log_of_prune(root: &Path) -> Vec<Op> {
 
 /// Another repository takes the place right before the lock for readers is taken. Its files have
 /// the same names here, so a deletion would show.
+// Windows refuses to rename a directory that holds open files.
+#[cfg(unix)]
 #[test]
 fn repository_that_was_replaced_after_the_mark_is_left_alone() {
     let it = Deletable::new();
@@ -323,6 +328,7 @@ fn repository_that_was_replaced_after_the_mark_is_left_alone() {
 }
 
 /// Copies a repository and gives the copy another configuration.
+#[cfg(unix)]
 fn replace_by_another(from: &Path, to: &Path) {
     let copy = copy_repository(from);
     let other = tempfile::tempdir().unwrap();
