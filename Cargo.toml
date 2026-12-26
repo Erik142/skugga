@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/imgtool-cli", "crates/imgtool-engine", "crates/imgtool-format", "crates/imgtool-os", "crates/imgtool-repo"]
+members = ["crates/skugga-cli", "crates/skugga-engine", "crates/skugga-format", "crates/skugga-os", "crates/skugga-repo"]
 # Built by cargo-fuzz with nightly.
 exclude = ["fuzz"]
 
@@ -12,8 +12,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-imgtool-format = { path = "crates/imgtool-format" }
-imgtool-os = { path = "crates/imgtool-os" }
+skugga-format = { path = "crates/skugga-format" }
+skugga-os = { path = "crates/skugga-os" }
 blake3 = { version = "1.8.9", default-features = false }
 # Colour is off, so usage errors carry no escape sequences of their own.
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

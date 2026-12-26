@@ -9,8 +9,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use imgtool_format::config::ChunkSize;
-use imgtool_format::header::{HEADER_LEN, ObjectId, TRAILER_LEN, seal};
+use skugga_format::config::ChunkSize;
+use skugga_format::header::{HEADER_LEN, ObjectId, TRAILER_LEN, seal};
 
 const MODE_FIX: u8 = 1;
 /// Asks `fuzz_manifest` to correct the checksums of the partition tables in the raw extents too.

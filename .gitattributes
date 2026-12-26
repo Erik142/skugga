@@ -1,2 +1,2 @@
-crates/imgtool-repo/tests/data/** binary
-crates/imgtool-engine/tests/data/ntfs/** binary
+crates/skugga-repo/tests/data/** binary
+crates/skugga-engine/tests/data/ntfs/** binary

@@ -12,11 +12,11 @@ mod ntfs;
 #[path = "common/ntfs_layout.rs"]
 mod ntfs_layout;
 
-use imgtool_engine::probe::{Allocation, UsedClusters};
-use imgtool_format::gpt::SectorSize;
 use libfuzzer_sys::fuzz_target;
 use ntfs::{Piece, Sparse};
 use ntfs_layout::{CLUSTER, LOG_RUNS, PARTS, RECORD};
+use skugga_engine::probe::{Allocation, UsedClusters};
+use skugga_format::gpt::SectorSize;
 
 const PARTITION_LEN: u64 = 1 << 40;
 /// How much of the bitmap is asked for at once.

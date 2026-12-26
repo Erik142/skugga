@@ -1,4 +1,4 @@
-# imgtool repository format, version 1.0
+# skugga repository format, version 1.0
 
 Status: approved. The format is **experimental until the end of milestone 3**; until then it may change without migration. After that, the rules in section 10 apply.
 
@@ -33,10 +33,10 @@ File names are lowercase hex of the random 128-bit object id. Readers accept onl
 
 **Synthetic figures.** They only compare the chunk sizes with each other and predict nothing about a real volume. The measurement is to be repeated on a real volume in M3, before the format freezes.
 
-The image is a GPT disk with 512-byte sectors and one 4 GiB partition of an unknown type, so all of it is stored. The partition is filled with pieces of 4 KiB to just under 4 MiB (multiples of 4 KiB; each of the ten ranges from one power of two to the next is equally likely). By number of pieces, 30 % are zeros, 30 % words from a list of 16, 30 % random bytes and 10 % copies of earlier content from a random 4 KiB position. Then 1 % of the 4 KiB blocks, chosen at random over the whole partition, are overwritten with random bytes (10,485 blocks, 41 MiB), and the image is backed up again. Random numbers come from fixed seeds. The program is `crates/imgtool-engine/examples/chunk_sizes.rs`:
+The image is a GPT disk with 512-byte sectors and one 4 GiB partition of an unknown type, so all of it is stored. The partition is filled with pieces of 4 KiB to just under 4 MiB (multiples of 4 KiB; each of the ten ranges from one power of two to the next is equally likely). By number of pieces, 30 % are zeros, 30 % words from a list of 16, 30 % random bytes and 10 % copies of earlier content from a random 4 KiB position. Then 1 % of the 4 KiB blocks, chosen at random over the whole partition, are overwritten with random bytes (10,485 blocks, 41 MiB), and the image is backed up again. Random numbers come from fixed seeds. The program is `crates/skugga-engine/examples/chunk_sizes.rs`:
 
 ```
-cargo run --release --locked -p imgtool-engine --example chunk_sizes
+cargo run --release --locked -p skugga-engine --example chunk_sizes
 ```
 
 | Chunk size | Run | New data chunks | Index bytes added | Stored bytes added (packs) | Run time |
@@ -59,7 +59,7 @@ Starts every file except lock files.
 
 | Off | Size | Field |
 |---|---|---|
-| 0 | 8 | Magic: `IMGTCONF`, `IMGTPACK`, `IMGTINDX`, `IMGTMANI`, `IMGTTOMB` |
+| 0 | 8 | Magic: `SKUGCONF`, `SKUGPACK`, `SKUGINDX`, `SKUGMANI`, `SKUGTOMB` |
 | 8 | 2 | Major version = 1 |
 | 10 | 2 | Minor version = 0 |
 | 12 | 4 | Header length = 64 |
@@ -71,11 +71,11 @@ Starts every file except lock files.
 | 56 | 4 | Compatible feature flags: unknown bits ignored |
 | 60 | 4 | Reserved |
 
-**Trailer (40 bytes)**, ends config, index, manifest and tombstone files: 32-byte BLAKE3 hash of all preceding bytes, then `IMGTEND1`. A reader verifies the trailer before interpreting the payload.
+**Trailer (40 bytes)**, ends config, index, manifest and tombstone files: 32-byte BLAKE3 hash of all preceding bytes, then `SKUGEND1`. A reader verifies the trailer before interpreting the payload.
 
-If a file ends with `IMGTEND1` and the hash does not match, it is damaged, whatever its header says: a flipped bit in the version, suite or flags must not pass for a newer format. A later format that hashes differently therefore needs another end marker.
+If a file ends with `SKUGEND1` and the hash does not match, it is damaged, whatever its header says: a flipped bit in the version, suite or flags must not pass for a newer format. A later format that hashes differently therefore needs another end marker.
 
-The same holds for packs, which have no trailer: if a pack ends with `IMGTPKE1` and its footer does not fit the file, or the footer hash does not match, it is damaged, whatever its header says. A later format with another footer therefore needs another end marker.
+The same holds for packs, which have no trailer: if a pack ends with `SKUGPKE1` and its footer does not fit the file, or the footer hash does not match, it is damaged, whatever its header says. A later format with another footer therefore needs another end marker.
 
 ## 4. Sections (config and manifest payload)
 
@@ -110,8 +110,8 @@ Known sections are written in the order of the table that defines them (section 
 
 | Type | Context string |
 |---|---|
-| 1 data | `imgtool format v1 data chunk` |
-| 2 map | `imgtool format v1 region map` |
+| 1 data | `skugga format v1 data chunk` |
+| 2 map | `skugga format v1 region map` |
 
 Separate contexts mean disk content can never be mistaken for metadata. The id covers uncompressed bytes, so changing compression does not affect deduplication.
 
@@ -154,9 +154,9 @@ Records are contiguous: the first starts at offset 64, each next one directly af
 | 12 | 4 | Reserved |
 | 16 | 8 | Total file length |
 | 24 | 32 | BLAKE3 of file header, directory and footer bytes 0 to 23 |
-| 56 | 8 | `IMGTPKE1` |
+| 56 | 8 | `SKUGPKE1` |
 
-The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers; no `imgtool` command does this yet.
+The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers; no `skugga` command does this yet.
 
 ## 7. Index file
 

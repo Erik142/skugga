@@ -1,0 +1,17 @@
+[package]
+name = "skugga-os"
+description = "The calls into the operating system that std does not offer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = { version = "0.2.192", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

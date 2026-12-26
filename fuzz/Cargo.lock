@@ -96,53 +96,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "imgtool-engine"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "imgtool-format",
- "imgtool-os",
- "imgtool-repo",
- "thiserror",
-]
-
-[[package]]
-name = "imgtool-format"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "thiserror",
- "zstd",
-]
-
-[[package]]
-name = "imgtool-fuzz"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "imgtool-engine",
- "imgtool-format",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "imgtool-os"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "imgtool-repo"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "imgtool-format",
- "imgtool-os",
- "thiserror",
-]
-
-[[package]]
 name = "jobserver"
 version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -209,6 +162,53 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "skugga-engine"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "skugga-format",
+ "skugga-os",
+ "skugga-repo",
+ "thiserror",
+]
+
+[[package]]
+name = "skugga-format"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
+name = "skugga-fuzz"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "libfuzzer-sys",
+ "skugga-engine",
+ "skugga-format",
+]
+
+[[package]]
+name = "skugga-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "skugga-repo"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "skugga-format",
+ "skugga-os",
+ "thiserror",
+]
 
 [[package]]
 name = "syn"

@@ -1,0 +1,21 @@
+[package]
+name = "skugga-repo"
+description = "Crash-safe, deduplicating backup repository"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+skugga-format.workspace = true
+skugga-os.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

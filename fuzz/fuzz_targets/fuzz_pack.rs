@@ -4,10 +4,10 @@
 
 mod common;
 
-use imgtool_format::config::ChunkSize;
-use imgtool_format::header::HEADER_LEN;
-use imgtool_format::pack::{FOOTER_LEN, PackOutline, RecordWalk, encode_tail};
 use libfuzzer_sys::fuzz_target;
+use skugga_format::config::ChunkSize;
+use skugga_format::header::HEADER_LEN;
+use skugga_format::pack::{FOOTER_LEN, PackOutline, RecordWalk, encode_tail};
 
 /// Bytes at the start of the footer that its hash covers.
 const HASHED_FOOTER_LEN: usize = 24;
@@ -34,7 +34,7 @@ fn fix_footer(pack: &mut [u8]) {
     }
     let len = pack.len() as u64;
     pack[footer_at + 16..footer_at + HASHED_FOOTER_LEN].copy_from_slice(&len.to_le_bytes());
-    pack[len as usize - 8..].copy_from_slice(b"IMGTPKE1");
+    pack[len as usize - 8..].copy_from_slice(b"SKUGPKE1");
     let directory_at = u64::from_le_bytes(*pack[footer_at..].first_chunk().expect("in the footer"));
     let Some(directory_at) = usize::try_from(directory_at)
         .ok()

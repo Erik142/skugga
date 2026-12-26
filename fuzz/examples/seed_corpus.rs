@@ -1,29 +1,29 @@
 //! Writes seed inputs for every fuzz target into `fuzz/corpus`, from the golden repository and,
 //! for the disk targets, from the test builders. The input layouts are described in the targets.
 
-#[path = "../../crates/imgtool-format/tests/support/gpt_builder.rs"]
+#[path = "../../crates/skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
-#[path = "../../crates/imgtool-engine/tests/support/ntfs_builder.rs"]
+#[path = "../../crates/skugga-engine/tests/support/ntfs_builder.rs"]
 mod ntfs_builder;
 #[path = "../fuzz_targets/common/ntfs_layout.rs"]
 mod ntfs_layout;
 #[allow(dead_code, reason = "shared with the tests")]
-#[path = "../../crates/imgtool-engine/tests/support/ntfs_log.rs"]
+#[path = "../../crates/skugga-engine/tests/support/ntfs_log.rs"]
 mod ntfs_log;
 #[allow(dead_code, reason = "shared with the tests")]
-#[path = "../../crates/imgtool-engine/tests/support/ntfs_volume.rs"]
+#[path = "../../crates/skugga-engine/tests/support/ntfs_volume.rs"]
 mod ntfs_volume;
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use imgtool_format::blob::{BlobId, BlobRecord, Encoding, RECORD_HEADER_LEN};
-use imgtool_format::config::ChunkSize;
-use imgtool_format::header::{ObjectId, TRAILER_LEN};
-use imgtool_format::manifest::{Manifest, Stream, StreamContent};
-use imgtool_format::pack::RecordWalk;
-use imgtool_format::region_map::CHUNKS_PER_REGION;
+use skugga_format::blob::{BlobId, BlobRecord, Encoding, RECORD_HEADER_LEN};
+use skugga_format::config::ChunkSize;
+use skugga_format::header::{ObjectId, TRAILER_LEN};
+use skugga_format::manifest::{Manifest, Stream, StreamContent};
+use skugga_format::pack::RecordWalk;
+use skugga_format::region_map::CHUNKS_PER_REGION;
 
 use gpt_builder::{Entry, GptImage, name as partition_name};
 use ntfs_builder::Boot;
@@ -42,7 +42,7 @@ const CHUNK_SIZE: u32 = 64 << 10;
 
 fn main() {
     let golden =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/imgtool-repo/tests/data/golden");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/skugga-repo/tests/data/golden");
     let chunk_size = ChunkSize::new(CHUNK_SIZE).expect("a valid chunk size");
 
     seed_sealed("config", &[golden.join("repo.cfg")]);

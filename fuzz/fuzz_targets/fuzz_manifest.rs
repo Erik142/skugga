@@ -8,9 +8,9 @@ mod common;
 #[path = "common/gpt.rs"]
 mod gpt;
 
-use imgtool_format::header::{HEADER_LEN, TRAILER_LEN, seal};
-use imgtool_format::manifest::Manifest;
 use libfuzzer_sys::fuzz_target;
+use skugga_format::header::{HEADER_LEN, TRAILER_LEN, seal};
+use skugga_format::manifest::Manifest;
 
 const KNOWN_TAGS: [u16; 6] = [1, 2, 3, 4, 5, 6];
 const DISK_TAG: u16 = 2;

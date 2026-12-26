@@ -1,0 +1,67 @@
+//! The results of a backup and of a restore.
+
+use std::time::Duration;
+
+use skugga_format::header::ObjectId;
+use skugga_repo::storage::ObjectName;
+
+/// What a finished backup consists of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub backup_id: ObjectId,
+    /// Bytes of the used units in all stored partitions.
+    pub used_bytes: u64,
+    /// Data blobs that this backup added.
+    pub new_chunks: u64,
+    /// References to data blobs that were stored before this backup. They were not read again,
+    /// except after [`Warning::UnusableTombstone`].
+    pub reused_chunks: u64,
+    /// Total size of the new blobs, including region maps, uncompressed.
+    pub new_raw_bytes: u64,
+    /// The same as stored.
+    pub new_stored_bytes: u64,
+    /// Until just before the commit, in whole milliseconds, as recorded in the manifest.
+    pub duration: Duration,
+    /// Bytes outside all partitions and partition tables, which are not stored.
+    pub bytes_outside_partitions: u64,
+    pub warnings: Vec<Warning>,
+}
+
+/// Something about a successful backup that the user should know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Warning {
+    /// Free space of an NTFS partition was stored too, because its allocation data cannot be
+    /// trusted.
+    AllSectorsStored {
+        partition: u32,
+        reason: &'static str,
+    },
+    /// A partition with the type of a Microsoft reserved partition was not stored, although it is
+    /// larger than one or holds a file system.
+    ReservedSkipped { partition: u32, len: u64 },
+    /// An index file of the repository cannot be used. What only it lists was stored again.
+    DamagedIndex { file: ObjectName },
+    /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged
+    /// blobs, so everything that was reused was read first.
+    UnusableTombstone { file: ObjectName },
+}
+
+/// What a finished restore did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreReport {
+    /// Bytes of the data chunks and of both partition tables. All else reads as zeros without
+    /// having been written.
+    pub written_bytes: u64,
+    /// Partitions whose content the backup does not hold. They read as zeros.
+    pub unstored: Vec<UnstoredPartition>,
+    pub duration: Duration,
+}
+
+/// A partition that a backup records without its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnstoredPartition {
+    /// Its number in the partition table.
+    pub number: u32,
+    /// Untrusted text, which can contain control characters.
+    pub name: String,
+}

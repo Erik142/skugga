@@ -21,7 +21,7 @@ Gaps filled by assumption (change them here if wrong)
 - A7 Fault model for AC-16: file bytes written after the last flush are lost or cut short; a completed rename stays. Loss of a rename is not simulated.
 - A8 NFR-01 means heap retained by the in-memory index after loading 1 000 000 entries, divided by 1 000 000.
 - A9 Target pack size and index interval (default 8 GiB) are settable through options, so tests can produce many packs and indexes. A pack size from `repo.cfg` above 1 GiB is `Corrupt`.
-- A10 No progress sink in M1 (no requirement asks for one); it arrives with `imgtool-engine` in M2.
+- A10 No progress sink in M1 (no requirement asks for one); it arrives with `skugga-engine` in M2.
 - A11 Retrying an interrupted creation needs an emptied directory (FR-02 stays strict).
 - A12 `libfuzzer-sys` in `fuzz/` counts as approved together with cargo-fuzz. Other crates: only those in architecture.md section 13 for M1.
 
@@ -55,13 +55,13 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
 - Difficulty: D3 — untrusted input parsing and the `Storage` contract every later task builds on
 - Depends on: none
-- Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `.gitignore`, `.gitattributes`, `LICENSE-MIT`, `LICENSE-APACHE`, `crates/imgtool-format/**`, `crates/imgtool-repo/**`, `fuzz/**`, `docs/format.md` (A1 only)     Must not touch: `reqs/**`
+- Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `.gitignore`, `.gitattributes`, `LICENSE-MIT`, `LICENSE-APACHE`, `crates/skugga-format/**`, `crates/skugga-repo/**`, `fuzz/**`, `docs/format.md` (A1 only)     Must not touch: `reqs/**`
 - Context: proves the whole path (workspace, zstd C build, local storage, tests, nightly fuzzing) and freezes the layout so later tasks own disjoint files. Format sections 1, 3, 4; architecture sections 2, 3.
 - Setup:
-  - Edition 2024, `rust-version = "1.91"`, `license = "MIT OR Apache-2.0"`; copyright holder "imgtool contributors". `fuzz/` is excluded from the workspace.
+  - Edition 2024, `rust-version = "1.91"`, `license = "MIT OR Apache-2.0"`; copyright holder "skugga contributors". `fuzz/` is excluded from the workspace.
   - All M1 dependencies declared now: blake3, zstd (default features off, so no legacy decoders), getrandom, thiserror; proptest and tempfile for tests. Dependencies built optimised in dev and test profiles.
   - Clippy budgets as in `~/.claude/rules/rust.md`. `#![forbid(unsafe_code)]` goes in each `lib.rs`, not in a manifest lint table (test binaries need a counting allocator).
-  - `.gitignore` covers `target/`, `.scratch/`, fuzz build output, corpus and artifacts. `.gitattributes` marks `crates/imgtool-repo/tests/data/**` binary.
+  - `.gitignore` covers `target/`, `.scratch/`, fuzz build output, corpus and artifacts. `.gitattributes` marks `crates/skugga-repo/tests/data/**` binary.
   - Module stubs, all declared: format `{error, header, section, config, blob, pack, index, tombstone, manifest, region_map}`; repo `{error, storage, repository, cancel, mem_index, pack_writer, session, commit, reader, list, rebuild}`.
   - Complete error enums for M1 (every row of the spec's Error Cases).
   - `Storage` trait in full: `create_tmp`, `publish`, `open_read`, `list` (with sizes), `len`, `remove`, `lock` (shared or exclusive, non-blocking, returning a handle that can be confirmed by writing and flushing). Object names are typed, never paths taken from file content.
@@ -75,7 +75,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] An unknown critical config section is rejected; an unknown non-critical one is skipped.
   - [ ] `repo.cfg` is published last; opening works when `tmp/`, `locks/`, `keys/` and `tombstones/` are absent.
   - [ ] `fuzz_config` (raw mode and fixed-trailer mode) builds with nightly and runs 60 s without a finding.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test create`; `cargo +nightly fuzz run fuzz_config -- -max_total_time=60`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test create`; `cargo +nightly fuzz run fuzz_config -- -max_total_time=60`
 - Gate: host    Risk/notes: first crate downloads need network; blake3 and proptest are not in the local cache.
 
 #### T-02 — Blob identity, compression and pack file layout          [x] done
@@ -84,7 +84,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
 - Difficulty: D3 — untrusted input and bounded decompression
 - Depends on: T-01
-- Files owned (may modify): `crates/imgtool-format/src/{blob,pack}.rs` and submodules under `src/{blob,pack}/`, `crates/imgtool-format/tests/blob_pack.rs`     Must not touch: other modules, `crates/imgtool-repo/**`, manifests, `lib.rs`
+- Files owned (may modify): `crates/skugga-format/src/{blob,pack}.rs` and submodules under `src/{blob,pack}/`, `crates/skugga-format/tests/blob_pack.rs`     Must not touch: other modules, `crates/skugga-repo/**`, manifests, `lib.rs`
 - Context: format sections 5, 6, 12. Pure functions over bytes; the directory entry type is reused by the index (T-05).
 - Acceptance criteria (verifiable):
   - [ ] AC-07 `blob_id_matches_golden_vectors`: fixed inputs for both types give the committed ids, and the same bytes give different ids per type.
@@ -94,7 +94,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] Data blobs from 1 byte to the chunk size and map blobs to 2 MiB are accepted; empty and one above the limit give a typed error.
   - [ ] Pack header, records, directory and footer round-trip; footer hash, total length, record ranges, overlap, 1 GiB and 2^20 limits are checked with checked arithmetic.
   - [ ] A bounded record walk (used by `fuzz_pack`) returns records or a typed error on arbitrary bytes.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test blob_pack`
+- Verification: GATE; `cargo test --locked -p skugga-format --test blob_pack`
 - Gate: host    Risk/notes: repository-level repair by record walk is not required in M1.
 
 #### T-03 — Manifest and region map layout          [x] done
@@ -103,7 +103,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
 - Difficulty: D3 — untrusted input with many cross-field rules
 - Depends on: T-01
-- Files owned (may modify): `crates/imgtool-format/src/{manifest,region_map}.rs` and submodules under `src/{manifest,region_map}/`, `crates/imgtool-format/tests/manifest_map.rs`, `docs/format.md` (A1 only)     Must not touch: other modules, `crates/imgtool-repo/**`, manifests, `lib.rs`
+- Files owned (may modify): `crates/skugga-format/src/{manifest,region_map}.rs` and submodules under `src/{manifest,region_map}/`, `crates/skugga-format/tests/manifest_map.rs`, `docs/format.md` (A1 only)     Must not touch: other modules, `crates/skugga-repo/**`, manifests, `lib.rs`
 - Context: format sections 4, 8, 9, 12. Parsing takes the repository chunk size, because region counts depend on it. Assumptions A1 and A2 apply.
 - Acceptance criteria (verifiable):
   - [ ] AC-33 `rejects_non_canonical_region_map`: an unused chunk with an id, a data chunk with no used units, and a set padding bit each give `Corrupt`.
@@ -111,7 +111,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] AC-35 `unknown_optional_section_is_skipped`: known content is returned.
   - [ ] Every section and region map round-trips to identical bytes.
   - [ ] A table rejects with `Corrupt`: unlisted enum values, non-zero reserved bytes, repeated non-repeatable section, wrong region count, stream length not a multiple of the sector size or above 64 TiB, overlapping streams, more than 512 sections or 128 streams, raw extent above 1 MiB, string above 1 KiB or not UTF-8, any overflow.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test manifest_map`
+- Verification: GATE; `cargo test --locked -p skugga-format --test manifest_map`
 - Gate: host    Risk/notes: counts are compared with remaining bytes before any buffer is reserved.
 
 #### T-04 — Fault-injecting storage and interrupted creation          [x] done
@@ -120,13 +120,13 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
 - Difficulty: D2 — test harness in known territory, but it is the oracle for every crash test
 - Depends on: T-01
-- Files owned (may modify): `crates/imgtool-repo/tests/common/{mod,fault_storage}.rs`, `crates/imgtool-repo/tests/{fault_storage,create_interrupted}.rs`     Must not touch: `src/**`
+- Files owned (may modify): `crates/skugga-repo/tests/common/{mod,fault_storage}.rs`, `crates/skugga-repo/tests/{fault_storage,create_interrupted}.rs`     Must not touch: `src/**`
 - Context: a wrapper around the real local storage (test plan section 5), built early so the writer is developed against it.
 - Acceptance criteria (verifiable):
   - [ ] AC-04 `interrupted_create_is_not_a_repository`: creation stopped after each storage step before `repo.cfg` is published gives `NotARepository`; the number of steps swept is asserted to be above zero.
   - [ ] Self-tests prove each mode takes effect: operation log in order (including flush and rename); stop after operation n; drop or cut unflushed bytes (A7); "no space" at byte n for a chosen object kind, as a real `StorageFull` error; all operations fail from step n and later recover; lock confirmation fails; a published file is truncated or altered.
   - [ ] Locks are released when the wrapped handle is dropped, also after a simulated crash.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test create_interrupted`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test fault_storage --test create_interrupted`
 - Gate: host    Risk/notes: a fault mode that silently does nothing makes later tests pass vacuously.
 
 #### T-05 — Index files, tombstones and the in-memory index          [x] done
@@ -135,14 +135,14 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
 - Difficulty: D3 — untrusted input parsing and a hard memory limit
 - Depends on: T-02
-- Files owned (may modify): `crates/imgtool-format/src/{index,tombstone}.rs`, `crates/imgtool-format/tests/index_tombstone.rs`, `crates/imgtool-repo/src/mem_index.rs` and `src/mem_index/`, `crates/imgtool-repo/tests/index_memory.rs`, `crates/imgtool-repo/tests/support/counting_alloc.rs`     Must not touch: other modules, `lib.rs`
+- Files owned (may modify): `crates/skugga-format/src/{index,tombstone}.rs`, `crates/skugga-format/tests/index_tombstone.rs`, `crates/skugga-repo/src/mem_index.rs` and `src/mem_index/`, `crates/skugga-repo/tests/index_memory.rs`, `crates/skugga-repo/tests/support/counting_alloc.rs`     Must not touch: other modules, `lib.rs`
 - Context: format sections 7, 9 (tombstone), 12. The in-memory index must answer "is this id stored", return every location of an id, and accept new entries during a session.
 - Acceptance criteria (verifiable):
   - [ ] Index and tombstone files round-trip to identical bytes; limits (256 MiB, 16 MiB, per-pack blob count, ranges inside the pack, no overlap) are checked; superseded ids are preserved.
   - [ ] NFR-01 `index_memory_per_blob`: 1 000 000 synthetic entries retain at most 64 bytes each, measured by counting allocator, both after loading from index files and after inserting as a session does.
   - [ ] An id present in two packs returns both locations; indexes named as superseded are ignored.
   - [ ] Entries for a pack that is absent or has another length can be excluded from deduplication (A6).
-- Verification: GATE; `cargo test --locked -p imgtool-format --test index_tombstone`; `cargo test --locked -p imgtool-repo --test index_memory -- --nocapture` (prints bytes per blob)
+- Verification: GATE; `cargo test --locked -p skugga-format --test index_tombstone`; `cargo test --locked -p skugga-repo --test index_memory -- --nocapture` (prints bytes per blob)
 - Gate: host    Risk/notes: see the `HashMap` risk above.
 
 #### T-06 — Write blobs, commit a manifest and read it back          [x] done
@@ -151,7 +151,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
 - Difficulty: D3 — commit ordering that all crash safety rests on, and the public API
 - Depends on: T-03, T-04, T-05
-- Files owned (may modify): `crates/imgtool-repo/src/error.rs` (add variants only), `crates/imgtool-repo/src/{session,pack_writer,commit,reader,list,cancel,repository}.rs` and their submodules, `crates/imgtool-repo/tests/{commit.rs,common/**}`     Must not touch: `crates/imgtool-format/**`, `mem_index`, `rebuild.rs`, `lib.rs`
+- Files owned (may modify): `crates/skugga-repo/src/error.rs` (add variants only), `crates/skugga-repo/src/{session,pack_writer,commit,reader,list,cancel,repository}.rs` and their submodules, `crates/skugga-repo/tests/{commit.rs,common/**}`     Must not touch: `crates/skugga-format/**`, `mem_index`, `rebuild.rs`, `lib.rs`
 - Context: architecture section 7, steps 1 to 6. Fixes the public signatures (session, put with cancel token, commit, read blob, list returning valid and damaged entries) so T-07 and T-08 can run in parallel. The report counts blobs seen, new blobs per type, raw and stored bytes added.
 - Acceptance criteria (verifiable):
   - [ ] AC-08 `stores_duplicate_blob_once`: same blob twice in one session and once in a later one gives exactly one copy in all packs and 0 new data blobs in the later report.
@@ -162,7 +162,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] BR-03 `success_requires_readback`: a pack truncated or a manifest altered before the read-back makes commit return an error (A4).
   - [ ] Writers roll over at the pack size, 1 GiB and 2^20 blobs, publish an index at the interval and at the end, split indexes above 256 MiB, and refuse a manifest above its limits.
   - [ ] After a storage error the session is ended: further calls fail and the lock is released on drop.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test commit`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test commit`
 - Gate: host    Risk/notes: the largest task. Limit checks may be tested through injected lower limits.
 
 #### T-07 — Session guards: locks, cancel, leftovers, newer minor version          [x] done
@@ -171,7 +171,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
 - Difficulty: D3 — cross-process locking and ordering against commit
 - Depends on: T-06
-- Files owned (may modify): `crates/imgtool-repo/src/{session,commit,cancel}.rs` and their submodules, `crates/imgtool-repo/src/storage.rs` and `src/storage/`, `crates/imgtool-repo/tests/session_guards.rs`     Must not touch: `reader.rs`, `list.rs`, `mem_index`, `rebuild.rs`, `tests/common/**`
+- Files owned (may modify): `crates/skugga-repo/src/{session,commit,cancel}.rs` and their submodules, `crates/skugga-repo/src/storage.rs` and `src/storage/`, `crates/skugga-repo/tests/session_guards.rs`     Must not touch: `reader.rs`, `list.rs`, `mem_index`, `rebuild.rs`, `tests/common/**`
 - Context: architecture section 7 (steps 1 and 4, locking).
 - Acceptance criteria (verifiable):
   - [ ] AC-06 `newer_minor_version_is_read_only`: with minor 1, backups can be read and starting a session gives `Unsupported`.
@@ -180,7 +180,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] AC-24 `second_writer_is_refused`: against a session in another process (the test binary re-executed), `Locked` within 1 s, and the first commits.
   - [ ] AC-25 `lost_lock_prevents_commit`: a lock handle that returns errors gives an error and no manifest.
   - [ ] `tmp/` is never touched without the writer lock.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test session_guards`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test session_guards`
 - Gate: host    Risk/notes: the child process needs a ready handshake and a timeout, and is killed on every exit path.
 
 #### T-08 — List and read in the presence of damage          [x] done
@@ -189,7 +189,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
 - Difficulty: D2 — new logic over existing verified parsers
 - Depends on: T-06
-- Files owned (may modify): `crates/imgtool-repo/src/{reader,list}.rs` and their submodules, `crates/imgtool-repo/tests/damage.rs`     Must not touch: `session.rs`, `commit.rs`, `storage*`, `tests/common/**`, `rebuild.rs`
+- Files owned (may modify): `crates/skugga-repo/src/{reader,list}.rs` and their submodules, `crates/skugga-repo/tests/damage.rs`     Must not touch: `session.rs`, `commit.rs`, `storage*`, `tests/common/**`, `rebuild.rs`
 - Context: spec "Listing, locks and recovery" and Error Cases; A5.
 - Acceptance criteria (verifiable):
   - [ ] AC-11 `corrupt_blob_is_detected` (property): any one changed byte of a record gives `Corrupt` naming the pack or the original bytes, never different bytes; a raw content byte always gives `Corrupt`.
@@ -197,7 +197,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] AC-26 `missing_pack_is_reported`: `Missing` names the deleted pack and blobs in other packs are readable.
   - [ ] A damaged index gives `Corrupt` naming it for blobs only it lists; other backups stay readable.
   - [ ] The list is sorted by creation time, ignores names outside the format's patterns, and takes the shared reader lock.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test damage`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test damage`
 - Gate: host    Risk/notes: public signatures from T-06 do not change.
 
 #### T-09 — Interruption keeps earlier backups          [x] done
@@ -206,7 +206,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
 - Difficulty: D3 — crash consistency under every failure point
 - Depends on: T-07, T-08
-- Files owned (may modify): `crates/imgtool-repo/src/{session,pack_writer,commit}.rs` and their submodules, `crates/imgtool-repo/src/storage.rs` and `src/storage/`, `crates/imgtool-repo/tests/{crash_safety.rs,process_kill.rs,common/**}`     Must not touch: `reader.rs`, `list.rs`, `rebuild.rs`, `mem_index`
+- Files owned (may modify): `crates/skugga-repo/src/{session,pack_writer,commit}.rs` and their submodules, `crates/skugga-repo/src/storage.rs` and `src/storage/`, `crates/skugga-repo/tests/{crash_safety.rs,process_kill.rs,common/**}`     Must not touch: `reader.rs`, `list.rs`, `rebuild.rs`, `mem_index`
 - Context: the point of the milestone. "Earlier backup" means full content recorded before the action and compared byte for byte after. Small pack size and index interval, so the second session publishes several packs and at least one index before commit.
 - Acceptance criteria (verifiable):
   - [ ] AC-15 `crash_at_every_step_keeps_earlier_backups`: for every n from 0 to N the earlier backup reads back identically and the second is absent or complete.
@@ -215,7 +215,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] AC-18 `full_storage_keeps_earlier_backups`: "no space" during a pack, an index and a manifest write each give `StorageFull` and an identical earlier backup.
   - [ ] AC-19 `lost_storage_keeps_earlier_backups`: failure from every step n gives `Storage` (with the operation); after recovery the earlier backup is identical and a new session commits.
   - [ ] AC-22 `reuses_indexed_packs_after_interruption`: stopped after the first index is published, the indexed blobs are not written again.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test crash_safety --test process_kill -- --nocapture`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test crash_safety --test process_kill -- --nocapture`
 - Gate: host    Risk/notes: a failure here is a protocol bug; fix it in `src`, never by narrowing the sweep.
 
 #### T-10 — Rebuild the index and read an intact duplicate          [x] done
@@ -224,13 +224,13 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P1    Size: S    Parallel group: G3
 - Difficulty: D2 — reuses the pack and index parsers and the writer lock
 - Depends on: T-07, T-08
-- Files owned (may modify): `crates/imgtool-repo/src/{rebuild,reader}.rs` and their submodules, `crates/imgtool-repo/tests/recovery.rs`     Must not touch: `session.rs`, `commit.rs`, `pack_writer.rs`, `storage*`, `tests/common/**`
+- Files owned (may modify): `crates/skugga-repo/src/{rebuild,reader}.rs` and their submodules, `crates/skugga-repo/tests/recovery.rs`     Must not touch: `session.rs`, `commit.rs`, `pack_writer.rs`, `storage*`, `tests/common/**`
 - Context: format section 7; A5.
 - Acceptance criteria (verifiable):
   - [ ] AC-27 `rebuilds_index_from_packs`: with all index files deleted, a rebuild makes every backup read back identically.
   - [ ] AC-28 `reads_intact_duplicate_copy`: a blob in two packs with one copy damaged returns the correct bytes (try both orders: damaged copy first and second).
   - [ ] Rebuild holds the writer lock, is refused on a newer minor version, honours cancel, reports unreadable packs and continues, and supersedes damaged indexes without modifying published files.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test recovery`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test recovery`
 - Gate: host    Risk/notes: none.
 
 #### T-11 — Format conformance: round trip, limits, arbitrary bytes, golden repository          [x] done
@@ -239,7 +239,7 @@ Without commits, run T-01 to T-12 in id order.
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
 - Difficulty: D2 — tests over finished parsers with an existing harness
 - Depends on: T-03, T-05, T-06
-- Files owned (may modify): `crates/imgtool-format/tests/conformance.rs`, `crates/imgtool-repo/tests/{golden.rs,alloc_limits.rs,data/**}`, `crates/imgtool-repo/tests/support/counting_alloc.rs`, `crates/imgtool-format/src/**` (fixes only)     Must not touch: `crates/imgtool-repo/src/**`, `tests/common/**`
+- Files owned (may modify): `crates/skugga-format/tests/conformance.rs`, `crates/skugga-repo/tests/{golden.rs,alloc_limits.rs,data/**}`, `crates/skugga-repo/tests/support/counting_alloc.rs`, `crates/skugga-format/src/**` (fixes only)     Must not touch: `crates/skugga-repo/src/**`, `tests/common/**`
 - Context: the cross-format criteria, one named test each.
 - Acceptance criteria (verifiable):
   - [ ] AC-29 `format_round_trip` (property): config, index, manifest, tombstone and region map encode and parse back equal.
@@ -247,7 +247,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] AC-32 `arbitrary_bytes_never_panic` (property): arbitrary bytes, and valid files changed with a corrected checksum, give a value or typed error for every parser.
   - [ ] AC-30 `golden_repository_is_readable`: the committed repository reads with the recorded content and re-encoded metadata is byte-identical. The test reads a temporary copy; regeneration is a separate ignored test, run once.
   - [ ] NFR-02 `parsing_allocation_is_bounded`: each parser stays within 4 times the file size plus 1 MiB, including hostile counts; decompression output stays within the declared raw length.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test conformance`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`; `git status --porcelain crates/imgtool-repo/tests/data` is unchanged by a test run
+- Verification: GATE; `cargo test --locked -p skugga-format --test conformance`; `cargo test --locked -p skugga-repo --test golden --test alloc_limits`; `git status --porcelain crates/skugga-repo/tests/data` is unchanged by a test run
 - Gate: host    Risk/notes: the golden repository holds small synthetic data only; git does not keep its empty directories.
 
 #### T-12 — Fuzz all M1 parsers and close the milestone          [x] done
@@ -264,7 +264,7 @@ Without commits, run T-01 to T-12 in id order.
   - [ ] Every crash found has a regression test, and its target is re-run for the full 1800 s.
   - [ ] NFR-04: after `cargo test --locked --no-run`, the full test run takes under 300 s; the figure is reported.
   - [ ] NFR-03 / NFR-06: both `lib.rs` forbid unsafe code; the format sources contain no `unsafe`, `std::fs`, `std::os`, `std::net` or OS `cfg`; no crate source names a disk or volume device path.
-- Verification: GATE; `cargo +nightly fuzz build`, then for each target `cargo +nightly fuzz run <target> -- -max_total_time=1800` (background; up to 7 in parallel on 10 cores); `time cargo test --locked`; `grep -rnE "unsafe |std::(fs|os|net)|cfg\((windows|unix|target_os)" crates/imgtool-format/src` prints nothing; `grep -rnE "/dev/|PhysicalDrive|PHYSICALDRIVE" crates/*/src` prints nothing
+- Verification: GATE; `cargo +nightly fuzz build`, then for each target `cargo +nightly fuzz run <target> -- -max_total_time=1800` (background; up to 7 in parallel on 10 cores); `time cargo test --locked`; `grep -rnE "unsafe |std::(fs|os|net)|cfg\((windows|unix|target_os)" crates/skugga-format/src` prints nothing; `grep -rnE "/dev/|PhysicalDrive|PHYSICALDRIVE" crates/*/src` prints nothing
 - Gate: host    Risk/notes: about 35 minutes of fuzzing when run in parallel.
 
 ### Traceability
@@ -346,7 +346,7 @@ Milestone 2, part 1 of 4. Design: [architecture](docs/architecture.md) (sections
 Approvals relayed for this plan: spec approved with its defaults; `ntfs-3g` may be installed only inside a throwaway `debian:bookworm` container (Q1). No commits are permitted, so all tasks run sequentially in one working tree.
 
 Gaps filled by assumption (change them here if wrong)
-- A13 The GPT parser lives in `imgtool-format`. The NTFS parser, `BlockSource` (read side, plus a memory source) and the engine `Error` live in a new crate `imgtool-engine`, which architecture section 2 adds in M2. It does not depend on `imgtool-repo` yet.
+- A13 The GPT parser lives in `skugga-format`. The NTFS parser, `BlockSource` (read side, plus a memory source) and the engine `Error` live in a new crate `skugga-engine`, which architecture section 2 adds in M2. It does not depend on `skugga-repo` yet.
 - A14 The engine `Error` has only the variants this feature needs: `InvalidArgument`, `Unsupported{what}`, `InvalidTable{table, detail}`, `Source{offset, source}`. image-backup adds the rest. Exit code 1 (BR-05) is verified there, as there is no CLI yet.
 - A15 A sector size other than 512 or 4096 given by the caller is `InvalidArgument`. With a size given, only that size is examined.
 - A16 NTFS is recognised by the OEM id `NTFS    ` and BitLocker by `-FVE-FS-`, both at offset 3 of the partition. Anything else is unknown.
@@ -370,7 +370,7 @@ Risks
 | `format/tests/conformance.rs` (`any_codes`, `any_manifest`, limit and sample builders), `manifest_map.rs`, manifest unit tests | Disk manifests need valid tables, unique entry numbers and matching counts; streams not stored need consistency 0 | T-17 |
 | `repo/tests/golden.rs`, `tests/data/golden/**` | Real GPT; the not-stored stream uses consistency 0 instead of VSS; regenerated once | T-17 |
 | `format/src/manifest/check.rs`, `manifest.rs` (module doc) | BR-04 replaces "at most two extents, inside the disk" | T-18 |
-| `format/src/lib.rs`, workspace `Cargo.toml` | Module `gpt`; member `imgtool-engine` | T-13 |
+| `format/src/lib.rs`, workspace `Cargo.toml` | Module `gpt`; member `skugga-engine` | T-13 |
 
 `repo/src/**` needs no change: the check sits in manifest parsing, which commit, read-back and list already call.
 
@@ -382,7 +382,7 @@ Risks
 - A named test that does not appear in the test output counts as a failure.
 - After T-13, no task edits a `Cargo.toml` under `crates/`, the workspace manifest or any `lib.rs`. A task that needs to stops and reports.
 - All tasks must not touch `reqs/**`, or `docs/**` unless listed as owned.
-- Paths below: `format/`, `repo/`, `engine/` mean `crates/imgtool-format/`, `crates/imgtool-repo/`, `crates/imgtool-engine/`.
+- Paths below: `format/`, `repo/`, `engine/` mean `crates/skugga-format/`, `crates/skugga-repo/`, `crates/skugga-engine/`.
 
 ### Execution order
 Walking skeleton: T-13. Parallel groups: none (one working tree). Run T-13 to T-24 in id order.
@@ -399,14 +399,14 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 - Depends on: none
 - Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `engine/**`, `format/Cargo.toml`, `format/src/lib.rs`, `format/src/gpt.rs` and `src/gpt/`, `format/tests/support/gpt_builder.rs`, `docs/architecture.md` (sections 2, 3, 6)     Must not touch: `repo/**`, `format/src/{manifest,region_map}*`, `fuzz/**`
 - Context: proves the whole path (new crate, GPT parser in `format`, engine over a byte source, test builder). The parser does no I/O: it takes bytes and says which range it needs next, so that T-18 can run it on the two raw extents alone.
-- Setup: `engine` has `#![forbid(unsafe_code)]`, depends on `imgtool-format` and `thiserror`, dev `proptest` and `zstd`. All modules declared as stubs: `{error, source, layout, probe, ntfs/{boot, record, runlist, bitmap, volume, logfile}}`.
+- Setup: `engine` has `#![forbid(unsafe_code)]`, depends on `skugga-format` and `thiserror`, dev `proptest` and `zstd`. All modules declared as stubs: `{error, source, layout, probe, ntfs/{boot, record, runlist, bitmap, volume, logfile}}`.
 - Acceptance criteria (verifiable):
   - [ ] AC-01 `reads_partitions_of_gpt_image`: three partitions with an unused entry between them give every FR-01 field as built, with the entry numbers kept.
   - [ ] AC-02 `detects_sector_size_from_gpt_position`: 512-byte and 4096-byte images, without a hint, each return their size.
   - [ ] AC-07 `returns_gpt_tables_verbatim`: with non-zero reserved bytes, both extents equal the image bytes at their offsets; the primary starts at 0 and ends with the entries, the backup runs from its entries to the end of its header.
   - [ ] CRC32 matches the published check value for `123456789` (0xCBF43926).
   - [ ] A failing source gives `Source` with the offset. A header or entry count that is out of range returns a typed error before anything is allocated.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_layout`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test gpt_layout`
 - Gate: host    Risk/notes: the builder computes its CRC32 itself (A19).
 
 #### T-14 — NTFS fixtures F1 to F6 from ntfs-3g          [x] done
@@ -424,7 +424,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] `fixtures_are_complete`: all six decompress, carry the NTFS boot signature, and have a bitmap covering the recorded cluster count.
   - [ ] Each fixture shows its property (fragment count, fill level, compressed attribute), printed by the script and reported.
   - [ ] All committed files under `tests/data/ntfs` total at most 5 MiB.
-- Verification: `tools/make-ntfs-fixtures.sh` -> exit 0 (run once); `cargo test --locked -p imgtool-engine --test ntfs_fixtures`; `du -sk crates/imgtool-engine/tests/data/ntfs` at most 5120
+- Verification: `tools/make-ntfs-fixtures.sh` -> exit 0 (run once); `cargo test --locked -p skugga-engine --test ntfs_fixtures`; `du -sk crates/skugga-engine/tests/data/ntfs` at most 5120
 - Gate: host    Risk/notes: see the FUSE risk. A rerun gives new serial numbers, so all files of one run are kept together.
 
 #### T-15 — Refuse inconsistent, ambiguous and non-GPT images          [x] done
@@ -441,7 +441,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] AC-05 `accepts_backup_gpt_before_the_end`: 1 MiB appended after the backup table is accepted.
   - [ ] AC-06 `refuses_image_without_gpt`: MBR disk, bare NTFS volume, empty file and 100 bytes each give `Unsupported` naming what was found.
   - [ ] Every `Unsupported` row of BR-05 (0 and 129 used entries, partition above 64 TiB, table above 1 MiB, length no multiple of the sector size) has a test at and above its boundary; LBA and size arithmetic is checked.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test gpt_refusals`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test gpt_refusals`
 - Gate: host    Risk/notes: each table row must fail for its own reason, not for an earlier rule.
 
 #### T-16 — Manifest records image files; "all sectors" maps have no unused unit          [x] done
@@ -457,7 +457,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] Source kind 3 requires partition style GPT, and consistency 4 on every stored stream.
   - [ ] AC-16 `rejects_unused_unit_in_all_sectors_stream`: a commit using such a map is refused and no backup appears; parsing it with the stream's shape gives `Corrupt`.
   - [ ] The golden repository still reads unchanged.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test image_source`; `cargo test --locked -p imgtool-repo --test all_sectors --test golden`; `cargo +nightly fuzz build`
+- Verification: GATE; `cargo test --locked -p skugga-format --test image_source`; `cargo test --locked -p skugga-repo --test all_sectors --test golden`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: "not stored has consistency 0" waits for T-17, because the current golden repository breaks it.
 
 #### T-17 — Move M1 test data onto real GPT tables and regenerate the golden repository          [x] done
@@ -473,7 +473,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] Streams that are not stored have consistency 0.
   - [ ] No test is removed or loosened; the limit and damage tests still fail for their stated reason.
   - [ ] The golden directory is removed and regenerated once; a later test run leaves it unchanged.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test golden -- --ignored` (once, after removing the directory); `cargo test --locked -p imgtool-repo --test golden`; `cargo test --locked -p imgtool-format`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test golden -- --ignored` (once, after removing the directory); `cargo test --locked -p skugga-repo --test golden`; `cargo test --locked -p skugga-format`
 - Gate: host    Risk/notes: regeneration replaces tracked files.
 
 #### T-18 — Reject a manifest that contradicts its partition table          [x] done
@@ -489,7 +489,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] Rows include: missing, duplicated and extra extent; primary not at offset 0; broken table CRC; wrong disk GUID; count mismatch; two streams with one entry number; each compared field; extent overlapping a stream; allocation unit below the sector size.
   - [ ] A volume manifest with any raw extent is rejected.
   - [ ] Parsing a GPT manifest with a 1 MiB table stays within 4 times the file size plus 1 MiB of heap.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test manifest_gpt`; `cargo test --locked -p imgtool-repo --test golden --test alloc_limits`
+- Verification: GATE; `cargo test --locked -p skugga-format --test manifest_gpt`; `cargo test --locked -p skugga-repo --test golden --test alloc_limits`
 - Gate: host    Risk/notes: the golden repository must pass without being regenerated again.
 
 #### T-19 — Recognise the file system of a partition          [x] done
@@ -505,7 +505,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] An NTFS boot sector returns cluster size and serial number, including the negative encodings of cluster and record size.
   - [ ] Unknown content and a partition shorter than a boot sector are unknown, not an error.
   - [ ] A read error gives `Source` with the offset in the image.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_detect`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test ntfs_detect`
 - Gate: host    Risk/notes: cluster size comes from AC-08's reference in T-20.
 
 #### T-20 — Used clusters from `$Bitmap`, read piecewise          [x] done
@@ -521,7 +521,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] AC-09 `space_after_last_cluster_is_used`: for a partition one sector and one 1 MiB longer than its volume, everything after the last whole cluster is used.
   - [ ] AC-12 `read_error_is_not_a_fallback`: a source failing while `$Bitmap` is read gives `Source` with the offset.
   - [ ] NFR-01 `allocation_memory_is_bounded`: a synthetic 64 TiB volume of 4 KiB clusters is read with at most 4 MiB peak heap (counting allocator, own test binary).
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_allocation`; `cargo test --locked -p imgtool-engine --test ntfs_memory -- --nocapture` (prints peak bytes and run time)
+- Verification: GATE; `cargo test --locked -p skugga-engine --test ntfs_allocation`; `cargo test --locked -p skugga-engine --test ntfs_memory -- --nocapture` (prints peak bytes and run time)
 - Gate: host    Risk/notes: if a fixture disagrees, fix the parser, never the reference.
 
 #### T-21 — Doubtful NTFS metadata means "all used"          [x] done
@@ -537,7 +537,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] Rows include: sector size mismatch, bad cluster size, volume above its partition, record 6 unused or failing fixup, data resident, compressed, sparse or encrypted, run outside the volume, short valid length, each of the three self-check clusters unmarked, attribute list.
   - [ ] A read error in any row stays `Source`, not a fallback.
   - [ ] F1 to F6 still give their clusters.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_doubt --test ntfs_allocation`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test ntfs_doubt --test ntfs_allocation`
 - Gate: host    Risk/notes: all checks finish before "used ranges" is returned.
 
 #### T-22 — A volume not closed cleanly is stored in full          [x] done
@@ -554,7 +554,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] An empty log is checked over its whole length in fixed-size pieces; NFR-01 still holds.
   - [ ] A read error in `$Volume` or `$LogFile` gives `Source`.
   - [ ] F1 to F6 are clean and still give their clusters.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test ntfs_clean --test ntfs_allocation --test ntfs_memory`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test ntfs_clean --test ntfs_allocation --test ntfs_memory`
 - Gate: host    Risk/notes: that Windows always leaves one of these signs is unverified until M3.
 
 #### T-23 — Arbitrary disk bytes never panic; fuzz targets for GPT and NTFS          [x] done
@@ -569,7 +569,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] AC-17 `arbitrary_disk_bytes_never_panic` (property): arbitrary bytes, and valid images with random changes and corrected checksums, give a layout, a fallback or a typed error.
   - [ ] All ten targets build; the new and changed ones run 60 s without a finding and show accepted inputs in the checksum mode.
   - [ ] Seeds for the new targets come from the test builders or fixtures.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test disk_never_panic`; `cargo +nightly fuzz build`; `cargo +nightly fuzz run <target> -- -max_total_time=60`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_never_panic`; `cargo +nightly fuzz build`; `cargo +nightly fuzz run <target> -- -max_total_time=60`
 - Gate: host    Risk/notes: every crash gets a regression test.
 
 #### T-24 — 30-minute fuzz runs and close          [x] done
@@ -586,7 +586,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
   - [ ] NFR-03: the parsers contain no `unsafe`, file access or OS `cfg`.
   - [ ] NFR-04: fixtures at most 5 MiB; `cargo test` passes offline without a container or NTFS tool; its run time is reported.
   - [ ] Linux is reported as NOT VERIFIED unless the host was used.
-- Verification: GATE; for each target `cargo +nightly fuzz run <target> -- -max_total_time=1800` (background, up to 10 in parallel); `time cargo test --locked --offline`; `grep -rnE "unsafe |std::(fs|os|net)|cfg\((windows|unix|target_os)" crates/imgtool-format/src crates/imgtool-engine/src` prints nothing; `du -sk crates/imgtool-engine/tests/data/ntfs`
+- Verification: GATE; for each target `cargo +nightly fuzz run <target> -- -max_total_time=1800` (background, up to 10 in parallel); `time cargo test --locked --offline`; `grep -rnE "unsafe |std::(fs|os|net)|cfg\((windows|unix|target_os)" crates/skugga-format/src crates/skugga-engine/src` prints nothing; `du -sk crates/skugga-engine/tests/data/ntfs`
 - Gate: host    Risk/notes: about five CPU hours of fuzzing.
 
 ### Traceability
@@ -631,7 +631,7 @@ If commits are allowed later, the manifest chain (T-16 to T-18) and the NTFS cha
 | AC-17 | T-23 |
 
 ### What the other milestone 2 specs take from this one (not planned yet)
-- [image-backup](reqs/image-backup.md): the `imgtool-engine` crate, `BlockSource` and `Error`; disk layout, raw extents and `InvalidTable`; the piecewise allocation query (region bitmaps) and fallback reasons (warnings); BitLocker detection (`EncryptedVolume`); source kind 3, consistency 4 and the all-sectors rule; F1 to F6 and the GPT builder for its AC-01.
+- [image-backup](reqs/image-backup.md): the `skugga-engine` crate, `BlockSource` and `Error`; disk layout, raw extents and `InvalidTable`; the piecewise allocation query (region bitmaps) and fallback reasons (warnings); BitLocker detection (`EncryptedVolume`); source kind 3, consistency 4 and the all-sectors rule; F1 to F6 and the GPT builder for its AC-01.
 - [image-restore](reqs/image-restore.md): BR-04 in manifest parsing (its FR-06) and the region map rules (FR-07); the raw extents as the tables to write; the GPT parser to show that an incomplete target has no valid GPT. Its AC-06 must assemble the contradicting manifest byte by byte, since `Manifest::new` now refuses to build one. Also needs image-backup.
 - [repository-maintenance](reqs/repository-maintenance.md): verify inherits BR-04 and the all-sectors rule (its FR-02); older backups with placeholder tables show up as damaged and can be forgotten; its "ten fuzz targets" are the seven of M1 and the three added here. Needs image-backup.
 
@@ -657,8 +657,8 @@ Milestone 2, part 2 of 4. Design: [architecture](docs/architecture.md) (sections
 
 Where the spec and the code do not meet (resolved by the plan; change here if wrong)
 - A20 BR-01 gives an NTFS volume without trusted data the file system NTFS and a fallback warning. `FileSystem::probe` calls an NTFS boot sector with impossible sizes `Unknown`, and `Allocation::read` returns `AllUsed` for that and for non-NTFS alike, told apart only by the reason text. Backup calls `Allocation::read` for every partition that is stored, and T-28 makes the difference a matter of type in `engine/src/probe.rs`.
-- A21 "Reused" means stored before this run. `Session::contains` also counts blobs of the running session, so T-29 adds a query to `imgtool-repo`. A reused chunk is counted each time a stream refers to such a blob. A second occurrence of a chunk that this run stored is counted neither as new nor as reused, so a first backup reports 0 reused (AC-19).
-- A22 FR-16 tells the user to run `imgtool verify`, which does not exist until [repository-maintenance](reqs/repository-maintenance.md). Until then the CLI prints the text, and the command is a usage error (exit 2).
+- A21 "Reused" means stored before this run. `Session::contains` also counts blobs of the running session, so T-29 adds a query to `skugga-repo`. A reused chunk is counted each time a stream refers to such a blob. A second occurrence of a chunk that this run stored is counted neither as new nor as reused, so a first backup reports 0 reused (AC-19).
+- A22 FR-16 tells the user to run `skugga verify`, which does not exist until [repository-maintenance](reqs/repository-maintenance.md). Until then the CLI prints the text, and the command is a usage error (exit 2).
 
 Gaps in the spec, filled by assumption
 - A23 Exit codes BR-03 does not name: `NotARepository` is 3 (missing repository data), `NotEmpty` at `init` is 2, `Unsupported` is 1. `list` with a damaged manifest prints the valid ones and exits 3; if the only damaged entries are of a newer version or unreadable, 1.
@@ -677,11 +677,11 @@ Risks
 ### Code that changes outside the new modules
 | Where | Change | Task |
 |---|---|---|
-| `engine/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock` | Engine depends on `imgtool-repo` and `crossbeam-channel` | T-25 |
+| `engine/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock` | Engine depends on `skugga-repo` and `crossbeam-channel` | T-25 |
 | `engine/src/{error,source,lib}.rs` | Remaining error variants; `BlockSource` can report that it changed | T-25 |
 | `engine/src/probe.rs`, `fuzz/fuzz_targets/**` if they match on it | A20 | T-28 |
 | `repo/src/{session,mem_index}*` | A21 | T-29 |
-| Workspace `Cargo.toml` | Member `imgtool-cli`, dependency `clap` | T-33 |
+| Workspace `Cargo.toml` | Member `skugga-cli`, dependency `clap` | T-33 |
 
 ### Definition of Done (all tasks)
 - Code formatted, linted and builds; task acceptance tests written first and passing, with exactly the test names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; docs updated; no secrets; no commits unless the user allows them.
@@ -691,8 +691,8 @@ Risks
   `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
   (T-25 and T-33 add dependencies, so their first build runs without `--locked`.)
 - A named test that does not appear in the test output counts as a failure.
-- All tasks must not touch `reqs/**`, or `docs/**` and `crates/imgtool-format/**` unless listed as owned.
-- Paths below: `repo/`, `engine/`, `cli/` mean `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+- All tasks must not touch `reqs/**`, or `docs/**` and `crates/skugga-format/**` unless listed as owned.
+- Paths below: `repo/`, `engine/`, `cli/` mean `crates/skugga-repo/`, `crates/skugga-engine/`, `crates/skugga-cli/`.
 
 ### Execution order
 Walking skeleton: T-25. Parallel groups: none; run T-25 to T-35 in id order (the engine tasks share the backup modules).
@@ -720,7 +720,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] Two unknown partitions, one with a length that is no multiple of the chunk size, read back equal to the image; content "all sectors", unit 4096, encryption unknown.
   - [ ] A device path (`/dev/null`) and a directory give `InvalidArgument` and nothing is read.
   - [ ] A source that disk-layout refuses returns that error, and no writer lock was taken.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_skeleton`; `cargo +nightly fuzz build`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_skeleton`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: manifest label and sector size come from the options; label above 1 KiB is `InvalidArgument` before a session starts.
 
 #### T-26 — Parallel pipeline with the same result for any thread count          [x] done
@@ -735,7 +735,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-10 `result_is_independent_of_thread_count`: 1, 2 and 16 workers, separate repositories: equal map ids and no data blob stored twice (with repeated chunks in the image).
   - [ ] AC-15 `failed_backup_joins_threads_and_keeps_earlier_backups`: source read error, full repository and vanished one (FaultStorage from `repo/tests/common`), each mid-run, give `Source`, `StorageFull`, `Storage` within 10 s; the earlier backup has its full content.
   - [ ] A panic-free shutdown when the writer fails while the reader waits for a buffer (1 worker, smallest pool).
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_threads --test backup_failures`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_threads --test backup_failures`
 - Gate: host    Risk/notes: scoped threads, so that no call returns before all are joined. The first error wins.
 
 #### T-27 — Store only used units of NTFS; fallback and reserved partitions          [x] done
@@ -752,7 +752,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-03 `fallback_stores_all_sectors_with_warning`: a dirty NTFS volume is stored in full with unit 4096; the report names partition and reason.
   - [ ] A chunk with no used unit is not read and is recorded as unused; unused units are zeroed before hashing.
   - [ ] No call of `within` asks for more than one region (asserted by a test).
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_content --test backup_random`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_content --test backup_random`
 - Gate: host    Risk/notes: keep the property test small enough for NFR-02.
 
 #### T-28 — Refuse BitLocker; report every warning and the bytes outside partitions          [x] done
@@ -768,7 +768,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-17 `reports_bytes_outside_partitions`: an image with 3 MiB between partitions counts them; tables and partitions are not counted.
   - [ ] An NTFS boot sector with impossible sizes is stored in full as file system NTFS, with a warning that carries the reason of `Allocation::read`. A non-NTFS partition gives no warning.
   - [ ] With one damaged index file the backup succeeds and a warning names the file.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_refusals --test backup_report --test ntfs_detect`; `cargo +nightly fuzz build`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_refusals --test backup_report --test ntfs_detect`; `cargo +nightly fuzz build`
 - Gate: host    Risk/notes: existing assertions change type only; none is dropped.
 
 #### T-29 — Second runs store only what changed          [x] done
@@ -784,7 +784,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-08 `changed_chunks_bound_new_data` (property): k changed used chunks give at most k new data and k new map blobs; the first backup keeps its content.
   - [ ] AC-09 `changes_in_free_space_store_nothing`: only unused clusters changed gives 0 new data blobs.
   - [ ] The new query is false for a blob stored by the running session and true for one committed earlier. A first backup with repeated chunks reports 0 reused; the second reports the number of its data chunk references.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test stored_before --test index_memory`; `cargo test --locked -p imgtool-engine --test backup_incremental`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test stored_before --test index_memory`; `cargo test --locked -p skugga-engine --test backup_incremental`
 - Gate: host    Risk/notes: none.
 
 #### T-30 — Cancel and progress          [x] done
@@ -799,7 +799,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-14 `cancelled_backup_leaves_no_trace_in_list`: cancel at 20 random points of the run (a source wrapper cancels after a random number of bytes, which does not depend on how often events arrive; one more row cancels on the last event before the commit). Each returns `Cancelled`, all threads have ended, the list is unchanged. The seed is printed.
   - [ ] AC-16 `progress_is_monotonic_and_rate_limited`: a run slowed to at least 1 s: bytes done never decrease, the last equals the total, no second has more than 10 events besides the final one of each phase.
   - [ ] Events carry phase, bytes done, bytes total and new bytes stored.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_cancel --test backup_progress`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_cancel --test backup_progress`
 - Gate: host    Risk/notes: an event after the commit point must not be able to turn a success into `Cancelled` (A25).
 
 #### T-31 — The source is a regular file, unchanged and never modified          [x] done
@@ -815,7 +815,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] AC-11 `refuses_source_that_is_not_a_regular_file`: `/dev/zero`, a FIFO without a writer, a socket and a directory each give `InvalidArgument` within 1 s; no session was started. Each case runs with a timeout.
   - [ ] AC-12 `changed_source_creates_no_backup`: written to during the run, and truncated: `Source` with a cause that says to unmount the image; the list is unchanged. Also an image that grew.
   - [ ] A link to a regular file is followed; a link to a device is refused.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|\bfs::" crates/imgtool-engine/src` names `image.rs` only
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_source --test backup_changed`; `grep -rnE "File::|OpenOptions|\bfs::" crates/skugga-engine/src` names `image.rs` only
 - Gate: host    Risk/notes: tests only read device nodes' metadata and never open them for writing. The socket path must be short (macOS limit of about 100 bytes); `mkfifo` is run as a command.
 
 #### T-32 — Memory stays bounded at any chunk size          [x] done
@@ -829,7 +829,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Acceptance criteria (verifiable):
   - [ ] A synthetic 4 GiB image of distinct, incompressible chunks (generated on the fly), chunk sizes 256 KiB and 4 MiB, 16 workers: peak heap at most 512 MiB plus 64 bytes per indexed blob. Peak and run time are printed.
   - [ ] Queued compressed records are part of the bound.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test backup_memory -- --nocapture`; `/usr/bin/time -l` on the built test binary, maximum resident size reported
+- Verification: GATE; `cargo test --locked -p skugga-engine --test backup_memory -- --nocapture`; `/usr/bin/time -l` on the built test binary, maximum resident size reported
 - Gate: host    Risk/notes: generate chunks by copying a block and stamping a counter, or the unoptimised test is too slow. About 4 GiB of temporary disk, removed afterwards.
 
 #### T-33 — CLI: init, backup and list          [x] done
@@ -839,14 +839,14 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Difficulty: D2 — thin binary over finished APIs
 - Depends on: T-31
 - Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `cli/**`     Must not touch: `engine/**`, `repo/**`
-- Context: binary `imgtool`, dependency `clap`, no backup logic. Inputs table of the spec. Results to stdout; progress, warnings and errors to stderr. All text from images and repositories goes through one escaping function. UTC formatting is written by hand (no new dependency).
+- Context: binary `skugga`, dependency `clap`, no backup logic. Inputs table of the spec. Results to stdout; progress, warnings and errors to stderr. All text from images and repositories goes through one escaping function. UTC formatting is written by hand (no new dependency).
 - Acceptance criteria (verifiable):
   - [ ] AC-18 `cli_init_backup_list`: `init`, `backup`, `list` each exit 0 and `list` shows the id that `backup` printed.
   - [ ] AC-21 `cli_escapes_control_characters`: a label with escape sequences and a line break; no byte below 0x20 but the list's line ends, no 0x7F and no U+0080 to U+009F. The same holds for error and warning output.
   - [ ] `list` shows id, UTC time, label, source kind and disk size, and each damaged backup with file name and cause.
   - [ ] The default label is the file name; `--sector-size` and `--chunk-size` work, and an invalid value exits 2.
   - [ ] The report shows every field of FR-12 and FR-13, with all warnings.
-- Verification: GATE; `cargo test --locked -p imgtool-cli --test cli_basic --test cli_escape`
+- Verification: GATE; `cargo test --locked -p skugga-cli --test cli_basic --test cli_escape`
 - Gate: host    Risk/notes: `clap` may need network on first build.
 
 #### T-34 — CLI: reused chunks, exit codes and damaged images          [x] done
@@ -858,11 +858,11 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
 - Files owned (may modify): `cli/**`     Must not touch: `engine/**`, `repo/**`
 - Context: BR-03, A22, A23.
 - Acceptance criteria (verifiable):
-  - [ ] AC-19 `cli_says_reused_chunks_were_not_read`: a second backup prints the number of reused chunks, that they were **not** read again, and `imgtool verify`; the first backup into a new repository prints none of it.
+  - [ ] AC-19 `cli_says_reused_chunks_were_not_read`: a second backup prints the number of reused chunks, that they were **not** read again, and `skugga verify`; the first backup into a new repository prints none of it.
   - [ ] AC-20 `cli_exit_codes`: success 0, missing image 1, unknown option 2, damaged manifest at `list` 3, locked repository 4 (the test holds a session).
   - [ ] AC-22 `cli_refuses_damaged_image`: damaged primary table, cut-off image and MBR disk exit 1, stderr names the table or the kind of disk, no pack was written.
   - [ ] An unit test maps every error variant to its code (A23).
-- Verification: GATE; `cargo test --locked -p imgtool-cli`
+- Verification: GATE; `cargo test --locked -p skugga-cli`
 - Gate: host    Risk/notes: none.
 
 #### T-35 — Chunk size measurement, documents and close          [x] done
@@ -878,7 +878,7 @@ With commits and worktrees, T-32 may run beside T-33 (disjoint files).
   - [ ] architecture.md: fake `SnapshotProvider` moves to M3; `InvalidArgument` covers sources that are not regular files; exit codes; a BitLocker partition in an image is refused.
   - [ ] NFR-02: `time cargo test --locked --offline` passes within 10 minutes on the Mac; the time is reported. Linux is reported as NOT VERIFIED unless the host was used.
   - [ ] NFR-04: only `image.rs` opens files in the engine.
-- Verification: GATE; `cargo run --release --locked -p imgtool-engine --example chunk_sizes`; `time cargo test --locked --offline`; `grep -rnE "File::|OpenOptions|\bfs::" crates/imgtool-engine/src`
+- Verification: GATE; `cargo run --release --locked -p skugga-engine --example chunk_sizes`; `time cargo test --locked --offline`; `grep -rnE "File::|OpenOptions|\bfs::" crates/skugga-engine/src`
 - Gate: host    Risk/notes: figures compare designs only (test plan section 8).
 
 ### Traceability
@@ -988,15 +988,15 @@ New modules: `engine/src/restore.rs` and `engine/src/restore/`, `engine/src/targ
 - **GATE** (run from the repository root after every task):
   `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
 - A named test that does not appear in the test output counts as a failure.
-- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/imgtool-format/**` unless listed as owned.
-- Paths below: `repo/`, `engine/`, `cli/` mean `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/skugga-format/**` unless listed as owned.
+- Paths below: `repo/`, `engine/`, `cli/` mean `crates/skugga-repo/`, `crates/skugga-engine/`, `crates/skugga-cli/`.
 
 ### Execution order
 Walking skeleton: T-36. Parallel groups: none; run T-36 to T-45 in id order (the engine tasks share the restore modules).
 Critical path: T-36 -> T-37 -> T-38 -> T-39 -> T-40 -> T-41 -> T-44 -> T-45.
 With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 
-**End-to-end tests are not part of this plan.** One task across backup, restore, verify and prune follows after [repository-maintenance](reqs/repository-maintenance.md) and is planned there. It runs the `imgtool` binary, automated with `cargo test`, on macOS and Linux.
+**End-to-end tests are not part of this plan.** One task across backup, restore, verify and prune follows after [repository-maintenance](reqs/repository-maintenance.md) and is planned there. It runs the `skugga` binary, automated with `cargo test`, on macOS and Linux.
 
 ### Tasks
 
@@ -1018,7 +1018,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] A chunk whose content has another length than the chunk is never written, whatever the index says.
   - [ ] An existing file is refused and unchanged.
   - [ ] Exit codes: `Target` 1; `IncompleteTarget` that of its cause.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_skeleton`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_skeleton`
 - Gate: host    Risk/notes: zero and unused chunks are skipped, not written.
 
 #### T-37 — The target is a private regular file, checked on its handle          [x] done
@@ -1037,7 +1037,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] AC-18 `restored_file_is_private`: with umask 022 (set by a child process) a new file has mode 0600; an overwritten one keeps its mode.
   - [ ] The link count is checked again right before discarding. A file that appears at an absent target's path after the checks is refused and unchanged.
   - [ ] A missing parent directory, and paths ending in `..` or `/`, never lead to a write elsewhere.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_target`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_target`
 - Gate: host    Risk/notes: opening for writing must not change the file. The socket path must be short; `mkfifo` is run as a command.
 
 #### T-38 — Never write into the repository          [x] done
@@ -1056,7 +1056,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] The check of the parents runs again right before an absent target is created.
   - [ ] If any identity cannot be read, the target is refused.
   - [ ] A directory whose name only starts like that of the repository is accepted.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_inside_repository`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_inside_repository`
 - Gate: host    Risk/notes: comparing with every pack costs one `stat` each, only when an existing file is overwritten.
 
 #### T-39 — Check the whole backup before the target is modified          [x] done
@@ -1075,7 +1075,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] Existence, pack length, type and raw length must hold for the **same** copy of a blob; a good second copy is enough.
   - [ ] Packs are listed once; an intact backup costs no storage call per data blob (asserted with the log of `FaultStorage`).
   - [ ] The errors of `commit` are the same as before.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test check_backup --test commit --test damage`; `cargo test --locked -p imgtool-engine --test restore_checks`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test check_backup --test commit --test damage`; `cargo test --locked -p skugga-engine --test restore_checks`
 - Gate: host    Risk/notes: `BlobReader::expect_stored` asks the storage once per blob unless the packs were confirmed. See Risks for the forged rows.
 
 #### T-40 — Tables last; an interrupted restore never looks complete          [x] done
@@ -1094,8 +1094,8 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] A failure to write or flush the tables is `IncompleteTarget` with `Target` inside.
   - [ ] The storage fails after operation *n* (`FaultStorage`): `Storage` or another typed error; the target is untouched if and only if the error is not `IncompleteTarget`.
   - [ ] The target is never deleted.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_order --test restore_interrupted`
-- Gate: host    Risk/notes: the tests look for a GPT with the parser of `imgtool-format`, not with restore code.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_order --test restore_interrupted`
+- Gate: host    Risk/notes: the tests look for a GPT with the parser of `skugga-format`, not with restore code.
 
 #### T-41 — Cancel, progress and a killed process          [x] done
 - Type: slice
@@ -1112,7 +1112,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] Progress is monotonic in each phase, ends at the total and has at most 10 events a second besides the last one of each phase.
   - [ ] A cancel after the first table write does not turn a success into `Cancelled`.
   - [ ] The tests of T-30 pass unchanged.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_cancel --test restore_progress --test restore_kill --test backup_progress`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_cancel --test restore_progress --test restore_kill --test backup_progress`
 - Gate: host    Risk/notes: an image with many partitions gives many regions to check at a small size.
 
 #### T-42 — Round trips: random images, incremental backups, sparse files          [x] done
@@ -1127,7 +1127,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] AC-02 `random_images_round_trip` (property): random layouts, bitmaps, both sector sizes and several chunk sizes; used units are equal, all else is zero.
   - [ ] AC-03 `every_incremental_backup_restores_its_own_state`: three backups of an image changed in between, each equal to its image.
   - [ ] AC-05 `restored_image_is_sparse`: 1 GiB with 1 MiB of used data takes at most 64 MiB on APFS or ext4, also over an old file that was not sparse.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_random --test restore_incremental --test restore_sparse`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_random --test restore_incremental --test restore_sparse`
 - Gate: host    Risk/notes: for AC-05 use an NTFS volume with free space, or the unoptimised test spends its time on zeros.
 
 #### T-43 — Memory of a restore is bounded          [x] done
@@ -1141,7 +1141,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Acceptance criteria (verifiable):
   - [ ] `restore_memory_is_bounded`: 4 GiB of distinct chunks at 256 KiB and 4 MiB; peak heap of the restore alone at most 512 MiB plus 64 bytes per indexed blob. Peak and run time are printed.
   - [ ] `backup_memory_is_bounded` keeps all its assertions.
-- Verification: GATE; `cargo test --locked -p imgtool-engine --test restore_memory --test backup_memory -- --nocapture`
+- Verification: GATE; `cargo test --locked -p skugga-engine --test restore_memory --test backup_memory -- --nocapture`
 - Gate: host    Risk/notes: zstd's own allocations are not counted. The files are removed afterwards.
 
 #### T-44 — CLI: restore          [x] done
@@ -1151,7 +1151,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
 - Difficulty: D2 — thin command over finished APIs
 - Depends on: T-41
 - Files owned (may modify): `cli/**`, `repo/src/list.rs`, `repo/tests/backup_prefix.rs`     Must not touch: `engine/**`, other files in `repo/src/`
-- Context: `imgtool restore <BACKUP> <TARGET> --repo <PATH> [--overwrite]`. A28, A29, A36. The lookup reads names only, no manifests; forget and verify will use it too. Report to stdout, progress and errors to stderr, all text through `escape`.
+- Context: `skugga restore <BACKUP> <TARGET> --repo <PATH> [--overwrite]`. A28, A29, A36. The lookup reads names only, no manifests; forget and verify will use it too. Report to stdout, progress and errors to stderr, all text through `escape`.
 - Acceptance criteria (verifiable):
   - [ ] AC-19 `cli_restores_by_unique_prefix`: a full id and a unique prefix succeed; 3 digits, an unknown and an ambiguous prefix exit 2 without a target. The ambiguous one lists its matches. More than 32 digits and other characters exit 2.
   - [ ] AC-20 `cli_reports_partitions_without_content`: the output names the reserved partition by number and name.
@@ -1159,7 +1159,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] An error before the first modification does not say "incomplete". An existing target without `--overwrite` exits 2, a locked repository 4.
   - [ ] The report shows bytes written, partitions without content and duration. Progress shows the phase and no "new bytes".
   - [ ] A partition name with control characters is printed escaped.
-- Verification: GATE; `cargo test --locked -p imgtool-cli`; `cargo test --locked -p imgtool-repo --test backup_prefix`
+- Verification: GATE; `cargo test --locked -p skugga-cli`; `cargo test --locked -p skugga-repo --test backup_prefix`
 - Gate: host    Risk/notes: ids are random, so the ambiguous case needs a second manifest with a chosen id.
 
 #### T-45 — Documents, inspection and close          [x] done
@@ -1174,7 +1174,7 @@ With commits and worktrees, T-44 may run beside T-42 and T-43 (disjoint files).
   - [ ] Section 4: the checks before the first write and the order of the tables. Section 9: links, existing files, several hard links and paths inside the repository are refused, by file identity (A31); systems other than Unix (A33). Section 3: `BlockTarget`. Section 6: `IncompleteTarget`.
   - [ ] NFR-02: the searches below find writes only in `target_file*` outside `#[cfg(test)]`, and no disk or volume path.
   - [ ] NFR-03: `cargo test --locked` passes on macOS and, if the host is available, on Linux with its file system named; otherwise Linux is reported as NOT VERIFIED.
-- Verification: GATE; `grep -rnE "OpenOptions|File::(create|options)|fs::(write|rename|copy|remove)|set_len" crates/imgtool-engine/src crates/imgtool-cli/src`; `grep -rnEi "/dev/(r?disk|sd|hd|vd|nvme|mapper|loop)|PhysicalDrive" crates/*/src`
+- Verification: GATE; `grep -rnE "OpenOptions|File::(create|options)|fs::(write|rename|copy|remove)|set_len" crates/skugga-engine/src crates/skugga-cli/src`; `grep -rnEi "/dev/(r?disk|sd|hd|vd|nvme|mapper|loop)|PhysicalDrive" crates/*/src`
 - Gate: host    Risk/notes: none.
 
 ### Traceability
@@ -1277,7 +1277,7 @@ Risks
 - Not verified here: file times, locks and directory flushes over SMB (M3), real power loss. Linux: NOT VERIFIED until the SSH name of the host is known (Q4).
 
 ### Code that changes outside the new modules
-New modules: `repo/src/verify.rs` and `verify/`, `repo/src/prune.rs` and `prune/`, `repo/src/tombstones.rs`, and `repo/src/removal.rs` (the only one that deletes published files, NFR-02). The CLI calls `imgtool-repo` directly.
+New modules: `repo/src/verify.rs` and `verify/`, `repo/src/prune.rs` and `prune/`, `repo/src/tombstones.rs`, and `repo/src/removal.rs` (the only one that deletes published files, NFR-02). The CLI calls `skugga-repo` directly.
 
 | Where | Change | Task |
 |---|---|---|
@@ -1300,8 +1300,8 @@ New modules: `repo/src/verify.rs` and `verify/`, `repo/src/prune.rs` and `prune/
 - **GATE** (run from the repository root after every task):
   `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
 - A named test that does not appear in the test output counts as a failure.
-- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/imgtool-format/**` unless listed as owned.
-- Paths below: `format/`, `repo/`, `engine/`, `cli/` mean `crates/imgtool-format/`, `crates/imgtool-repo/`, `crates/imgtool-engine/`, `crates/imgtool-cli/`.
+- No new dependency. All tasks must not touch `reqs/**`, or `docs/**`, `fuzz/**` and `crates/skugga-format/**` unless listed as owned.
+- Paths below: `format/`, `repo/`, `engine/`, `cli/` mean `crates/skugga-format/`, `crates/skugga-repo/`, `crates/skugga-engine/`, `crates/skugga-cli/`.
 
 ### Execution order
 Walking skeleton: T-47 (after the format change T-46). Parallel groups: none; run T-46 to T-62 in id order. Verify and forget are T-47 to T-52, prune is T-53 to T-60.
@@ -1323,29 +1323,29 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] The size limits stay inclusive, tested with distinct ids. `alloc_limits` passes with unchanged limits.
   - [ ] The golden repository is byte for byte unchanged and accepted.
   - [ ] format.md has the two rows of the spec.
-- Verification: GATE; `cargo test --locked -p imgtool-format --test index_tombstone --test conformance`; `cargo test --locked -p imgtool-repo --test alloc_limits --test golden`; `cargo +nightly fuzz run fuzz_index -- -max_total_time=60`, the same for `fuzz_tombstone`
+- Verification: GATE; `cargo test --locked -p skugga-format --test index_tombstone --test conformance`; `cargo test --locked -p skugga-repo --test alloc_limits --test golden`; `cargo +nightly fuzz run fuzz_index -- -max_total_time=60`, the same for `fuzz_tombstone`
 - Gate: host    Risk/notes: sort references or positions, do not build a set.
 
-#### T-47 — Walking skeleton: `imgtool verify` reads everything back          [x] done
+#### T-47 — Walking skeleton: `skugga verify` reads everything back          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-03, FR-04, BR-04, BR-09
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
 - Difficulty: D3 — public API, and the walk and the marks that prune will rely on
 - Depends on: T-46
 - Files owned (may modify): `repo/src/{verify,check,mem_index,reader,list,lib}.rs`, `repo/src/verify/**`, `repo/src/mem_index/**`, `repo/tests/verify_content.rs`, `repo/tests/common/**`, `cli/src/**`, `cli/tests/cli_verify.rs`     Must not touch: `repo/src/{session,pack_writer,rebuild,storage}*`, `engine/**`
-- Context: proves the path from the command to the report. A44. `backup` already prints "reused chunks were not read again: N; `imgtool verify` checks them", which was a usage error until now (A22).
+- Context: proves the path from the command to the report. A44. `backup` already prints "reused chunks were not read again: N; `skugga verify` checks them", which was a usage error until now (A22).
 - Setup:
-  - `imgtool verify --repo <PATH>`. The shared readers lock is held from before the manifests are listed until the end. Order: manifests, indexes, packs.
+  - `skugga verify --repo <PATH>`. The shared readers lock is held from before the manifests are listed until the end. Order: manifests, indexes, packs.
   - What was seen, read and found bad is one bit each per index entry, no set of ids.
   - Blobs are read pack by pack in the order of their offsets, with each pack opened once.
   - The report has the damaged objects with the affected backups, and blobs and bytes read.
 - Acceptance criteria (verifiable):
   - [ ] AC-01 `verify_reads_every_referenced_copy_once`: asserted with the read ranges in the log of `FaultStorage`; nothing unreferenced is read.
   - [ ] AC-02 `verify_finds_damage_in_reused_chunk`: pack and both backups; the CLI prints them and exits 3.
-  - [ ] After a second backup of the same image has printed its notice, `imgtool verify` on that repository exits 0 and the number of blobs read covers the reused chunks.
+  - [ ] After a second backup of the same image has printed its notice, `skugga verify` on that repository exits 0 and the number of blobs read covers the reused chunks.
   - [ ] A storage that disappears ends verify with `Storage`, not with a list of missing packs. A cancel gives `Cancelled`.
   - [ ] The tests of commit and restore pass unchanged, with the same errors.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_content --test commit --test check_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test verify_content --test commit --test check_backup`; `cargo test --locked -p skugga-cli --test cli_verify`
 - Gate: host    Risk/notes: two references to one blob can expect different lengths, so the length is checked for each reference.
 
 #### T-48 — Verify: every kind of damage, quick check, chosen backups          [x] done
@@ -1365,7 +1365,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] A repository of a newer minor version is verified.
   - [ ] An indexed pack that is gone and holds nothing referenced is a warning, exit 0; a truncated one exits 3 (A43).
   - [ ] With one chosen backup, damage to a chunk that only another one references is not reported, damage to another manifest is. An unknown or ambiguous prefix exits 2, and so does a prefix of a damaged backup.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test verify_damage --test verify_beside_backup`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test verify_damage --test verify_beside_backup`; `cargo test --locked -p skugga-cli --test cli_verify`
 - Gate: host    Risk/notes: packs that no index lists are not damage.
 
 #### T-49 — Storage: durable names, file times, and a storage that loses names          [x] done
@@ -1383,7 +1383,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] `FaultStorage` has a clock that shifts all file times, including that of the lock, and can be full for every kind of file.
   - [ ] A writer that deletes before it makes the replacement durable loses data in a test of `FaultStorage` itself.
   - [ ] All M1 crash tests pass unchanged.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test fault_storage --test crash_safety`; `cargo test --locked -p imgtool-repo --lib storage`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test fault_storage --test crash_safety`; `cargo test --locked -p skugga-repo --lib storage`
 - Gate: host    Risk/notes: `File::sync_all` on a directory is `F_FULLFSYNC` on macOS and `fsync` on Linux. `FaultStorage` may leave out the real flush, as it simulates the loss.
 
 #### T-50 — Forget backups          [x] done
@@ -1393,7 +1393,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Difficulty: D3 — the first code that deletes published files
 - Depends on: T-49
 - Files owned (may modify): `repo/src/{removal,forget,list,error,lib}.rs`, `repo/tests/forget.rs`, `engine/src/error.rs`, `cli/src/**`, `cli/tests/cli_forget.rs`     Must not touch: `repo/src/{session,commit,reader,verify,storage}*`, `engine/src/{backup,restore}*`
-- Context: `imgtool forget <BACKUP>... --repo <PATH> [--yes]`. A40, A50. Locks: writer first, then readers, both exclusive; then the repository is found present with the same id. All ids are checked before the first removal. `removal.rs` takes the held locks as arguments, so that nothing can be deleted without them.
+- Context: `skugga forget <BACKUP>... --repo <PATH> [--yes]`. A40, A50. Locks: writer first, then readers, both exclusive; then the repository is found present with the same id. All ids are checked before the first removal. `removal.rs` takes the held locks as arguments, so that nothing can be deleted without them.
 - Acceptance criteria (verifiable):
   - [ ] AC-08 `forget_deletes_only_chosen_manifests`: a listing of all other files with their bytes is unchanged.
   - [ ] AC-09 `forget_with_unknown_id_deletes_nothing`: see A40; both halves.
@@ -1403,7 +1403,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] With a session or a reader open in another process, `Locked` within 1 s (exit 4) and nothing is deleted. A newer minor version gives `Unsupported`.
   - [ ] The removal is durable before success is reported. If storage stops after operation n, for every n, only chosen manifests are missing and the others have their full content.
   - [ ] The same id given twice counts once.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test forget`; `cargo test --locked -p imgtool-cli --test cli_forget`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test forget`; `cargo test --locked -p skugga-cli --test cli_forget`
 - Gate: host    Risk/notes: the lookup for the prompt runs without the locks, so forget checks the full ids again under them.
 
 #### T-51 — Backups do not rely on packs with a tombstone          [x] done
@@ -1421,7 +1421,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] Restoring a backup whose chunks are in a pack with a tombstone works and asks the storage for no length of single packs.
   - [ ] If the storage disappears during such a check, the backup ends with `Storage` and stores nothing more.
   - [ ] The result does not depend on the number of threads (tests of T-26 pass).
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test session_tombstones --test stored_before --test parallel_put`; `cargo test --locked -p imgtool-engine --test backup_tombstones --test backup_threads --test backup_incremental`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test session_tombstones --test stored_before --test parallel_put`; `cargo test --locked -p skugga-engine --test backup_tombstones --test backup_threads --test backup_incremental`
 - Gate: host    Risk/notes: the checks run under the lock of the store, one at a time. The spec accepts that such a backup is slow.
 
 #### T-52 — `verify --retire-damaged`          [x] done
@@ -1439,7 +1439,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] A damaged tombstone is deleted only after the new ones are durable, and stays if the run was cancelled, a read failed because the storage disappeared, or an index in force is damaged. An unreadable one stays.
   - [ ] A second run writes nothing.
   - [ ] No pack, index or manifest is written or deleted. With `--quick` or a chosen backup it is a usage error. A newer minor version gives `Unsupported`.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test retire`; `cargo test --locked -p imgtool-engine --test retire_damaged`; `cargo test --locked -p imgtool-cli --test cli_verify`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test retire`; `cargo test --locked -p skugga-engine --test retire_damaged`; `cargo test --locked -p skugga-cli --test cli_verify`
 - Gate: host    Risk/notes: `process_kill.rs` shows how to hold a session open in a child process.
 
 #### T-53 — Prune: find what is live, and mark dead packs          [x] done
@@ -1459,7 +1459,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] The kept copies are the same for any order in which the storage lists its files.
   - [ ] With a session open in another process, `Locked` within 1 s and nothing changed. A newer minor version gives `Unsupported`.
   - [ ] A map is read and checked against its id; if one copy is damaged and another is intact, prune goes on.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_mark --test prune_stops`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_mark --test prune_stops`
 - Gate: host    Risk/notes: `backups` and `reader` take the readers lock; the mark uses their inner functions without a lock.
 
 #### T-54 — Prune: delete a pack only if every condition holds          [x] done
@@ -1480,7 +1480,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] Before the first deletion, `packs/`, `index/` and `manifests/` are durable, whoever wrote the files.
   - [ ] If all copies of a live blob are damaged, all packs with one stay, the backups are named, other packs are still deleted.
   - [ ] If the readers lock is held elsewhere, no pack is deleted and the report says so.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_sweep --test prune_age`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_sweep --test prune_age`
 - Gate: host    Risk/notes: the replacement for a bad kept copy is looked for in packs without a tombstone first, otherwise the pack to be deleted keeps itself alive for ever.
 
 #### T-55 — Prune: index, superseded files and tombstones after a sweep          [x] done
@@ -1499,7 +1499,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] Chain: C supersedes B, B supersedes A. At no point, also after a loss of names, is A or B in force again.
   - [ ] A tombstone stays as long as one of its packs exists. A damaged or unreadable one stays.
   - [ ] A prune with nothing to do writes no index.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_cleanup --test recovery`; `cargo test --locked -p imgtool-engine --test prune_beside_restore`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_cleanup --test recovery`; `cargo test --locked -p skugga-engine --test prune_beside_restore`
 - Gate: host    Risk/notes: the new index names every index file that it replaces **and** those that were superseded before and still exist. Index files written here have at most as many blobs as those of a session, which bounds memory.
 
 #### T-56 — Prune: repack mostly dead and retired packs          [x] done
@@ -1518,7 +1518,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] A retired pack with intact live blobs is emptied; aged, it is deleted.
   - [ ] A pack with a live blob that has no intact copy is kept, reported with its backups, and the other packs are repacked. The next prune writes no new pack.
   - [ ] After AC-17 a repeated, aged prune deletes the pack and then writes nothing more.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_repack --test prune_tombstones --test commit`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_repack --test prune_tombstones --test commit`
 - Gate: host    Risk/notes: a pack that already has a readable tombstone needs no second one.
 
 #### T-57 — Prune: interrupted at every step          [x] done
@@ -1536,7 +1536,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] AC-22 `killed_prune_keeps_backups`: 50 random moments; the seed is printed.
   - [ ] A cancel at every point at which prune asks for it gives `Cancelled` and the state of an interruption.
   - [ ] A deliberately wrong order (new index after the superseded one is deleted, in a test build of the steps or by a changed log) makes the check fail.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_order --test prune_crash --test prune_kill -- --nocapture`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_order --test prune_crash --test prune_kill -- --nocapture`
 - Gate: host    Risk/notes: small chunks and packs keep N low; split the range of n over several test functions if one takes too long.
 
 #### T-58 — Prune: concurrent use and random histories          [x] done
@@ -1553,7 +1553,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] A backup, a restore, a plain verify and a second prune start in another process before each storage call of a prune in turn: each either gets `Locked` or succeeds with the right content, and no backup loses content. A verify that succeeds is clean.
   - [ ] A reader opened before the sweep reads its whole backup after prune has ended.
   - [ ] A prune starts while a backup runs: `Locked`, and the backup commits.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_concurrent --test random_histories -- --nocapture`; `cargo test --locked -p imgtool-engine --test forget_and_prune`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_concurrent --test random_histories -- --nocapture`; `cargo test --locked -p skugga-engine --test forget_and_prune`
 - Gate: host    Risk/notes: file locks belong to an open file, so a second `Repository` in the same process counts as another holder; at least one case uses a real child process.
 
 #### T-59 — CLI: prune, dry run and rebuild-index          [x] done
@@ -1563,7 +1563,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Difficulty: D3 — makes the deletion available to users, and the dry run is a second path through it
 - Depends on: T-58
 - Files owned (may modify): `repo/src/prune.rs`, `repo/src/prune/**`, `repo/tests/prune_dry_run.rs`, `cli/**`     Must not touch: `engine/**`, other files in `repo/src/`
-- Context: `imgtool prune --repo <PATH> [--dry-run]`, `imgtool rebuild-index --repo <PATH>`. A53. The dry run makes the same decisions with the same locks and reads, and leaves out only the writes and deletions. No force option and no option for the 72 h.
+- Context: `skugga prune --repo <PATH> [--dry-run]`, `skugga rebuild-index --repo <PATH>`. A53. The dry run makes the same decisions with the same locks and reads, and leaves out only the writes and deletions. No force option and no option for the 72 h.
 - Acceptance criteria (verifiable):
   - [ ] AC-27 `dry_run_changes_nothing`: also with the scenario of T-57; apart from `locks/`.
   - [ ] AC-29 `cli_maintenance_reports`.
@@ -1571,7 +1571,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] A stopped prune names the object and the backup, with the hint of A41. Exit codes as A53 and BR-06; a repository in use exits 4.
   - [ ] A tombstone that cannot be used is reported.
   - [ ] All tests of T-57 and T-58 pass unchanged.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test prune_dry_run --test prune_crash`; `cargo test --locked -p imgtool-cli`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test prune_dry_run --test prune_crash`; `cargo test --locked -p skugga-cli`
 - Gate: host    Risk/notes: the report must not contain random ids of new files or a duration, or the two reports cannot be equal.
 
 #### T-60 — Memory of verify and prune is bounded          [x] done
@@ -1586,7 +1586,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] `maintenance_memory_is_bounded`: verify, `--retire-damaged` and prune with a sweep and a repack each stay below 512 MiB plus 72 bytes per indexed blob.
   - [ ] From 250 000 to 1 000 000 blobs, the peak grows by at most 72 bytes per blob (see Risks). Peaks and run time are printed.
   - [ ] `index_memory_per_blob` keeps its limit.
-- Verification: GATE; `cargo test --locked -p imgtool-repo --test maintenance_memory --test index_memory -- --nocapture`
+- Verification: GATE; `cargo test --locked -p skugga-repo --test maintenance_memory --test index_memory -- --nocapture`
 - Gate: host    Risk/notes: the hash table doubles at 7/8 of a power of two, so compare counts at the same fill level. Report the run time if it is above two minutes.
 
 #### T-61 — Documents, inspection and the last fuzz run          [x] done
@@ -1604,7 +1604,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
 - Verification: GATE; `grep -rnE "\bremove\(|remove_file|remove_dir" crates/*/src`; `cargo +nightly fuzz run <target> -- -max_total_time=1800` for each target
 - Gate: host    Risk/notes: a finding is fixed with `@debugger` and a regression test, and restarts the run for that parser.
 
-#### T-62 — End-to-end tests of the `imgtool` binary; close milestone 2          [x] done
+#### T-62 — End-to-end tests of the `skugga` binary; close milestone 2          [x] done
 - Type: slice
 - Requirements: FR-01, FR-08, FR-10, FR-17, FR-24, NFR-03; FR-16 of image-backup; FR-01 of image-restore
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1617,7 +1617,7 @@ With commits and worktrees, T-60 may run beside T-59 (disjoint files), unless it
   - [ ] `damage_is_found_retired_and_repaired`: a changed byte; `verify` exits 3 and names the backups; `--retire-damaged`, `backup` and `restore` give the image again.
   - [ ] `commands_respect_each_other`: with a lock held, each command exits 4 or runs, as in BR-04.
   - [ ] The whole test suite passes on macOS arm64 and, if the host is available, on Linux with its file system named; otherwise Linux is reported as NOT VERIFIED.
-- Verification: GATE; `cargo test --locked -p imgtool-cli --test end_to_end`; `cargo test --locked` on both systems
+- Verification: GATE; `cargo test --locked -p skugga-cli --test end_to_end`; `cargo test --locked` on both systems
 - Gate: host    Risk/notes: a bug found here is fixed in the crate concerned with a test there. A change to a parser repeats the fuzz run of T-61.
 
 ### Traceability
@@ -1688,9 +1688,9 @@ dispatches: implementer 6 (T-46 to T-48, T-49 to T-52, T-53 to T-58, T-59 to T-6
 gate reds: 2 (flaky test, function length) | escalations: none | review findings: 1 high and 2 medium (security), 2 majors (code), 2 medium test findings (QA), all fixed and re-reviewed
 spec rounds: 2 (prune may retire a pack with a bad copy) | tokens: n/a
 
-Fuzzing: all ten targets ran 1801 s each with exit 0 on the tree committed as 62225b9. The fix commit a2a5203 changed accessors in imgtool-format, no parser.
+Fuzzing: all ten targets ran 1801 s each with exit 0 on the tree committed as 62225b9. The fix commit a2a5203 changed accessors in skugga-format, no parser.
 
-Verification: full suite green on macOS arm64 (659 tests) and Linux arm64 in a container (657). After the last split of one end-to-end test, only the imgtool-cli tests were rerun.
+Verification: full suite green on macOS arm64 (659 tests) and Linux arm64 in a container (657). After the last split of one end-to-end test, only the skugga-cli tests were rerun.
 
 Open, not fixed:
 - One leftover in `tmp/` that cannot be removed blocks prune and every backup.
@@ -1715,7 +1715,7 @@ Still open:
 - M3: rename retry on a Windows sharing violation; directory flush on Windows, without which prune and forget lack their ordering there.
 - Later: read-back after restore; empty-file identity on FAT and exFAT; repeated blob ids cost quadratic time.
 
-RESTORE-2 (inherited macOS ACL) and STORE-4 (`F_FULLFSYNC` fallback) were fixed afterwards in `imgtool-os`, which uses `libc` (approved).
+RESTORE-2 (inherited macOS ACL) and STORE-4 (`F_FULLFSYNC` fallback) were fixed afterwards in `skugga-os`, which uses `libc` (approved).
 
 Not verified: Windows, Linux (after these fixes), SMB (also the `fsync` fallback), real power loss.
 

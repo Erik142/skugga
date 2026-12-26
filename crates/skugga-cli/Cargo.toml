@@ -1,0 +1,25 @@
+[package]
+name = "skugga-cli"
+description = "Command line interface of skugga"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "skugga"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+skugga-engine = { path = "../skugga-engine" }
+skugga-format.workspace = true
+skugga-repo = { path = "../skugga-repo" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

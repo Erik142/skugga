@@ -3,8 +3,8 @@
 
 mod common;
 
-use imgtool_format::index::Index;
 use libfuzzer_sys::fuzz_target;
+use skugga_format::index::Index;
 
 fuzz_target!(|input: &[u8]| {
     let Some((mode, file)) = common::sealed_input(input) else {

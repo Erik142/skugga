@@ -5,10 +5,8 @@
 
 mod common;
 
-use imgtool_format::region_map::{
-    AllocationUnit, CHUNKS_PER_REGION, Chunk, RegionMap, RegionShape,
-};
 use libfuzzer_sys::fuzz_target;
+use skugga_format::region_map::{AllocationUnit, CHUNKS_PER_REGION, Chunk, RegionMap, RegionShape};
 
 const ALL_SECTORS: u8 = 0x80;
 

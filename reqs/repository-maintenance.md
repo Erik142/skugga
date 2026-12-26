@@ -57,7 +57,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 - FR-24 [Must]: Prune shall report bytes freed, bytes waiting, and that waiting packs need another prune after 72 hours.
 - FR-28 [Must]: Prune shall follow the order of BR-08 and make each step durable before the next one starts.
 - FR-25 [Should]: Where a dry run is requested, prune shall report what it would do without changing the repository.
-- FR-26 [Should]: `imgtool rebuild-index` shall run the rebuild of milestone 1 and print its report.
+- FR-26 [Should]: `skugga rebuild-index` shall run the rebuild of milestone 1 and print its report.
 - FR-27 [Won't, part 2]: Rules such as "keep the last 7".
 
 ### Business Rules
@@ -172,7 +172,7 @@ One criterion = one test. "Aged" = the tombstone's file time was set back by 72 
 
 ### Non-Functional Requirements
 - NFR-01: Verify and prune use at most 512 MiB plus 72 bytes per indexed blob of heap memory. A set of 32-byte ids would not fit.
-- NFR-02: All deletions of published files are in one module of `imgtool-repo`.
+- NFR-02: All deletions of published files are in one module of `skugga-repo`.
 - NFR-03: At the end of milestone 2, all ten fuzz targets have run 30 minutes without a finding since the last change to a parser, and all tests pass on macOS arm64 and Linux.
 
 ### Verification

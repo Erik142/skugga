@@ -1,5 +1,5 @@
 [package]
-name = "imgtool-fuzz"
+name = "skugga-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -11,8 +11,8 @@ cargo-fuzz = true
 [dependencies]
 blake3 = { version = "1.8.9", default-features = false }
 libfuzzer-sys = "0.4.13"
-imgtool-engine = { path = "../crates/imgtool-engine" }
-imgtool-format = { path = "../crates/imgtool-format" }
+skugga-engine = { path = "../crates/skugga-engine" }
+skugga-format = { path = "../crates/skugga-format" }
 
 [[bin]]
 name = "fuzz_config"

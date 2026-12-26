@@ -37,10 +37,10 @@ Terms: *chunk*, *region*, *blob*, *session* as in [repository-core](repository-c
 - FR-13 [Should]: The report shall state how many bytes lie outside all partitions and tables, which are not stored.
 
 **CLI**
-- FR-14 [Must]: `imgtool init` shall create a repository.
-- FR-15 [Must]: `imgtool backup` shall back up an image and print the backup id and the report.
+- FR-14 [Must]: `skugga init` shall create a repository.
+- FR-15 [Must]: `skugga backup` shall back up an image and print the backup id and the report.
 - FR-16 [Must]: When a backup reused chunks, the CLI shall state their number, that they were **not** read again, and the `verify` command that does so.
-- FR-17 [Must]: `imgtool list` shall print each backup's id, creation time in UTC, label, source kind and disk size, and each damaged one with its file name and cause.
+- FR-17 [Must]: `skugga list` shall print each backup's id, creation time in UTC, label, source kind and disk size, and each damaged one with its file name and cause.
 - FR-18 [Must]: The CLI shall use the exit codes of BR-03.
 - FR-19 [Must]: The CLI shall print control characters, invisible characters and bidirectional formatting characters from images or repositories only in escaped form.
 - FR-20 [Should]: The project shall record measurements for chunk sizes of 64 KiB, 256 KiB and 1 MiB (NFR-03).
@@ -118,7 +118,7 @@ One criterion = one test. "Content of a backup" is read by a test helper that us
 
 **CLI** (each runs the built program)
 - AC-18 `cli_init_backup_list` (FR-14, FR-15, FR-17): Given an empty directory and an image, When `init`, `backup` and `list` run, Then each exits with 0 And `list` shows the id that `backup` printed.
-- AC-19 `cli_says_reused_chunks_were_not_read` (FR-16): Given a second backup of the same image, When it finishes, Then the output has the number of reused chunks, the statement that they were not read again and `imgtool verify` And the first backup into a new repository prints no such statement.
+- AC-19 `cli_says_reused_chunks_were_not_read` (FR-16): Given a second backup of the same image, When it finishes, Then the output has the number of reused chunks, the statement that they were not read again and `skugga verify` And the first backup into a new repository prints no such statement.
 - AC-20 `cli_exit_codes` (FR-18): Given a success, a missing image, an unknown option, a damaged manifest at `list` and a locked repository, When run, Then the codes are 0, 1, 2, 3 and 4.
 - AC-21 `cli_escapes_control_characters` (FR-19): Given a label with escape sequences and a line break, When listed, Then no byte below 0x20 other than the line ends of the list, and neither 0x7F nor U+0080 to U+009F, is printed.
 - AC-22 `cli_refuses_damaged_image` (FR-18): Given an image with a damaged primary table, one that is cut off, and an MBR disk, When backed up, Then the exit code is 1, standard error names the table or the kind of disk, or, for an image whose length is no multiple of the sector size, says that the image is not supported, And no pack was written.
@@ -136,7 +136,7 @@ One criterion = one test. "Content of a backup" is read by a test helper that us
 | FR-20, NFR-03 | Demonstration: table in the docs |
 | NFR-01 | Test with a counting allocator |
 | NFR-02 | Test run on both systems; a system that was not used is NOT VERIFIED |
-| NFR-04 | Inspection (search for file opening in `imgtool-engine`) |
+| NFR-04 | Inspection (search for file opening in `skugga-engine`) |
 
 ### Required document changes
 - **architecture.md** section 3: the fake `SnapshotProvider` moves from M2 to M3, since nothing in M2 uses it. Section 6: `InvalidArgument` covers sources that are not regular files; exit codes are added. Section 11: a BitLocker partition in an image is refused.

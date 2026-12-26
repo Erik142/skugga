@@ -8,7 +8,7 @@ A backup must know which partitions a disk has and which parts of them hold data
 
 Milestone 2, part 1 of 4. Followed by [image-backup](image-backup.md), [image-restore](image-restore.md) and [repository-maintenance](repository-maintenance.md).
 
-Constraints: pure Rust, no `unsafe`; no dependency beyond [architecture section 13](../docs/architecture.md). [format.md section 8](../docs/format.md) makes contradicting partition data a reason to reject the *manifest*, so the check belongs to manifest parsing itself, where no caller can skip it. The GPT parser must therefore be usable from `imgtool-format`. Where the NTFS parser lives is left to the plan.
+Constraints: pure Rust, no `unsafe`; no dependency beyond [architecture section 13](../docs/architecture.md). [format.md section 8](../docs/format.md) makes contradicting partition data a reason to reject the *manifest*, so the check belongs to manifest parsing itself, where no caller can skip it. The GPT parser must therefore be usable from `skugga-format`. Where the NTFS parser lives is left to the plan.
 
 Terms: *cluster* = NTFS allocation unit. *Used* = must be stored. *Fallback* = the whole partition is treated as used and the reason is reported. *Table* = protective MBR, GPT header and entries.
 

@@ -1,4 +1,4 @@
-# imgtool engine architecture (part 1)
+# skugga engine architecture (part 1)
 
 Status: approved. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
 
@@ -32,17 +32,17 @@ The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing h
 
 ```
 crates/
-  imgtool-format    byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
-  imgtool-os        the calls std does not offer (macOS fsync fallback, ACL removal). The only unsafe
-  imgtool-repo      Storage trait, packs, index, commit, locks, (M2) prune
-  imgtool-engine    traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
-  imgtool-windows   VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
-  imgtool-cli       thin binary, no backup logic
+  skugga-format     byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
+  skugga-os         the calls std does not offer (macOS fsync fallback, ACL removal). The only unsafe
+  skugga-repo       Storage trait, packs, index, commit, locks, (M2) prune
+  skugga-engine     traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
+  skugga-windows    VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
+  skugga-cli        thin binary, no backup logic
 fuzz/               cargo-fuzz targets
 tools/              VM harness and WinPE build scripts
 ```
 
-Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `imgtool-windows`.
+Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
 
 ## 3. Traits (signatures are indicative)
 
@@ -134,7 +134,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 
 ## 7. Repository commit protocol
 
-Files are immutable once published. Only forget and prune delete them, and `verify --retire-damaged` deletes damaged tombstones (section 8). All of that is in one module, `removal.rs` in `imgtool-repo`.
+Files are immutable once published. Only forget and prune delete them, and `verify --retire-damaged` deletes damaged tombstones (section 8). All of that is in one module, `removal.rs` in `skugga-repo`.
 
 1. Read `repo.cfg` again and require the same repository id, before anything is created. Take the exclusive lock on `locks/writer`. Remove leftovers in `tmp/`. Load the index files and tombstones.
 2. For each pack: write `tmp/<id>`, flush, close, rename to its final name.
@@ -268,7 +268,7 @@ The restore tool must eventually write real disks, but never on a development ma
 | `--features physical-writes` (release builds for target machines) | The above, or a physical disk after the runtime checks below |
 
 Runtime checks for a physical disk, all required:
-1. No development marker (`%ProgramData%\imgtool\NO-PHYSICAL-WRITES`) on the running system. The harness creates it in every development VM.
+1. No development marker (`%ProgramData%\skugga\NO-PHYSICAL-WRITES`) on the running system. The harness creates it in every development VM.
 2. Not the disk holding the running Windows, its page file, its EFI partition, the source, or the repository.
 3. The user has typed the target's serial number (or its size and model if it has none). There is no `--yes` for this.
 4. Identity re-read from the open handle still matches what the user confirmed.
@@ -309,7 +309,7 @@ Requester: backup context (non-persistent, so Windows removes the snapshot when 
 
 ## 12. WinPE restore medium (M6)
 
-- `imgtool.exe` is built with a static C runtime so WinPE needs no extra packages.
+- `skugga.exe` is built with a static C runtime so WinPE needs no extra packages.
 - A script builds an ISO or USB from the user's own Windows ADK and WinPE add-on (a separate download **[V]**). We ship the script, not a WinPE image; Microsoft's redistribution terms are **[U]**.
 - Boot -> `wpeinit` -> prompt for repository (USB disk, or share with credentials typed at the prompt, never stored) -> list backups -> choose target -> guard -> restore.
 - WinPE restarts after 240 hours of use **[V]**; not a practical limit.

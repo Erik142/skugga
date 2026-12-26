@@ -8,10 +8,10 @@ mod common;
 #[path = "common/gpt.rs"]
 mod gpt;
 
-use imgtool_engine::layout::DiskLayout;
-use imgtool_engine::source::MemorySource;
-use imgtool_format::gpt::{DiskSize, Gpt};
 use libfuzzer_sys::fuzz_target;
+use skugga_engine::layout::DiskLayout;
+use skugga_engine::source::MemorySource;
+use skugga_format::gpt::{DiskSize, Gpt};
 
 fuzz_target!(|input: &[u8]| {
     let Some((&mode, bytes)) = input.split_first() else {

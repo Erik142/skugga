@@ -129,7 +129,7 @@ One criterion = one test. "Earlier backup" means a committed backup whose full c
 ### Non-Functional Requirements
 - NFR-01: The index uses at most 64 bytes of memory per blob, measured with 1 000 000 synthetic entries.
 - NFR-02: Parsing a file never allocates more than 4 times the file's size plus 1 MiB; decompression never exceeds the declared raw length plus the decoder's own state.
-- NFR-03: `imgtool-format` contains no `unsafe`, file access or OS-specific code.
+- NFR-03: `skugga-format` contains no `unsafe`, file access or OS-specific code.
 - NFR-04: All milestone 1 tests except fuzzing finish within 5 minutes on the development Mac.
 - NFR-05: Each milestone 1 fuzz target runs 30 minutes without a finding.
 - NFR-06: No code in milestone 1 opens a disk or volume device.

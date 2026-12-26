@@ -1,6 +1,6 @@
 //! Corrects the checksums of partition tables, so that the fuzzer gets past them.
 
-#[path = "../../../crates/imgtool-format/tests/support/gpt_builder.rs"]
+#[path = "../../../crates/skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 
 use gpt_builder::{ENTRIES_CRC, ENTRIES_LBA, ENTRY_COUNT, ENTRY_SIZE, crc32, put, seal_header};

@@ -8,10 +8,10 @@ mod common;
 #[path = "common/ntfs.rs"]
 mod ntfs;
 
-use imgtool_engine::probe::{Allocation, FileSystem};
-use imgtool_format::gpt::SectorSize;
 use libfuzzer_sys::fuzz_target;
 use ntfs::{Piece, Sparse};
+use skugga_engine::probe::{Allocation, FileSystem};
+use skugga_format::gpt::SectorSize;
 
 /// Large enough for any size that a volume states in practice.
 const PARTITION_LEN: u64 = 1 << 50;

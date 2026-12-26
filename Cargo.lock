@@ -253,62 +253,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "imgtool-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "imgtool-engine",
- "imgtool-format",
- "imgtool-repo",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "imgtool-engine"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "imgtool-format",
- "imgtool-os",
- "imgtool-repo",
- "proptest",
- "tempfile",
- "thiserror",
- "zstd",
-]
-
-[[package]]
-name = "imgtool-format"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "proptest",
- "thiserror",
- "zstd",
-]
-
-[[package]]
-name = "imgtool-os"
-version = "0.1.0"
-dependencies = [
- "libc",
- "tempfile",
-]
-
-[[package]]
-name = "imgtool-repo"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "imgtool-format",
- "imgtool-os",
- "proptest",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -503,6 +447,62 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "skugga-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "skugga-engine",
+ "skugga-format",
+ "skugga-repo",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "skugga-engine"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "proptest",
+ "skugga-format",
+ "skugga-os",
+ "skugga-repo",
+ "tempfile",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
+name = "skugga-format"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
+name = "skugga-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "skugga-repo"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "proptest",
+ "skugga-format",
+ "skugga-os",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "syn"

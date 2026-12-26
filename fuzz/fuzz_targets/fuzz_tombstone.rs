@@ -3,8 +3,8 @@
 
 mod common;
 
-use imgtool_format::tombstone::Tombstone;
 use libfuzzer_sys::fuzz_target;
+use skugga_format::tombstone::Tombstone;
 
 fuzz_target!(|input: &[u8]| {
     let Some((mode, file)) = common::sealed_input(input) else {

@@ -6,9 +6,9 @@
 
 mod common;
 
-use imgtool_format::blob::{Blob, BlobRecord, BlobType, RECORD_HEADER_LEN};
-use imgtool_format::config::ChunkSize;
 use libfuzzer_sys::fuzz_target;
+use skugga_format::blob::{Blob, BlobRecord, BlobType, RECORD_HEADER_LEN};
+use skugga_format::config::ChunkSize;
 
 const ZSTD: u8 = 1;
 /// Outside the bits of the chunk size.

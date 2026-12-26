@@ -46,7 +46,7 @@ Terms: *target* = the image file being written. *Tables* = the raw extents with 
 - FR-17 [Must]: On Unix, the system shall create the target with access for its owner only.
 
 **CLI**
-- FR-18 [Must]: `imgtool restore` shall accept a full backup id or a unique prefix of at least 4 hex digits.
+- FR-18 [Must]: `skugga restore` shall accept a full backup id or a unique prefix of at least 4 hex digits.
 - FR-19 [Must]: The report shall list partitions recorded without content.
 - FR-20 [Must]: The system shall report progress and accept a cancel as a backup does.
 

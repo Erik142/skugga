@@ -5,8 +5,8 @@ set -euo pipefail
 
 readonly MAX_KIB=5120
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-target=$here/../crates/imgtool-engine/tests/data/ntfs
-container=imgtool-ntfs-fixtures-$$
+target=$here/../crates/skugga-engine/tests/data/ntfs
+container=skugga-ntfs-fixtures-$$
 output=$(mktemp -d)
 
 cleanup() {

@@ -3,8 +3,8 @@
 
 mod common;
 
-use imgtool_format::config::Config;
 use libfuzzer_sys::fuzz_target;
+use skugga_format::config::Config;
 
 const CONFIG_TAG: u16 = 100;
 

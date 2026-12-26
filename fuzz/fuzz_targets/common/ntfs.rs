@@ -4,8 +4,8 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 
-use imgtool_engine::Error;
-use imgtool_engine::source::{BlockSource, Provenance};
+use skugga_engine::Error;
+use skugga_engine::source::{BlockSource, Provenance};
 
 /// Bytes at a position of the source.
 pub struct Piece<'a> {

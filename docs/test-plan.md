@@ -1,4 +1,4 @@
-# imgtool test plan (part 1)
+# skugga test plan (part 1)
 
 Status: approved. Rule for every milestone report: a check that did not run is listed as **NOT VERIFIED**, never as passed.
 
@@ -95,7 +95,7 @@ Samba on the Linux host stands in for TrueNAS. A final manual run against the re
 | 5 Clone | Round trip; second clone writes only differing chunks (counted); target altered between runs is repaired; interruption; boot | T1, T4, T5 | Clone boots; write count as expected |
 | 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network | T5 | End-to-end recovery without Windows |
 
-NTFS test images for M2 are committed under `crates/imgtool-engine/tests/data/ntfs`, each with its `$Bitmap` and a record of cluster size, cluster count and serial number. `tools/make-ntfs-fixtures.sh` made them with ntfs-3g in a throwaway Debian container; the tests need neither. Volumes formatted by Windows follow in M3.
+NTFS test images for M2 are committed under `crates/skugga-engine/tests/data/ntfs`, each with its `$Bitmap` and a record of cluster size, cluster count and serial number. `tools/make-ntfs-fixtures.sh` made them with ntfs-3g in a throwaway Debian container; the tests need neither. Volumes formatted by Windows follow in M3.
 
 ## 8. What this plan cannot prove
 
