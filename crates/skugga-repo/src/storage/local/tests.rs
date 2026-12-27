@@ -237,6 +237,41 @@ fn file_deleted_while_listing_is_left_out() {
     assert!(listed.unwrap().is_empty());
 }
 
+/// Windows also reports a lost share as "not found", which must not shorten a listing.
+#[test]
+fn only_an_absent_file_counts_as_deleted_while_listing() {
+    // `ENOENT` and `ERROR_FILE_NOT_FOUND`.
+    assert!(is_absent(&io::Error::from_raw_os_error(2)));
+    assert!(!is_absent(&io::Error::from(ErrorKind::NotFound)));
+    // `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_NETPATH` and `ERROR_BAD_NET_NAME`.
+    #[cfg(windows)]
+    for code in [3, 53, 67] {
+        assert!(!is_absent(&io::Error::from_raw_os_error(code)), "{code}");
+    }
+}
+
+#[test]
+fn only_an_absent_directory_lists_as_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(entries(&dir.path().join("absent")).unwrap().is_empty());
+    // Windows reports this one like a path on a share that is gone.
+    #[cfg(windows)]
+    entries(&dir.path().join("absent/below")).unwrap_err();
+}
+
+#[test]
+fn a_repository_far_below_a_file_is_not_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    put(&dir, "file");
+
+    let created = create_root(&dir.path().join("file/a/b"), false);
+
+    assert!(
+        matches!(created, Err(Error::InvalidArgument { .. })),
+        "{created:?}"
+    );
+}
+
 /// Fails if a change drops or misroutes a flush, which nothing else would notice.
 #[cfg(unix)]
 #[test]

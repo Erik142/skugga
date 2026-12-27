@@ -177,7 +177,7 @@ impl LocalStorage {
         let described =
             named.filter_map(|(name, entry)| match fs::symlink_metadata(entry.path()) {
                 // Deleted after the directory was read, which readers cannot prevent.
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) if is_absent(&error) => None,
                 metadata => {
                     Some(name_path(metadata, &entry.path()).map(|metadata| (name, metadata)))
                 }
@@ -202,10 +202,16 @@ impl LocalStorage {
     }
 }
 
+/// Whether this one entry is gone, and not the share or directory around it.
+fn is_absent(error: &io::Error) -> bool {
+    // `ENOENT` and `ERROR_FILE_NOT_FOUND`. `ErrorKind::NotFound` is wider on Windows.
+    error.raw_os_error() == Some(2)
+}
+
 /// Creates the absent repository directory itself.
 fn create_root(root: &Path, owner_only: bool) -> Result<(), Error> {
     // Windows reports a path below a file as absent.
-    if root.parent().is_some_and(Path::is_file) {
+    if root.ancestors().skip(1).any(Path::is_file) {
         return Err(NOT_A_DIRECTORY);
     }
     create_dir_if_absent(root, owner_only)
@@ -215,13 +221,16 @@ fn create_root(root: &Path, owner_only: bool) -> Result<(), Error> {
 /// The entries of a directory; none if it does not exist. A link to one is refused, because what
 /// is found can be deleted.
 fn entries(directory: &Path) -> io::Result<Vec<DirEntry>> {
-    if !is_directory(directory)? {
-        return Ok(Vec::new());
-    }
-    match fs::read_dir(directory) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        result => name_path(result.and_then(Iterator::collect), directory),
-    }
+    match fs::symlink_metadata(directory) {
+        Err(error) if is_absent(&error) => return Ok(Vec::new()),
+        // Refuses whatever else is there.
+        _ => is_directory(directory)?,
+    };
+    // Nothing removes directories, so every error here is one of the storage.
+    name_path(
+        fs::read_dir(directory).and_then(Iterator::collect),
+        directory,
+    )
 }
 
 /// The entries of the directories below `packs/`. Others that are there, such as what a NAS
