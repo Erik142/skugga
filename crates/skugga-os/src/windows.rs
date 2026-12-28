@@ -145,6 +145,11 @@ fn is_ntfs(file: &File) -> io::Result<bool> {
     Ok(name.eq("NTFS".encode_utf16()))
 }
 
+/// Windows refuses a buffer for [`FileRemoteProtocolInfo`] with error 998 (`ERROR_NOACCESS`) if
+/// its address is not a multiple of 8, although the structure itself only needs 4.
+#[repr(C, align(8))]
+struct Aligned<T>(T);
+
 /// Asks for one kind of information about an open file.
 ///
 /// # Safety
@@ -152,19 +157,19 @@ fn is_ntfs(file: &File) -> io::Result<bool> {
 /// `T` must be the structure that `class` fills in, and every bit pattern must be a valid `T`,
 /// because a file system or a server decides what is in it.
 unsafe fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
-    let mut info = T::default();
+    let mut info = Aligned(T::default());
     let size = u32::try_from(size_of::<T>()).map_err(io::Error::other)?;
-    // SAFETY: the handle is open for as long as `file` is borrowed, and `info` is writable for
-    // `size` bytes. The caller guarantees that what is written there is a `T`.
+    // SAFETY: the handle is open for as long as `file` is borrowed, and `info.0` is writable
+    // for `size` bytes. The caller guarantees that what is written there is a `T`.
     check(unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle(),
             class,
-            (&raw mut info).cast::<c_void>(),
+            (&raw mut info.0).cast::<c_void>(),
             size,
         )
     })?;
-    Ok(info)
+    Ok(info.0)
 }
 
 fn check(result: BOOL) -> io::Result<()> {
