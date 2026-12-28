@@ -1,7 +1,8 @@
 //! File identity, link counts and open flags, which `std` only offers for each operating system.
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io;
+use std::path::Path;
 
 #[cfg(unix)]
 pub(super) use unix::*;
@@ -15,11 +16,31 @@ pub(super) struct Examined {
     pub(super) id: FileId,
 }
 
-impl Examined {
-    fn new(metadata: Metadata, id: FileId) -> io::Result<Self> {
+pub(super) fn examine(file: &File) -> io::Result<Examined> {
+    look(file)?.identified()
+}
+
+pub(super) fn examine_path(path: &Path, links: Links) -> io::Result<Examined> {
+    look_at(path, links)?.identified()
+}
+
+/// Like [`Examined`], but the identity is an error of its own, which is `Unsupported` if the file
+/// system gives none.
+pub(super) struct Found {
+    pub(super) metadata: Metadata,
+    pub(super) id: io::Result<FileId>,
+}
+
+impl Found {
+    fn new(metadata: Metadata, id: io::Result<FileId>) -> Self {
         #[cfg(test)]
-        fault::check(id)?;
-        Ok(Self { metadata, id })
+        let id = id.and_then(|id| fault::check(id).map(|()| id));
+        Self { metadata, id }
+    }
+
+    fn identified(self) -> io::Result<Examined> {
+        let (metadata, id) = (self.metadata, self.id?);
+        Ok(Examined { metadata, id })
     }
 }
 
@@ -39,7 +60,7 @@ mod unix {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
-    use super::{Examined, Links};
+    use super::{Found, Links};
 
     // `O_NOFOLLOW` and `O_NONBLOCK`, which `std` does not export. On a platform without values
     // here this does not compile, instead of following links.
@@ -67,23 +88,23 @@ mod unix {
         inode: u64,
     }
 
-    pub(in super::super) fn examine(file: &File) -> io::Result<Examined> {
-        examined(file.metadata()?)
+    pub(in super::super) fn look(file: &File) -> io::Result<Found> {
+        Ok(found(file.metadata()?))
     }
 
-    pub(in super::super) fn examine_path(path: &Path, links: Links) -> io::Result<Examined> {
-        examined(match links {
+    pub(in super::super) fn look_at(path: &Path, links: Links) -> io::Result<Found> {
+        Ok(found(match links {
             Links::Follow => fs::metadata(path)?,
             Links::Keep => fs::symlink_metadata(path)?,
-        })
+        }))
     }
 
-    fn examined(metadata: Metadata) -> io::Result<Examined> {
+    fn found(metadata: Metadata) -> Found {
         let id = FileId {
             device: metadata.dev(),
             inode: metadata.ino(),
         };
-        Examined::new(metadata, id)
+        Found::new(metadata, Ok(id))
     }
 
     /// How many names a file has.
@@ -130,7 +151,7 @@ mod windows {
 
     pub(in super::super) use skugga_os::FileId;
 
-    use super::{Examined, Links, identity_failed};
+    use super::{Found, Links, identity_failed};
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     /// Without this, a directory cannot be opened.
@@ -138,21 +159,21 @@ mod windows {
     /// Opens a link itself.
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-    pub(in super::super) fn examine(file: &File) -> io::Result<Examined> {
+    pub(in super::super) fn look(file: &File) -> io::Result<Found> {
         let metadata = file.metadata()?;
-        let id = skugga_os::file_id(file).map_err(identity_failed)?;
-        Examined::new(metadata, id)
+        let id = skugga_os::file_id(file).map_err(identity_failed);
+        Ok(Found::new(metadata, id))
     }
 
     /// Opens the file without access to its content. So neither the lock of a restore nor another
     /// program that has the file open is in the way.
-    pub(in super::super) fn examine_path(path: &Path, links: Links) -> io::Result<Examined> {
+    pub(in super::super) fn look_at(path: &Path, links: Links) -> io::Result<Found> {
         let flags = match links {
             Links::Follow => FILE_FLAG_BACKUP_SEMANTICS,
             Links::Keep => FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         };
         let mut options = OpenOptions::new();
-        examine(&options.access_mode(0).custom_flags(flags).open(path)?)
+        look(&options.access_mode(0).custom_flags(flags).open(path)?)
     }
 
     /// How many names a file has.
