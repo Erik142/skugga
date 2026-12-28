@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use skugga_format::header::ObjectId;
 
 use flush::{flush, name_path};
-use listing::entries;
+use listing::{entries, is_absent};
 use retry::Retry;
 
 pub use durability::{DirectoryFlush, FlushError, SystemFlush, VolumeKind};
@@ -260,7 +260,13 @@ impl Storage for LocalStorage {
     }
 
     fn has_manifest_directory(&self) -> io::Result<bool> {
-        self.root.join("manifests").try_exists()
+        // Not `try_exists`, for which nothing exists on a share that disappeared.
+        fs::metadata(&self.root)?;
+        let path = self.root.join("manifests");
+        match fs::metadata(&path) {
+            Err(error) if is_absent(&error) => Ok(false),
+            result => name_path(result.map(|_| true), &path),
+        }
     }
 
     fn len(&self, name: &ObjectName) -> io::Result<u64> {

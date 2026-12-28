@@ -2,8 +2,10 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
-use super::listing::is_absent;
 use super::*;
+
+#[cfg(windows)]
+mod lost_share;
 
 const ID: ObjectId = ObjectId::from_bytes([0xab; 16]);
 const HEX: &str = "abababababababababababababababab";
@@ -154,11 +156,13 @@ fn missing_repository_directory_is_an_error_and_never_recreated() {
     let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
     let list = storage.list(ObjectKind::Manifest);
     let clear = storage.clear_tmp();
+    let manifests = storage.has_manifest_directory();
 
     assert_eq!(create.kind(), ErrorKind::NotFound);
     assert_eq!(lock.err().unwrap().kind(), ErrorKind::NotFound);
     assert_eq!(list.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(clear.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(manifests.unwrap_err().kind(), ErrorKind::NotFound);
     assert!(!root.exists());
 }
 
@@ -256,6 +260,14 @@ fn only_an_absent_directory_lists_as_empty() {
     // Windows reports this one like a path on a share that is gone.
     #[cfg(windows)]
     entries(&dir.path().join("absent/below")).unwrap_err();
+}
+
+#[test]
+fn directory_of_manifests_is_there_once_it_was_created() {
+    let (dir, storage) = storage();
+    assert!(!storage.has_manifest_directory().unwrap());
+    fs::create_dir(dir.path().join("manifests")).unwrap();
+    assert!(storage.has_manifest_directory().unwrap());
 }
 
 #[test]
