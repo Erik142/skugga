@@ -20,7 +20,7 @@ use skugga_repo::{CreateOptions, Error, Repository};
 use crate::Command;
 use crate::failure::{Failure, expect_manifests};
 use crate::forget::forget;
-use crate::output::{Results, settle};
+use crate::output::{NAMES_NOT_DURABLE, Results, settle, warn_of_names};
 use crate::prune::{prune, rebuild_index};
 use crate::text::{escape, utc, with_causes};
 use crate::verify::{retire, verify};
@@ -69,6 +69,7 @@ fn init(out: &mut dyn Write, repo: &Path, chunk_size: Option<ChunkSize>) -> Resu
         ..CreateOptions::default()
     };
     let repository = Repository::create(repo, &options)?;
+    warn_of_names(&mut io::stderr(), &repository);
     let written = writeln!(out, "created repository {}", repository.id());
     written.map_err(|source| Failure::DoneUnreported {
         done: "the repository was created",
@@ -97,7 +98,9 @@ fn back_up(
         // Ctrl-C ends the process, which is as safe as a crash (image-backup A-02).
         cancel: &CancelToken::default(),
     };
-    let report = backup(&source, &repository, options, &control)?;
+    // The report has the warning too, but a failed backup has none.
+    let report = backup(&source, &repository, options, &control)
+        .inspect_err(|_| warn_of_names(&mut io::stderr(), &repository))?;
     for warning in &report.warnings {
         let _ = writeln!(io::stderr(), "warning: {}", escape(&describe(warning)));
     }
@@ -225,6 +228,7 @@ fn describe(warning: &Warning) -> String {
         Warning::UnusableTombstone { file } => format!(
             "{file} is damaged or cannot be read; everything that was reused was read and checked"
         ),
+        Warning::NamesNotDurable => NAMES_NOT_DURABLE.to_owned(),
     }
 }
 

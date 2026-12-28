@@ -9,6 +9,7 @@ use skugga_repo::{Error, Repository};
 
 use crate::commands::{find_even_damaged, summary};
 use crate::failure::Failure;
+use crate::output::warn_of_names;
 use crate::text::{escape, with_causes};
 
 /// `backups` are the starts of ids. Without `yes`, asks on the terminal before deleting.
@@ -37,8 +38,18 @@ pub(crate) fn forget(
         confirm(stdin, &mut err, ids.len())?;
     }
 
+    delete((out, &mut err), &repository, &ids)
+}
+
+fn delete(
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    repository: &Repository,
+    ids: &[ObjectId],
+) -> Result<(), Failure> {
     // Checks the ids again, because nothing was locked while the question was open.
-    repository.forget(&ids)?;
+    let forgotten = repository.forget(ids);
+    warn_of_names(err, repository);
+    forgotten?;
     let mut lines = ids.iter().map(|id| writeln!(out, "deleted backup: {id}"));
     lines
         .try_for_each(|line| line)
@@ -71,7 +82,72 @@ fn confirm(mut input: impl BufRead, prompt: &mut dyn Write, count: usize) -> Res
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use skugga_repo::CreateOptions;
+    use skugga_repo::storage::{
+        DirectoryFlush, FlushError, LocalStorage, ObjectName, Storage, VolumeKind,
+    };
+
     use super::*;
+
+    /// A share that does not offer to flush directories, or fails at it.
+    #[derive(Debug)]
+    struct Share {
+        code: i32,
+    }
+
+    impl DirectoryFlush for Share {
+        fn flush(&self, _: &Path) -> Result<(), FlushError> {
+            Err(FlushError {
+                source: io::Error::from_raw_os_error(self.code),
+                volume: Some(VolumeKind::Share),
+            })
+        }
+    }
+
+    const BACKUP: ObjectId = ObjectId::from_bytes([7; 16]);
+    /// What stays is made durable before anything is deleted.
+    const KEPT: ObjectId = ObjectId::from_bytes([8; 16]);
+
+    /// Deletes one of two backups, whose manifests are damaged. Returns the result and the two
+    /// outputs.
+    fn delete_from_share(code: i32) -> (Result<(), Failure>, String, String) {
+        let directory = tempfile::tempdir().unwrap();
+        drop(Repository::create(directory.path(), &CreateOptions::default()).unwrap());
+        let storage = LocalStorage::new(directory.path());
+        for id in [BACKUP, KEPT] {
+            drop(storage.create_tmp(&id).unwrap());
+            storage.publish(&id, &ObjectName::Manifest(id)).unwrap();
+        }
+        let storage = storage.with_directory_flush(Box::new(Share { code }));
+        let repository = Repository::open_in(Box::new(storage)).unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = delete((&mut out, &mut err), &repository, &[BACKUP]);
+
+        let left = LocalStorage::new(directory.path()).len(&ObjectName::Manifest(BACKUP));
+        let is_deleted = left.is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        assert_eq!(is_deleted, result.is_ok(), "{result:?}");
+        let [out, err] = [out, err].map(|text| String::from_utf8(text).unwrap());
+        (result, out, err)
+    }
+
+    #[test]
+    fn names_that_are_not_durable_are_a_warning() {
+        let (result, out, err) = delete_from_share(1);
+        result.unwrap();
+        assert_eq!(out, format!("deleted backup: {BACKUP}\n"));
+        assert!(err.starts_with("warning: names not durable: "), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+    }
+
+    #[test]
+    fn a_failed_flush_is_no_warning() {
+        let (result, out, err) = delete_from_share(1117);
+        assert_eq!(result.unwrap_err().exit_code(), 1);
+        assert_eq!((out.as_str(), err.as_str()), ("", ""));
+    }
 
     #[test]
     fn only_y_and_yes_confirm() {

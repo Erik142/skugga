@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use skugga_format::header::ObjectId;
 
-pub use local::LocalStorage;
+pub use local::{DirectoryFlush, FlushError, LocalStorage, SystemFlush, VolumeKind};
 
 /// Accepts that a leftover in `tmp/` stays because somebody holds it open or may not remove it.
 /// Its name is random, so it is in nobody's way.
@@ -110,11 +110,20 @@ pub trait Storage: fmt::Debug + Send + Sync {
     fn sync_published(&self, name: &ObjectName) -> io::Result<()>;
 
     /// Makes the names of published and of removed files durable, by flushing each directory
-    /// above them, up to and including the repository directory. Until then, a crash can undo a
-    /// publication and keep a later removal.
+    /// above them, up to and including the repository directory, which is the last one. Until
+    /// then, a crash can undo a publication and keep a later removal.
     ///
-    /// Does nothing on Windows yet.
+    /// Succeeds if the file system does not offer that; see
+    /// [`lacks_durable_names`](Self::lacks_durable_names).
     fn sync_names(&self, names: &[ObjectName]) -> io::Result<()>;
+
+    /// Whether the name of some file could not be made durable since this storage was opened,
+    /// because the file system does not offer it, so that a power cut can undo what was done.
+    ///
+    /// The default says no.
+    fn lacks_durable_names(&self) -> bool {
+        false
+    }
 
     fn open_read(&self, name: &ObjectName) -> io::Result<Box<dyn ReadFile>>;
 
