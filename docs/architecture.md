@@ -85,8 +85,8 @@ Which bytes of a partition are used is not a trait in M2 but the type `Allocatio
 Then: chunk, hash, skip known chunks, compress, pack, index, commit manifest.
 
 Details that are easy to miss:
-- The bitmap is a point-in-time structure and can be stale immediately on a live volume **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_volume_bitmap)), hence the snapshot device. That the ioctl works on a snapshot device is **[U]** (spike early in M2).
-- NTFS keeps a backup boot sector in the last sector of the partition, outside the cluster range **[U]**. Everything after the last whole cluster is always treated as used.
+- The bitmap is a point-in-time structure and can be stale immediately on a live volume **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_volume_bitmap)), hence the snapshot device. The ioctl works on a snapshot device, and its bitmap stays as it was while the live volume is written to **[V]** (spike, below).
+- NTFS keeps a backup boot sector in the last sector of the partition, outside the cluster range **[V]**. A snapshot device gives it only after `FSCTL_ALLOW_EXTENDED_DASD_IO` **[V]**. Everything after the last whole cluster is always treated as used.
 - `pagefile.sys`, `hiberfil.sys`, `swapfile.sys` and VSS diff-area files are allocated clusters but worthless. Their extents are omitted (restored as zeros) and listed in the manifest. A zero-filled `hiberfil.sys` must not trigger a resume attempt **[U]** (M4 boot test). M2 and M3 store them; omission arrives in M4.
 
 **Restore to a raw image (M2).** The target is a regular file (section 9). The steps, in this order:
@@ -291,6 +291,17 @@ The `windows` crate 0.101 has no `IVssBackupComponents` or `CreateVssBackupCompo
 | Driving `diskshadow.exe` | Documentation lists Windows 11 **[V]**, but presence on client editions is **[U]**; text output is a fragile API |
 
 Requester: backup context (non-persistent, so Windows removes the snapshot when released), backup type *copy* so application backup state is not reset, writer status checked before and after, 120 s timeout, abort on every error path. Requires administrator or backup privileges **[V]**. Built for x64 only, since the requester must match the OS bitness **[U]**.
+
+**Spike result** (2026-12-28, GitHub `windows-latest`, so Windows Server and not Windows 11; NTFS with 4 KiB and 64 KiB clusters on a VHDX, snapshotted together with C:):
+
+- The shim built with MSVC ran the whole lifecycle for a set of two volumes, and an image rebuilt from the used clusters of the snapshot held the same files **[V]**.
+- A snapshot device refuses a read whose offset, length or buffer is not aligned to the 512-byte sector (error 87) **[V]**. The Windows `BlockSource` has to align inside `read_at`.
+- `IOCTL_DISK_GET_LENGTH_INFO` works on the snapshot device and gives the length of the volume **[V]**.
+- After release, a read fails with error 21 **[V]**.
+- Snapshots of a killed requester were still there after 61 s and gone after 362 s **[V]**. A rerun within that time finds them.
+- One writer (MSMQ) failed with `0x800423F2` in one of two runs in a row **[V]**. What a failed writer means for a backup is to be decided in M3.
+
+Still **[U]**: Windows 11 client behaviour, shadow storage limits, sectors of 4 KiB, BitLocker.
 
 ## 11. BitLocker behaviour
 

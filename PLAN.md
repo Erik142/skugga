@@ -1720,3 +1720,13 @@ RESTORE-2 (inherited macOS ACL) and STORE-4 (`F_FULLFSYNC` fallback) were fixed 
 Not verified: Windows, Linux (after these fixes), SMB (also the `fsync` fallback), real power loss.
 
 Fuzzing: all ten targets ran 1801 s each with exit 0 and no artifacts on the tree committed as 9c6b8d5 (macOS, corpora reseeded).
+
+## VSS and bitmap spike (2026-12-28)
+
+Run on a GitHub Windows runner instead of the KVM VM of test-plan.md T4 (approved). Results in docs/architecture.md section 10; code on branch `spike/vss`, runs 52271079463 and 52271761296.
+
+For M3:
+- `BlockSource` fits without a change of its methods. The Windows source aligns reads itself. `check_unchanged` of a snapshot only has to find it still there.
+- `Allocation::Used` fits the bitmap ioctl, also when it is read in chunks.
+- To decide: the policy for failed writers, and what a rerun does while a killed run's snapshots still exist.
+
