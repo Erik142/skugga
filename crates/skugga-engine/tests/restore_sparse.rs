@@ -1,6 +1,5 @@
-//! A restored image takes no space for what is unused (image-restore FR-05).
-
-#![cfg(unix)]
+//! A restored image takes no space for what is unused (image-restore FR-05, windows-storage
+//! FR-20).
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -25,8 +24,7 @@ mod ntfs_volume;
 mod restore_run;
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use backup_run::{new_repository, run};
@@ -95,11 +93,20 @@ fn image() -> Vec<u8> {
 
 /// Bytes on disk.
 fn occupied(path: &Path) -> u64 {
-    fs::metadata(path).unwrap().blocks() * 512
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).unwrap().blocks() * 512
+    }
+    #[cfg(windows)]
+    skugga_os::allocated_size(&File::open(path).unwrap()).unwrap()
 }
 
 /// Whether the file system of a directory leaves out what is not written.
+#[cfg(unix)]
 fn supports_sparse_files(directory: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+
     let path = directory.join("probe");
     let mut file = File::create(&path).unwrap();
     file.set_len(LEN as u64).unwrap();
@@ -122,6 +129,7 @@ fn assert_holds(path: &Path, expected: &[u8], case: &str) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn restored_image_is_sparse() {
     let directory = TempDir::new().unwrap();
@@ -129,6 +137,22 @@ fn restored_image_is_sparse() {
         println!("not applied: the temporary directory does not support sparse files");
         return;
     }
+    assert_restores_are_sparse(&directory);
+}
+
+#[cfg(windows)]
+#[test]
+fn restored_image_is_sparse_on_ntfs() {
+    let directory = TempDir::new().unwrap();
+    let file = File::create(directory.path().join("probe")).unwrap();
+    // Otherwise this would show nothing.
+    let volume = skugga_os::volume(&file).unwrap();
+    assert_eq!(volume, skugga_os::Volume::LocalNtfs);
+    assert_restores_are_sparse(&directory);
+}
+
+/// Restores to a new file and over an old one.
+fn assert_restores_are_sparse(directory: &TempDir) {
     let (root, repository) = new_repository(CHUNK);
     let backup = run(&MemorySource::new(image()), &repository).unwrap();
     assert!(backup.used_bytes < 2 << 20, "{backup:?}");
@@ -148,6 +172,8 @@ fn restored_image_is_sparse() {
         let case = path.display().to_string();
         let mut target = TargetFile::open(path, root.path(), Existing::Overwrite).unwrap();
         restore_quietly(&repository, &backup.backup_id, &mut target).unwrap();
+        // On Windows, nobody can read the file while it is locked.
+        drop(target);
 
         let occupied = occupied(path);
         println!("{case}: {occupied} bytes on disk");

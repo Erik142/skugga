@@ -5,31 +5,30 @@
 //! examined, every target is refused. What else is in its directory does not matter.
 
 use std::fs::{self, Metadata};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use skugga_repo::error::StorageOp;
 
-use super::platform::FileId;
-use super::{directory_failed, refused};
+use super::platform::{Examined, FileId, Links, examine_path};
+use super::{directory_failed, examine_failed, is_absent, refused};
 use crate::Error;
-use crate::error::TargetOp;
 
 /// The directories in that of the repository. `packs` has further ones in it.
 const DIRECTORIES: [&str; 6] = ["packs", "index", "manifests", "tombstones", "tmp", "locks"];
 
 /// Refuses a directory of the repository and everything below one.
 pub(super) fn expect_directory_outside(directory: &Path, repository: &Path) -> Result<(), Error> {
-    let root = fs::metadata(repository).and_then(|root| FileId::of(&root));
-    let root = root.map_err(|error| unknown(at(repository, &error)))?;
+    let root =
+        examine_path(repository, Links::Follow).map_err(|error| unknown(at(repository, &error)))?;
     let directories = directories(repository).map_err(unknown)?.into_iter();
     let mut inside: Vec<_> = directories.map(|(_, id)| id).collect();
-    inside.push(root);
+    inside.push(root.id);
     // A directory that was replaced by a link has other parents than its path says.
     let directory = fs::canonicalize(directory).map_err(directory_failed)?;
     for parent in directory.ancestors() {
-        let parent = fs::metadata(parent).and_then(|it| FileId::of(&it));
-        if inside.contains(&parent.map_err(Error::target(TargetOp::Examine))?) {
+        let parent = examine_path(parent, Links::Follow).map_err(examine_failed)?;
+        if inside.contains(&parent.id) {
             return Err(is_inside());
         }
     }
@@ -38,8 +37,7 @@ pub(super) fn expect_directory_outside(directory: &Path, repository: &Path) -> R
 
 /// Refuses an open file that is one of the repository. Its path does not tell that if a single
 /// file is mounted, or if the repository has a link to it.
-pub(super) fn expect_file_outside(file: &Metadata, repository: &Path) -> Result<(), Error> {
-    let file = FileId::of(file).map_err(Error::target(TargetOp::Examine))?;
+pub(super) fn expect_file_outside(file: FileId, repository: &Path) -> Result<(), Error> {
     if holds_file(repository, file).map_err(unknown)? {
         return Err(is_inside());
     }
@@ -56,7 +54,7 @@ fn holds_file(repository: &Path, file: FileId) -> io::Result<bool> {
         return Ok(true);
     }
     let config = follow(&repository.join("repo.cfg"))?;
-    if config.is_some_and(|(_, id)| id == file) {
+    if config.is_some_and(|it| it.id == file) {
         return Ok(true);
     }
     for (directory, _) in directories(repository)? {
@@ -73,7 +71,7 @@ fn directories(repository: &Path) -> io::Result<Vec<(PathBuf, FileId)>> {
     let mut found = entries(&repository.join("packs"))?;
     for name in DIRECTORIES {
         let path = repository.join(name);
-        found.extend(follow(&path)?.map(|(metadata, id)| (path, metadata, id)));
+        found.extend(follow(&path)?.map(|it| (path, it.metadata, it.id)));
     }
     let directories = found.into_iter().filter(|(_, it, _)| it.is_dir());
     Ok(directories.map(|(path, _, id)| (path, id)).collect())
@@ -81,15 +79,16 @@ fn directories(repository: &Path) -> io::Result<Vec<(PathBuf, FileId)>> {
 
 /// What the names in a directory lead to; nothing if it does not exist.
 fn entries(directory: &Path) -> io::Result<Vec<(PathBuf, Metadata, FileId)>> {
-    let names = match fs::read_dir(directory) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        result => result.map_err(|error| at(directory, &error))?,
-    };
+    // Asked first: whether a share is gone or only the directory, `read_dir` does not tell.
+    if follow(directory)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let names = fs::read_dir(directory).map_err(|error| at(directory, &error))?;
     let mut found = Vec::new();
     for name in names {
         let path = name.map_err(|error| at(directory, &error))?.path();
-        if let Some((metadata, id)) = follow(&path)? {
-            found.push((path, metadata, id));
+        if let Some(it) = follow(&path)? {
+            found.push((path, it.metadata, it.id));
         }
     }
     Ok(found)
@@ -98,14 +97,11 @@ fn entries(directory: &Path) -> io::Result<Vec<(PathBuf, Metadata, FileId)>> {
 /// What a path leads to; `None` if nothing has this name, which a running session can also have
 /// removed since it was listed. A link to nothing is an error: what is created there later would
 /// be in the repository.
-fn follow(path: &Path) -> io::Result<Option<(Metadata, FileId)>> {
-    let is_removed =
-        || matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound);
-    match fs::metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound && is_removed() => Ok(None),
-        result => result
-            .and_then(|metadata| FileId::of(&metadata).map(|id| Some((metadata, id))))
-            .map_err(|error| at(path, &error)),
+fn follow(path: &Path) -> io::Result<Option<Examined>> {
+    let is_removed = || matches!(fs::symlink_metadata(path), Err(error) if is_absent(&error));
+    match examine_path(path, Links::Follow) {
+        Err(error) if is_absent(&error) && is_removed() => Ok(None),
+        result => result.map(Some).map_err(|error| at(path, &error)),
     }
 }
 
@@ -125,11 +121,12 @@ const fn unknown(source: io::Error) -> Error {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::os::unix::fs::symlink;
 
+    use super::super::platform::examine;
+    use super::super::tests::link_to_file;
     use super::*;
 
     /// A file can be mounted at a path that says nothing about the repository.
@@ -155,10 +152,10 @@ mod tests {
             fs::write(path, "").unwrap();
         }
         fs::write(elsewhere.join("linked"), "").unwrap();
-        symlink(elsewhere.join("linked"), repository.join("packs/ab/link")).unwrap();
+        link_to_file(&elsewhere.join("linked"), &repository.join("packs/ab/link"));
         let check = |path: &Path| {
             let file = File::options().write(true).open(path).unwrap();
-            expect_file_outside(&file.metadata().unwrap(), &repository)
+            expect_file_outside(examine(&file).unwrap().id, &repository)
         };
 
         for path in inside.iter().chain([&elsewhere.join("linked")]) {
@@ -177,7 +174,7 @@ mod tests {
     fn name_that_was_removed_is_no_error_but_a_link_to_nothing_is() {
         let directory = tempfile::tempdir().unwrap();
         let link = directory.path().join("link");
-        symlink("absent", &link).unwrap();
+        link_to_file(Path::new("absent"), &link);
 
         assert!(follow(&directory.path().join("absent")).unwrap().is_none());
         follow(&link).unwrap_err();
