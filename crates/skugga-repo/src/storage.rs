@@ -94,6 +94,10 @@ pub enum LockMode {
 /// list, publish, remove or flush names must refuse it with `ErrorKind::NotADirectory`. Reading
 /// a file may follow it.
 pub trait Storage: fmt::Debug + Send + Sync {
+    /// Called when a write session, forget, prune or retiring damaged packs has taken the writer
+    /// lock. Storage that limits how long one such operation waits for blocked files starts anew.
+    fn start_operation(&self) {}
+
     /// Creates `tmp/<id>` for writing. Fails if it exists.
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>>;
 
