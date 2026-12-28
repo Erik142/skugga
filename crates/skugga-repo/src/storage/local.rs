@@ -5,6 +5,7 @@ mod flush;
 mod listing;
 mod lock;
 mod platform;
+mod retry;
 
 use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
@@ -16,6 +17,7 @@ use skugga_format::header::ObjectId;
 
 use flush::{flush, name_path};
 use listing::entries;
+use retry::Retry;
 
 pub use durability::{DirectoryFlush, FlushError, SystemFlush, VolumeKind};
 
@@ -38,6 +40,7 @@ pub struct LocalStorage {
     directory_flush: Box<dyn DirectoryFlush>,
     /// See [`Storage::lacks_durable_names`].
     lacks_durable_names: AtomicBool,
+    retry: Retry,
 }
 
 impl LocalStorage {
@@ -51,6 +54,7 @@ impl LocalStorage {
             owner_only: None,
             directory_flush: Box::new(SystemFlush),
             lacks_durable_names: AtomicBool::new(false),
+            retry: Retry::default(),
         }
     }
 
@@ -192,6 +196,10 @@ fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {
 }
 
 impl Storage for LocalStorage {
+    fn start_operation(&self) {
+        self.retry.start_operation();
+    }
+
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         let path = self.path(&ObjectName::Tmp(*id));
         self.create_parents(&path)?;
@@ -210,7 +218,8 @@ impl Storage for LocalStorage {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return name_path(Err(error), &target),
         }
-        let renamed = fs::rename(self.path(&ObjectName::Tmp(*tmp)), &target);
+        let source = self.path(&ObjectName::Tmp(*tmp));
+        let renamed = self.retry.publish(|| fs::rename(&source, &target));
         name_path(renamed, &target)
     }
 
@@ -274,7 +283,7 @@ impl Storage for LocalStorage {
     fn remove(&self, name: &ObjectName) -> io::Result<()> {
         let path = self.path(name);
         self.refuse_links_above(&path)?;
-        name_path(fs::remove_file(&path), &path)
+        name_path(self.retry.delete(|| fs::remove_file(&path)), &path)
     }
 
     fn clear_tmp(&self) -> io::Result<()> {
