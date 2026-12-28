@@ -22,19 +22,15 @@ mod restored_image;
 #[allow(dead_code, reason = "shared with other tests")]
 mod stored_backup;
 
-#[cfg(unix)]
 use std::fs;
 
 use fixture::{copies_of, create, damage_copy, data_id};
 use images::{Image, noise};
-#[cfg(unix)]
 use restored_image::assert_same_image;
 use skugga_engine::source::MemorySource;
-#[cfg(unix)]
 use skugga_engine::target_file::Existing;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::verify::VerifyOptions;
-#[cfg(unix)]
 use stored_backup::restore_run::restore_quietly;
 use stored_backup::{CHUNK, StoredBackup};
 
@@ -65,17 +61,13 @@ fn retired_damage_is_stored_again() {
     assert_eq!((new.new_chunks, new.reused_chunks), (1, CHUNKS as u64 - 1));
     assert_eq!(new.warnings, []);
     assert_eq!(copies_of(root, id).len(), 2);
-    // Restore needs Unix; the rest is checked everywhere.
-    #[cfg(unix)]
-    {
-        let dir = tempfile::tempdir().unwrap();
-        for backup in [stored.id, new.backup_id] {
-            let path = dir.path().join(format!("{backup}.img"));
-            let mut target = stored.open(&path, Existing::Refuse).unwrap();
-            restore_quietly(repository, &backup, &mut target).unwrap();
-            drop(target);
-            assert_same_image(&fs::read(path).unwrap(), &stored.image, "restored");
-        }
+    let dir = tempfile::tempdir().unwrap();
+    for backup in [stored.id, new.backup_id] {
+        let path = dir.path().join(format!("{backup}.img"));
+        let mut target = stored.open(&path, Existing::Refuse).unwrap();
+        restore_quietly(repository, &backup, &mut target).unwrap();
+        drop(target);
+        assert_same_image(&fs::read(path).unwrap(), &stored.image, "restored");
     }
     let verified = repository
         .verify(&VerifyOptions::default(), &cancel)

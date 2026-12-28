@@ -325,10 +325,46 @@ fn rebuild_index_reports_what_it_left_out() {
     assert_eq!(run.field("indexed packs"), "1");
 }
 
+/// Keeps the packs from being deleted until the result is dropped.
 #[cfg(unix)]
+fn block_deletion(packs: &[PathBuf]) -> impl Drop {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Blocked(Vec<PathBuf>);
+    fn allow(directories: &[PathBuf], mode: u32) {
+        for directory in directories {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    impl Drop for Blocked {
+        fn drop(&mut self) {
+            allow(&self.0, 0o700);
+        }
+    }
+
+    let directories = packs.iter().filter_map(|pack| pack.parent());
+    let blocked = Blocked(directories.map(Path::to_owned).collect());
+    allow(&blocked.0, 0o500);
+    blocked
+}
+
+/// Keeps the packs from being deleted until the result is dropped.
+#[cfg(windows)]
+fn block_deletion(packs: &[PathBuf]) -> Vec<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// `FILE_SHARE_READ` and `FILE_SHARE_WRITE`, but not `FILE_SHARE_DELETE`.
+    const WITHOUT_DELETE: u32 = 0x1 | 0x2;
+    let mut options = fs::File::options();
+    options.read(true).share_mode(WITHOUT_DELETE);
+    packs
+        .iter()
+        .map(|pack| options.open(pack).unwrap())
+        .collect()
+}
+
 #[test]
 fn prune_names_what_it_could_not_delete() {
-    use std::os::unix::fs::PermissionsExt;
     let (workspace, [first, second, _]) = workspace_with([1, 2, 3]);
     forget(&workspace, &first);
     forget(&workspace, &second);
@@ -336,16 +372,11 @@ fn prune_names_what_it_could_not_delete() {
     assert_eq!(marked.field("retired packs"), "2");
     age_tombstones(&workspace);
     let packs = files(&workspace, "packs");
-    let allow = |mode: u32| {
-        for directory in packs.iter().filter_map(|pack| pack.parent()) {
-            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
-        }
-    };
-    allow(0o500);
+    let blocked = block_deletion(&packs);
 
     let run = workspace.run([&"prune"]);
 
-    allow(0o700);
+    drop(blocked);
     assert_code(&run, 1);
     assert_eq!(run.field("deleted packs"), "0");
     let lines = run.stdout.lines();

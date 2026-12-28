@@ -1,6 +1,5 @@
 //! Images can be restored after an earlier backup was forgotten and its space reclaimed
 //! (repository-maintenance FR-10, FR-17).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

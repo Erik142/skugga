@@ -1,5 +1,4 @@
 //! What a restore tells its caller while it runs (image-restore FR-20).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

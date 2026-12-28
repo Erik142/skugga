@@ -98,7 +98,6 @@ fn run_while_held(command: &[&str], locks: &[(LockName, LockMode)], code: i32) {
 }
 
 /// Restore reads, so only deleting stops it.
-#[cfg(unix)]
 #[test]
 fn restore_runs_beside_everything_but_deleting() {
     for (locks, code) in HELD.into_iter().zip([0, 0, 4]) {

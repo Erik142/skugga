@@ -6,6 +6,9 @@ mod gpt_builder;
 #[path = "../../skugga-engine/tests/support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[path = "../../skugga-engine/tests/support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
@@ -85,10 +88,8 @@ fn cli_init_refuses_a_path_that_is_a_file() {
 }
 
 /// Starting a session empties `tmp/`, which would delete the image.
-#[cfg(unix)]
 #[test]
 fn cli_refuses_an_image_inside_the_repository() {
-    use std::os::unix::fs::symlink;
     let workspace = Workspace::new();
     workspace.run([&"init"]).succeeded();
     let repo = workspace.repo();
@@ -99,18 +100,23 @@ fn cli_refuses_an_image_inside_the_repository() {
     for inside in [tmp.join("disk.img"), repo.join("disk.img")] {
         fs::copy(&outside, inside).unwrap();
     }
-    symlink(tmp.join("disk.img"), parent.join("link.img")).unwrap();
-    symlink(&repo, parent.join("link")).unwrap();
-    let before = files_below(&repo);
-
-    for (directory, image, repo) in [
+    links::symlink(tmp.join("disk.img"), parent.join("link.img")).unwrap();
+    links::symlink(&repo, parent.join("link")).unwrap();
+    let mut cases = vec![
         (parent, "repo/tmp/disk.img", "repo"),
         (parent, "repo/disk.img", "repo"),
         (parent, "link.img", "repo"),
         (parent, "repo/tmp/disk.img", "link"),
         (parent, "link/tmp/disk.img", "repo"),
         (&tmp, "disk.img", ".."),
-    ] {
+    ];
+    if links::junction(&repo, &parent.join("junction")).is_some() {
+        cases.push((parent, "junction/tmp/disk.img", "repo"));
+        cases.push((parent, "repo/tmp/disk.img", "junction"));
+    }
+    let before = files_below(&repo);
+
+    for (directory, image, repo) in cases {
         let mut command = Command::new(env!("CARGO_BIN_EXE_skugga"));
         command.current_dir(directory);
         let output = command.args(["backup", image, "--repo", repo]).output();

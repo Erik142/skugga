@@ -1,5 +1,4 @@
 //! What is accepted as an image, and that it is not modified (image-backup FR-02, FR-03).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -12,11 +11,17 @@ mod gpt_builder;
 #[path = "support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[path = "support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 
-use std::fs::{self, File, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs::{self, File};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
@@ -25,6 +30,7 @@ use std::time::{Duration, SystemTime};
 use backup_content::read_streams;
 use backup_run::{new_repository, run};
 use images::{Image, noise};
+use links::symlink;
 use skugga_engine::Error;
 use skugga_engine::image::ImageFile;
 use skugga_engine::report::Report;
@@ -60,7 +66,12 @@ fn source_is_never_modified() {
     let file = File::options().write(true).open(&path).unwrap();
     file.set_modified(long_ago).unwrap();
     drop(file);
-    fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    #[cfg(unix)]
+    permissions.set_mode(0o400);
+    #[cfg(windows)]
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
     let (_directory, repository) = new_repository(CHUNK);
 
     let report = run(&ImageFile::open(&path).unwrap(), &repository).unwrap();
@@ -68,8 +79,47 @@ fn source_is_never_modified() {
     assert_eq!(report.new_chunks, 4);
     let metadata = fs::metadata(&path).unwrap();
     assert_eq!(metadata.modified().unwrap(), long_ago);
+    #[cfg(unix)]
     assert_eq!(metadata.permissions().mode() & 0o7777, 0o400);
+    assert!(metadata.permissions().readonly());
     assert!(fs::read(&path).unwrap() == image.bytes);
+}
+
+/// A FIFO, a socket, a device and links to such, below `directory`, and what keeps the socket
+/// open.
+#[cfg(unix)]
+fn not_regular(directory: &Path) -> (Vec<PathBuf>, UnixListener) {
+    let path = |name| directory.join(name);
+    let mkfifo = Command::new("mkfifo").arg(path("fifo")).status().unwrap();
+    assert!(mkfifo.success());
+    let listener = UnixListener::bind(path("socket")).unwrap();
+    symlink("/dev/zero", path("link to a device")).unwrap();
+    symlink(path("fifo"), path("link to a FIFO")).unwrap();
+    let refused = vec![
+        "/dev/zero".into(),
+        path("fifo"),
+        path("socket"),
+        directory.into(),
+        path("link to a device"),
+        path("link to a FIFO"),
+    ];
+    (refused, listener)
+}
+
+/// The null device, a directory and links to one. `device_paths.rs` has the other devices.
+#[cfg(windows)]
+fn not_regular(directory: &Path) -> (Vec<PathBuf>, ()) {
+    let path = |name| directory.join(name);
+    fs::create_dir(path("directory")).unwrap();
+    symlink(path("directory"), path("link to a directory")).unwrap();
+    links::junction(&path("directory"), &path("junction"));
+    let refused = vec![
+        "NUL".into(),
+        directory.into(),
+        path("link to a directory"),
+        path("junction"),
+    ];
+    (refused, ())
 }
 
 /// Another session holds the writer lock, so a call that started one would get `Locked`.
@@ -77,25 +127,14 @@ fn source_is_never_modified() {
 fn refuses_source_that_is_not_a_regular_file() {
     let directory = TempDir::new().unwrap();
     let path = |name| directory.path().join(name);
-    let mkfifo = Command::new("mkfifo").arg(path("fifo")).status().unwrap();
-    assert!(mkfifo.success());
-    let _listener = UnixListener::bind(path("socket")).unwrap();
-    symlink("/dev/zero", path("link to a device")).unwrap();
-    symlink(path("fifo"), path("link to a FIFO")).unwrap();
+    let (targets, _open) = not_regular(directory.path());
     fs::write(path("image"), Image::new(&[noise(1, CHUNK)]).bytes).unwrap();
     let (root, repository) = new_repository(CHUNK);
     let _session = repository
         .start_session(&SessionOptions::default())
         .unwrap();
 
-    for refused in [
-        "/dev/zero".into(),
-        path("fifo"),
-        path("socket"),
-        directory.path().into(),
-        path("link to a device"),
-        path("link to a FIFO"),
-    ] {
+    for refused in targets {
         let result = back_up_in_time(&refused, root.path());
         assert!(
             matches!(result, Err(Error::InvalidArgument { .. })),

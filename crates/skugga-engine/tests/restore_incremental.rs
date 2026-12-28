@@ -1,5 +1,4 @@
 //! Each backup of a series restores the image as it was then (image-restore FR-01).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

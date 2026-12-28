@@ -1,6 +1,5 @@
 //! A restoring process that is killed never leaves a target that looks complete (image-restore
 //! FR-15, FR-16).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -32,8 +31,8 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
-use std::{env, thread};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
 use hooked::HookedTarget;
 use images::noise;
@@ -53,6 +52,7 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// A bit more than an operation takes together with the pause.
 const MAX_DELAY_US: u64 = 8000;
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Tell the child process what to restore, and to where.
 const CHILD_REPOSITORY: &str = "SKUGGA_TEST_CHILD_REPOSITORY";
 const CHILD_BACKUP: &str = "SKUGGA_TEST_CHILD_BACKUP";
@@ -143,6 +143,16 @@ impl Drop for Restorer {
     }
 }
 
+/// Windows releases the lock of a killed process some time after it has ended.
+fn wait_for_release(path: &Path) {
+    let deadline = Instant::now() + RELEASE_TIMEOUT;
+    // "Lock violation", which nothing else answers.
+    while cfg!(windows) && fs::read(path).is_err_and(|error| error.raw_os_error() == Some(33)) {
+        assert!(Instant::now() < deadline, "{path:?} stays locked");
+        thread::sleep(PAUSE);
+    }
+}
+
 fn seed() -> u64 {
     match env::var(SEED) {
         Ok(seed) => seed.parse().unwrap(),
@@ -178,6 +188,7 @@ fn killed_restore_can_be_repeated() {
         (0..=step).for_each(|step| restorer.wait_for(step, &case));
         thread::sleep(delay);
         restorer.kill(&case);
+        wait_for_release(&scenario.path);
 
         // Fails if the target looks complete, but is not.
         let state = scenario.state(&case);

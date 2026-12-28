@@ -1,5 +1,4 @@
 //! Cancelled restores (image-restore FR-15, FR-20, FR-22).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
