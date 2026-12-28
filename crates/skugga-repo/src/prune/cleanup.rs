@@ -7,10 +7,10 @@ use skugga_format::header::ObjectId;
 use skugga_format::index::Index;
 
 use super::Pruner;
-use crate::error::{Error, StorageOp};
+use crate::error::{Error, MissingObject, StorageOp};
 use crate::reader::{blame_file, read_index};
 use crate::rebuild::IndexWriter;
-use crate::removal::{NoReaders, WriterLock, remove_indexes, remove_tombstones};
+use crate::removal::{NoReaders, WriterLock, remove_indexes, remove_used_up_tombstones};
 use crate::repository::Repository;
 use crate::storage::ObjectName;
 
@@ -111,7 +111,7 @@ impl Pruner<'_> {
         let undeleted = remove_indexes(self.repository, (writer, readers), &superseded)?;
         self.report.undeleted.extend(undeleted);
 
-        self.remove_used_up(writer, &present)
+        self.remove_used_up((writer, readers), &present)
     }
 
     /// The packs of the listing, and those that an index file or a tombstone names and that are
@@ -135,20 +135,25 @@ impl Pruner<'_> {
     /// The length of a pack that the listing left out, or `None` if it is gone. One of which
     /// this cannot be told counts as there, with length 0.
     fn unlisted_len(&self, pack: ObjectId) -> Result<Option<u64>, Error> {
-        match self.repository.storage().len(&ObjectName::Pack(pack)) {
-            Ok(len) => Ok(Some(len)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(source) => {
-                blame_file(self.repository, Error::storage(StorageOp::Len, source))?;
-                Ok(Some(0))
-            }
+        let name = ObjectName::Pack(pack);
+        let error = match self.repository.storage().len(&name) {
+            Ok(len) => return Ok(Some(len)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Error::Missing {
+                object: MissingObject::File(name),
+            },
+            Err(source) => Error::storage(StorageOp::Len, source),
+        };
+        // On a share that disappeared, nothing is found either.
+        match blame_file(self.repository, error)? {
+            Error::Missing { .. } => Ok(None),
+            _ => Ok(Some(0)),
         }
     }
 
     /// Deletes the tombstones of which all packs are gone.
     fn remove_used_up(
         &mut self,
-        writer: &mut WriterLock,
+        locks: (&mut WriterLock, &NoReaders),
         present: &BTreeMap<ObjectId, u64>,
     ) -> Result<(), Error> {
         let unusable = &self.tombstones.unusable;
@@ -158,7 +163,7 @@ impl Pruner<'_> {
         let used_up = usable.filter(|(_, it)| it.packs().iter().all(is_gone));
         let mut used_up: Vec<_> = used_up.map(|(file, _)| *file).collect();
         used_up.retain(|file| !unusable.contains(file));
-        let undeleted = remove_tombstones(self.repository, writer, &used_up)?;
+        let undeleted = remove_used_up_tombstones(self.repository, locks, &used_up)?;
         self.report.undeleted.extend(undeleted);
         Ok(())
     }

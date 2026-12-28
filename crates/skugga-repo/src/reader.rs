@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::{FileKind, ObjectId};
@@ -28,9 +28,9 @@ pub struct BlobReader<'r> {
     pub(crate) repository: &'r Repository,
     pub(crate) index: MemIndex,
     pub(crate) damaged: Vec<DamagedIndex>,
-    /// Held until drop; `None` inside a session, which the writer lock protects. The mutex is
-    /// never locked: it only keeps the reader `Sync`, which a lock handle is not.
-    _lock: Option<Mutex<Box<dyn LockHandle>>>,
+    /// Held until drop; `None` inside a session, which the writer lock protects. The mutex keeps
+    /// the reader `Sync`, which a lock handle is not.
+    lock: Option<Mutex<Box<dyn LockHandle>>>,
 }
 
 impl fmt::Debug for BlobReader<'_> {
@@ -54,7 +54,7 @@ impl Repository {
     pub fn reader(&self) -> Result<BlobReader<'_>, Error> {
         let lock = self.lock_for_reading()?;
         let mut reader = BlobReader::load(self).map_err(|error| check_still_there(self, error))?;
-        reader._lock = Some(Mutex::new(lock));
+        reader.lock = Some(Mutex::new(lock));
         Ok(reader)
     }
 
@@ -180,7 +180,7 @@ impl<'r> BlobReader<'r> {
             repository,
             index,
             damaged,
-            _lock: None,
+            lock: None,
         })
     }
 
@@ -198,6 +198,21 @@ impl<'r> BlobReader<'r> {
         // An empty directory in place of the repository would have no tombstones.
         repository.expect_present()?;
         Ok((reader, tombstones.unusable))
+    }
+
+    /// Fails with [`Error::Storage`] if the lock may have been lost, for example because the
+    /// server closed the connection. Then somebody can remove what this reader needs. The lock is
+    /// never taken again.
+    ///
+    /// Always succeeds where a reader needs no lock, as on a read-only file system.
+    pub fn check_lock(&self) -> Result<(), Error> {
+        let Some(lock) = &self.lock else {
+            return Ok(());
+        };
+        // A check changes nothing that a panic could leave half done.
+        let lock = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        lock.check()
+            .map_err(|source| Error::storage(StorageOp::ConfirmLock, source))
     }
 
     /// Index files that were left out and that no other index supersedes. Blobs that only they

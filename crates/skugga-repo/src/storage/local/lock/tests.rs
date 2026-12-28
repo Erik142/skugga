@@ -174,6 +174,29 @@ fn confirm_writes_to_the_lock_file() {
     unwritable.confirm().unwrap_err();
 }
 
+/// Nothing may be written to the file of the readers lock.
+#[test]
+fn check_writes_nothing_and_needs_no_lock_on_a_read_only_file_system() {
+    let (dir, storage) = storage();
+    let path = dir.path().join("locks/readers");
+    for mode in [LockMode::Shared, LockMode::Exclusive] {
+        let lock = storage.lock(LockName::Readers, mode).unwrap().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .unwrap();
+        let before = lock.modified().unwrap();
+
+        lock.check().unwrap();
+
+        assert_eq!(lock.modified().unwrap(), before, "{mode:?}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{mode:?}");
+    }
+    NoLock.check().unwrap();
+}
+
 /// The age of a tombstone is measured against this time.
 #[test]
 fn confirm_renews_the_time_of_the_lock_file() {

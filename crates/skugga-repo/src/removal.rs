@@ -2,6 +2,10 @@
 //!
 //! What is deleted here is gone for good, so every function takes the locks that it needs, and
 //! the decision what to delete is made by the caller under the same locks.
+//!
+//! A server can give up a lock at any time, and deleting a file that another program has open is
+//! tried for seconds. So the locks are checked again right before each deletion. A lock that is
+//! lost ends the operation, and is never taken again in it.
 
 use std::time::SystemTime;
 
@@ -38,7 +42,7 @@ impl WriterLock {
 }
 
 /// The exclusive readers lock: nobody reads what may be deleted.
-pub(crate) struct NoReaders(#[expect(dead_code, reason = "held until drop")] Box<dyn LockHandle>);
+pub(crate) struct NoReaders(Box<dyn LockHandle>);
 
 impl NoReaders {
     pub(crate) fn lock(repository: &Repository) -> Result<Self, Error> {
@@ -49,19 +53,37 @@ impl NoReaders {
             .map(Self)
             .ok_or(Error::Locked)
     }
+
+    /// Fails if the lock may have been lost.
+    fn check(&self) -> Result<(), Error> {
+        self.0
+            .check()
+            .map_err(|source| Error::storage(StorageOp::ConfirmLock, source))
+    }
+}
+
+/// What has to be held while files are deleted: always the writer lock, and for most files the
+/// other one too.
+type Locks<'a> = (&'a mut WriterLock, Option<&'a NoReaders>);
+
+/// Fails if one of the locks may have been lost.
+fn check((writer, readers): &mut Locks<'_>) -> Result<(), Error> {
+    writer.confirm()?;
+    readers.map_or(Ok(()), NoReaders::check)
 }
 
 /// Deletes the manifests of these backups and makes that durable.
 pub(crate) fn remove_manifests(
     repository: &Repository,
-    (writer, _): (&mut WriterLock, &NoReaders),
+    (writer, readers): (&mut WriterLock, &NoReaders),
     backups: &[ObjectId],
 ) -> Result<(), Error> {
-    writer.confirm()?;
+    let mut locks = (writer, Some(readers));
     let storage = repository.storage();
     let names: Vec<_> = backups.iter().copied().map(ObjectName::Manifest).collect();
     let mut removed = 0;
     let result = names.iter().try_for_each(|name| {
+        check(&mut locks)?;
         storage
             .remove(name)
             .map_err(|source| Error::storage(StorageOp::Remove, source))?;
@@ -88,57 +110,68 @@ pub struct Undeleted {
 /// Deletes packs and makes that durable. Returns those that could not be deleted.
 pub(crate) fn remove_packs(
     repository: &Repository,
-    (writer, _): (&mut WriterLock, &NoReaders),
+    (writer, readers): (&mut WriterLock, &NoReaders),
     permits: &[Permit],
 ) -> Result<Vec<Undeleted>, Error> {
     let names = permits.iter().map(|it| ObjectName::Pack(it.pack()));
-    remove(repository, writer, &names.collect::<Vec<_>>())
+    let names: Vec<_> = names.collect();
+    remove(repository, (writer, Some(readers)), &names)
 }
 
 /// Deletes index files like [`remove_packs`]. Each must be superseded by one that is durable and
 /// stays.
 pub(crate) fn remove_indexes(
     repository: &Repository,
-    (writer, _): (&mut WriterLock, &NoReaders),
+    (writer, readers): (&mut WriterLock, &NoReaders),
     ids: &[ObjectId],
 ) -> Result<Vec<Undeleted>, Error> {
     let names: Vec<_> = ids.iter().copied().map(ObjectName::Index).collect();
-    remove(repository, writer, &names)
+    remove(repository, (writer, Some(readers)), &names)
 }
 
-/// Deletes tombstones like [`remove_packs`]. Those that replace damaged ones must be durable, and
-/// the packs of a readable one must be gone.
+/// Deletes tombstones like [`remove_packs`]. The packs of each must be gone.
+pub(crate) fn remove_used_up_tombstones(
+    repository: &Repository,
+    (writer, readers): (&mut WriterLock, &NoReaders),
+    names: &[ObjectName],
+) -> Result<Vec<Undeleted>, Error> {
+    remove(repository, (writer, Some(readers)), names)
+}
+
+/// Deletes damaged tombstones like [`remove_packs`]. Those that replace them must be durable.
 /// Needs no exclusive readers lock, because readers can do without tombstones.
 pub(crate) fn remove_tombstones(
     repository: &Repository,
     writer: &mut WriterLock,
     names: &[ObjectName],
 ) -> Result<Vec<Undeleted>, Error> {
-    remove(repository, writer, names)
+    remove(repository, (writer, None), names)
 }
 
 /// Goes on after a file that cannot be deleted, because otherwise it would keep all others. Fails
-/// if the whole storage did.
+/// if the whole storage did, or if a lock was lost.
 fn remove(
     repository: &Repository,
-    writer: &mut WriterLock,
+    mut locks: Locks<'_>,
     names: &[ObjectName],
 ) -> Result<Vec<Undeleted>, Error> {
     let mut undeleted = Vec::new();
     if names.is_empty() {
         return Ok(undeleted);
     }
-    writer.confirm()?;
-    // The lock says nothing about the path, and much time may have passed.
+    // The locks say nothing about the path, and much time may have passed.
     repository.expect_present()?;
     let storage = repository.storage();
     let mut removed = Vec::new();
     for &file in names {
+        check(&mut locks)?;
         match storage.remove(&file) {
             Ok(()) => removed.push(file),
             Err(source) => {
                 let error = Error::storage(StorageOp::Remove, source);
                 let error = blame_file(repository, error)?;
+                // Trying took time, and nothing may check the locks after the last file.
+                check(&mut locks)?;
                 undeleted.push(Undeleted { file, error });
             }
         }
