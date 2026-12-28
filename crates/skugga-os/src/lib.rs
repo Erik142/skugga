@@ -8,6 +8,15 @@ use std::io;
 
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(any(windows, test))]
+mod file_id;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+pub use file_id::FileId;
+#[cfg(windows)]
+pub use windows::{Volume, allocated_size, change_time, file_id, link_count, set_sparse, volume};
 
 /// Flushes a file or a directory to stable storage.
 ///
