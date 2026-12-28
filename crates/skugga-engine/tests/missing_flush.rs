@@ -11,6 +11,10 @@ mod gpt_builder;
 #[path = "support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[cfg(windows)]
+#[path = "../../skugga-repo/tests/common/share.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod share;
 
 use std::io;
 use std::path::Path;
@@ -37,9 +41,20 @@ impl DirectoryFlush for ShareAnswering {
     }
 }
 
+/// Backs up twice. The second run has the warning again, but not twice.
+fn expect_one_warning_per_run(repository: &Repository, case: &str) {
+    let source = MemorySource::new(Image::new(&[noise(1, 3 * CHUNK)]).bytes);
+    for run_number in 1..=2 {
+        let report = run(&source, repository).unwrap();
+
+        let case = format!("{case}, run {run_number}");
+        assert_eq!(report.warnings, [Warning::NamesNotDurable], "{case}");
+        assert_eq!(repository.backups().unwrap().valid.len(), run_number);
+    }
+}
+
 #[test]
 fn missing_directory_flush_is_a_warning() {
-    let source = MemorySource::new(Image::new(&[noise(1, 3 * CHUNK)]).bytes);
     // Invalid function, not supported, invalid parameter.
     for code in [1, 50, 87] {
         let (directory, _) = new_repository(CHUNK);
@@ -47,13 +62,18 @@ fn missing_directory_flush_is_a_warning() {
         let storage = storage.with_directory_flush(Box::new(ShareAnswering(code)));
         let repository = Repository::open_in(Box::new(storage)).unwrap();
 
-        // The second run has the warning again, but not twice.
-        for run_number in 1..=2 {
-            let report = run(&source, &repository).unwrap();
-
-            let case = format!("error {code}, run {run_number}");
-            assert_eq!(report.warnings, [Warning::NamesNotDurable], "{case}");
-            assert_eq!(repository.backups().unwrap().valid.len(), run_number);
-        }
+        expect_one_warning_per_run(&repository, &format!("error {code}"));
     }
+}
+
+/// With the answers of Windows itself. If it did not say that this is a share, the missing flush
+/// would be a failure.
+#[cfg(windows)]
+#[test]
+fn backup_to_a_real_share_warns_once() {
+    let (directory, _) = new_repository(CHUNK);
+    let share = share::Share::new(directory.path());
+    let repository = Repository::open(share.path()).unwrap();
+
+    expect_one_warning_per_run(&repository, "real share");
 }
