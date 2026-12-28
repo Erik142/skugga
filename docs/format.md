@@ -332,7 +332,7 @@ Counts are compared with the bytes actually remaining before any buffer is reser
 
 Programs that write to the same repository must agree on these rules.
 
-**Lock primitive.** OS locks on whole files, taken without waiting: `flock` on Linux and macOS, `LockFileEx` over the whole byte range on Windows. POSIX `fcntl` record locks are not a substitute, because on Linux they do not exclude `flock` locks. Lock files are regular files and are opened without following links. `locks/writer` is empty or holds one zero byte, and a longer file is refused; nothing is written to `locks/readers`. A writer creates `locks/readers` if it is absent. If it is absent on a read-only file system, a reader goes on without a lock. Behaviour over SMB is not verified yet.
+**Lock primitive.** OS locks on whole files, taken without waiting: `flock` on Linux and macOS, `LockFileEx` over the whole byte range on Windows. POSIX `fcntl` record locks are not a substitute, because on Linux they do not exclude `flock` locks. Lock files are regular files and are opened without following links. `locks/writer` is empty or holds one zero byte, and a longer file is refused; nothing is written to `locks/readers`. A writer creates `locks/readers` if it is absent. If it is absent on a read-only file system, a reader goes on without a lock. What is known over SMB comes from one setup only, a share of a Windows Server 2025 machine that it opens itself (`\\localhost`, CI runs 52310072137 and 52311976505): these locks exclude each other through the same share, a second share and the local path; when the server closes an open lock file, the client's handle stops working and the lock stays until that handle is closed. **Not verified:** Samba, locks between operating systems, a dropped or interrupted connection, and any real network or NAS. A directory flush is refused on such a share (error 1); a writer then goes on and warns that names are not durable ([architecture.md](architecture.md) section 7).
 
 | Operation | `locks/writer` | `locks/readers` |
 |---|---|---|
@@ -343,6 +343,17 @@ Programs that write to the same repository must agree on these rules.
 | Prune | exclusive throughout | exclusive, while it deletes |
 
 Whoever takes both takes `locks/writer` first.
+
+**Checking a lock.** A lock can be lost while its holder runs, so it is checked by a request through the handle that holds it, which the server has to answer, not a cache of the client. An error means that the lock is lost. A lost lock is never taken again within the same operation.
+
+| Lock | Check |
+|---|---|
+| `locks/writer` | Write the zero byte through the held handle and flush it |
+| `locks/readers` | Ask for a property of the open file; nothing is written |
+
+- Right before each deletion of a published file, the writer lock is checked, and the readers lock too if the operation holds it exclusively. If a check fails, nothing more is deleted.
+- Right before a restore first changes its target, it checks the readers lock, and stops if it is lost. Later losses do not stop it, because each chunk is checked before it is written.
+- On a read-only file system, where a reader has no lock, there is nothing to check.
 
 **Publishing.** A file is written under `tmp/`, flushed and renamed to its final name, which must not exist. A published file is never changed. Only the holder of the writer lock publishes, and it may delete what it finds in `tmp/`.
 

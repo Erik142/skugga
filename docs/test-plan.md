@@ -7,21 +7,42 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | Tier | Machine | Covers |
 |---|---|---|
 | T1 | Mac, `cargo test` | Format, repository, pipeline, GPT and NTFS parsing, raw-image backup and restore (M2), guard policy (M3), with fakes and image files. Every change |
-| T2 | Mac or Linux host, cargo-fuzz (nightly) | Parsers |
-| T3 | Linux host | Portable core on Linux (M2); Samba share tests and SMB fault injection (M3) |
-| T4 | Windows 11 x86_64 VM under KVM, over SSH | VSS spike (M2); from M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker |
-| T5 | Second KVM VM on the Linux host | Boots restored and cloned disks; WinPE |
+| T2 | Mac, cargo-fuzz (nightly) | Parsers |
+| T3 | Local arm64 Linux VM on the Mac (to be made) and CI (x86_64) | Portable core on Linux |
+| CI | GitHub runners `windows-latest` (Windows Server), `ubuntu-latest`, `macos-latest`, on every push | Format, lint and tests on each system; on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
+| T4 | Windows 11 x86_64 VM under KVM on the rented host, over SSH | From M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker; with Samba and a firewall on the host, SMB tests and fault injection |
+| T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
 
 No Hyper-V and no Hyper-V PowerShell cmdlets. VHDX files are created and attached with the virtdisk API (`CreateVirtualDisk`, `AttachVirtualDisk`), or `diskpart` in setup scripts. The tool itself never runs on the user's bare-metal Windows desktop.
 
+The milestone 3 specs tag each criterion with where it runs. One that did not run there is NOT VERIFIED.
+
+| Tag | Where | State |
+|---|---|---|
+| [P] | Every system, with fakes or files | CI and Mac; the local Linux VM is not made |
+| [R] | `windows-latest` runner: administrator, VHDX, loopback share | Runs in CI |
+| [VM] | Windows 11 VM on the rented host | Host not rented |
+| [VM+S] | The same VM, with Samba and a firewall on the host | Host not rented |
+
+A loopback share (`\\localhost\...`) says nothing about a real network, a NAS or power loss.
+
 ## 2. VM harness
+
+**On the runner.** The VHDX harness and the share helper (`crates/skugga-repo/tests/common`) refuse to run anywhere but on a GitHub-hosted runner. The harness creates, attaches and detaches images and records them in its ledger; it does not partition or format them.
+
+**Rented host.** The harness controls an x86_64 Linux machine with KVM, rented for a test run. No script for it exists yet.
+- Renting it, with provider and cost, needs the user's approval each time.
+- A script makes it, so that a run can be repeated; it is deleted after the run, once the logs are on the Mac.
+- It holds test data only: no real backup, no credentials beyond those of the run.
+- Samba, the VM and its remote access are reachable through SSH only, never from the internet.
+- The user's own Linux machines are production systems: no test runs there and nothing is installed there.
 
 - **Base image**: Windows 11 x86_64, OVMF, swtpm, e1000e network, system disk on emulated AHCI or NVMe. No virtio drivers, so the restored system needs no special drivers. An edition with BitLocker (Pro or Enterprise) is needed for the BitLocker tests.
 - **Clean start**: each run uses a throwaway qcow2 overlay on the read-only base image.
-- **Control**: the Mac connects over SSH to the Linux host and through it to the VM. Sources are copied in and built there; test output is copied back.
+- **Control**: the Mac connects over SSH to the rented host and through it to the VM. Sources are copied in and built there; test output is copied back.
 - **Safety**: the image contains the guard's development marker. Tests write only to VHDX files in one directory, recorded in the guard's ledger.
-- **Prerequisites to confirm** (host not inspected yet): x86_64 CPU with `/dev/kvm`, 16 GB RAM or more, about 200 GB free disk, QEMU, OVMF, swtpm, Samba. Nothing is installed without the user's approval.
+- **Prerequisites of the rented host** (none rented yet): x86_64 CPU with `/dev/kvm`, 16 GB RAM or more, about 200 GB free disk, QEMU, OVMF, swtpm, Samba. Nothing is installed without the user's approval.
 
 ## 3. Test levels
 
@@ -57,22 +78,22 @@ Pass: no panic, no sanitizer report, no allocation above the format limits, and 
 |---|---|---|---|
 | Crash at any step | `FaultStorage` stops all operations after step *n*; the test repeats for **every** *n* | T1 | Earlier backups restore exactly; no partial backup listed |
 | Lost unflushed data | `FaultStorage` drops or truncates writes not followed by a flush | T1 | Same |
-| Killed process | Test starts a child process and kills it at random points (SIGKILL; `TerminateProcess` in T4) | T1, T4 | Same; the next run gets the lock |
-| Full target | `FaultStorage` returns "no space" at byte *n*; a small VHDX in T4; a quota on the share in T3 | T1, T3, T4 | `StorageFull`; earlier backups intact |
-| Lost share | Stop smbd or drop packets with a firewall rule during a run | T3 + T4 | Error, no manifest; the next run succeeds |
-| Lost lock | Close the lock's SMB session on the server, then let the writer reach its commit | T3 + T4 | Commit refused |
+| Killed process | Test starts a child process and kills it at random points (SIGKILL; `TerminateProcess` on Windows) | T1, CI, T4 | Same; the next run gets the lock |
+| Full target | `FaultStorage` returns "no space" at byte *n*; a small VHDX in T4; a quota on the Samba share of the rented host | T1, T4 | `StorageFull`; earlier backups intact |
+| Lost share | Remove a loopback share (CI); stop smbd or drop packets with a firewall rule (T4) | CI, T4 | Error, no manifest; the next run succeeds |
+| Lost lock | Close the lock's open file on the server (`net file /close` on a loopback share; SMB session on Samba), then let the writer reach its commit, a deletion or a restore | CI, T4 | Commit and deletion refused; a restore that already changed its target goes on |
 | Corrupted chunk | Flip bytes in a pack, index or manifest | T1 | `Corrupt` naming the object; other backups still readable |
 | Interrupted restore or clone | Kill during writing | T1 (restore to image, M2), T4 | Target has no valid GPT; rerun succeeds |
 | Power loss of the VM host or NAS | Kill the QEMU process while it writes to its virtual disk | T5 | Earlier backups intact |
 | Real NAS power loss | Not simulated | none | **NOT VERIFIED** |
 
-Samba on the Linux host stands in for TrueNAS. A final manual run against the real TrueNAS share needs a dedicated test directory from the user.
+Samba on the rented host stands in for TrueNAS. A final manual run against the real TrueNAS share needs a dedicated test directory from the user.
 
 ## 6. Boot test (KVM, OVMF)
 
-1. In the Windows VM: back up the VM's own running system disk to a share on the Linux host.
+1. In the Windows VM: back up the VM's own running system disk to a share on the rented host.
 2. In the VM: restore to a new VHDX. The target is set offline before its GPT is written and is **never brought online on the source system**, because Windows may change a duplicate disk's identity and break booting.
-3. Detach it, copy it to the Linux host, convert to qcow2 with `qemu-img` (reads VHDX).
+3. Detach it, copy it to the rented host, convert to qcow2 with `qemu-img` (reads VHDX).
 4. Boot it in a second VM with **fresh OVMF variables**, a new swtpm and an isolated network. This proves the disk boots through the EFI partition alone, without saved firmware entries.
 5. Pass, within 15 minutes: a startup task in the image writes a marker to the serial port, SSH answers, the marker-file hash list matches, and `chkdsk C: /scan` reports no problems.
 
@@ -80,7 +101,7 @@ Samba on the Linux host stands in for TrueNAS. A final manual run against the re
 |---|---|
 | Same controller type as the source (AHCI and NVMe each) | Required |
 | Different controller type | Informational; may fail without driver changes |
-| Secure Boot firmware | Required once. The Mac has a Secure Boot OVMF build; the Linux host is not checked |
+| Secure Boot firmware | Required once. The Mac has a Secure Boot OVMF build; the rented host is not checked |
 | BitLocker-enabled source | Required: restored disk boots unencrypted and the warning was shown |
 | Larger target disk | Required |
 
@@ -104,3 +125,52 @@ NTFS test images for M2 are committed under `crates/skugga-engine/tests/data/ntf
 - Performance figures: emulated disks are not representative. Measurements compare designs, nothing more.
 
 These need a sacrificial PC and disk, and remain NOT VERIFIED until the user offers one.
+
+## 9. Tests that do not run on Windows
+
+Engine and CLI, 11 tests:
+
+| Test | Runs on | Reason |
+|---|---|---|
+| `restored_file_is_private` | Unix | Unix modes |
+| `path_to_an_open_file_is_refused` | Unix | `/dev/fd` |
+| `new_target_needs_a_directory_that_can_be_flushed` | Unix | Uses a mode that denies reading the directory |
+| `restored_file_has_no_inherited_access_control_entry` | macOS | macOS access control lists |
+| `refuses_repository_path_through_the_data_volume` | macOS | macOS data volume |
+| `cli_refuses_an_image_in_the_repository_under_another_path` | macOS | macOS data volume |
+| `restored_image_is_sparse` | Unix | Windows has `restored_image_is_sparse_on_ntfs` |
+| `cli_refuses_an_open_image_from_the_repository` | Unix | `/dev/stdin` |
+| `late_failure_does_not_hide_damage` | Unix | Modes make `tombstones/` refuse new files; Windows would need an ACL change |
+| `late_failure_of_prune_says_what_was_deleted` | Unix | The same |
+| `fifo_that_appeared_is_refused_without_waiting` | Unix | FIFO |
+
+Repository and OS calls, 13 tests:
+
+| Test | Runs on | Reason |
+|---|---|---|
+| `vanished_repository_is_not_listed_as_empty`, `vanished_repository_is_not_searched_as_empty` (`list_vanished.rs`) | Unix | Windows refuses to rename a directory with open files; `lost_share.rs` covers listing there |
+| `vanished_storage_is_not_reported_as_missing`, `empty_directory_in_place_of_the_repository_is_a_storage_failure`, `repository_that_vanishes_while_a_session_starts_is_noticed`, `commit_is_refused_after_the_repository_vanished`, `repository_that_was_replaced_after_the_mark_is_left_alone`, `packs_of_a_lost_share_do_not_count_as_deleted` | Unix | Windows refuses to rename a directory with open files |
+| `only_the_owner_has_access_by_default`, `the_umask_decides_if_requested` | Unix | Unix modes |
+| `inherited_access_control_entries_are_removed`, `an_inherited_entry_is_removed`, `only_an_unsupported_full_flush_falls_back` | macOS | macOS calls |
+
+Some tests that run on Windows leave out cases there: special files (FIFO, socket, `/dev`), `name/..` paths, permission-denied cases, and control characters in file names.
+
+**Limits of the runner.** Deny ACLs do not bind the runner's account for listing, creating and deleting. Tests of denied rights therefore hold files open with restricted share modes, and `stays_readable_when_write_access_is_removed` shows only that nothing needs to open a file for writing.
+
+## 10. Milestone 3 part 1: criteria not verified
+
+Criteria of [windows-storage.md](../reqs/windows-storage.md) that have not run as written:
+
+| Criterion | Environment | State |
+|---|---|---|
+| AC-06 `power_cut_keeps_earlier_backups` | [VM] | PENDING, NOT VERIFIED |
+| AC-09, mount-point case | [R] | PENDING; moved to the write-guard plan, which formats volumes |
+| AC-12 `closed_session_prevents_commit` | [VM+S] | PENDING. On loopback the lock stays with the client's handle, so the second writer cannot take it first; the test runs the rest: the first commit fails |
+| AC-13 `locks_exclude_other_systems` (the format freeze needs it) | [VM+S] | PENDING, NOT VERIFIED |
+| AC-16 `interrupted_network_creates_no_partial_backup` | [VM+S] | PENDING, NOT VERIFIED |
+| AC-17 `full_volume_is_reported` | [R] | PENDING; moved to the write-guard plan |
+| AC-18 `full_quota_is_reported` | [VM+S] | PENDING, NOT VERIFIED |
+| AC-19 `cancel_interrupts_a_blocked_call` | [VM+S] | PENDING, NOT BUILT (FR-14) |
+| AC-20 `tombstone_age_uses_the_server_clock` | [VM+S] | PENDING, NOT VERIFIED; the code exists |
+| AC-28 `restore_goes_on_after_a_lost_lock` | [VM+S] | PENDING as written, for the reason of AC-12; the test runs the rest: the restore goes on and the image is right |
+| AC-29 `interrupted_lock_is_never_held_twice` | [VM+S] | PENDING, NOT VERIFIED |
