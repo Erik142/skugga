@@ -50,11 +50,12 @@ impl Pruner<'_> {
             self.forget_packs(permits.iter().map(Permit::pack));
             return Ok(());
         }
-        let undeleted = remove_packs(self.repository, (writer, &readers), &permits)?;
-        let left: HashSet<_> = undeleted.iter().map(|it| it.file).collect();
+        let (removed, result) = remove_packs(self.repository, (writer, &readers), &permits);
+        let gone: HashSet<_> = removed.files.into_iter().collect();
         let packs = permits.iter().map(Permit::pack);
-        self.forget_packs(packs.filter(|&pack| !left.contains(&ObjectName::Pack(pack))));
-        self.report.undeleted.extend(undeleted);
+        self.forget_packs(packs.filter(|&pack| gone.contains(&ObjectName::Pack(pack))));
+        self.report.undeleted.extend(removed.undeleted);
+        result?;
         self.clean_up((writer, &readers))
     }
 

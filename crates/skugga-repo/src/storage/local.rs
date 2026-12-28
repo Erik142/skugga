@@ -226,8 +226,8 @@ impl Storage for LocalStorage {
     fn sync_published(&self, name: &ObjectName) -> io::Result<()> {
         // Flushing needs write access on Windows; the content is not modified.
         let path = self.path(name);
-        let file = OpenOptions::new().write(true).open(&path);
-        name_path(file.and_then(|file| flush(&file)), &path)
+        let open_and_flush = || flush(&OpenOptions::new().write(true).open(&path)?);
+        name_path(self.retry.publish(open_and_flush), &path)
     }
 
     fn sync_names(&self, names: &[ObjectName]) -> io::Result<()> {

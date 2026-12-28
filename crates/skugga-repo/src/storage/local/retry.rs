@@ -1,5 +1,5 @@
-//! Waiting out programs that block a rename or a deletion, such as a virus scanner that opened a
-//! new file (windows-storage FR-01, FR-02, BR-01).
+//! Waiting out programs that block a rename, a deletion or the flush of a published file, such as a
+//! virus scanner that opened a new file (windows-storage FR-01, FR-02, BR-01).
 
 use std::fmt;
 use std::io;
@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long one rename or deletion is repeated.
+/// How long one rename, flush or deletion is repeated.
 const PER_FILE: Duration = Duration::from_secs(10);
 /// How long all repetitions of deletions take together in one operation.
 const PER_OPERATION: Duration = Duration::from_secs(60);
@@ -65,9 +65,10 @@ impl Retry {
         *self.left() = PER_OPERATION;
     }
 
-    /// Repeats a blocked rename for up to 10 s.
-    pub(super) fn publish(&self, rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-        self.repeat(PER_FILE, rename).0
+    /// Repeats a blocked step of publishing, which is the rename or the flush after it, for up to
+    /// 10 s.
+    pub(super) fn publish(&self, step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        self.repeat(PER_FILE, step).0
     }
 
     /// Repeats a blocked deletion for up to 10 s, but not longer than what the operation has
@@ -282,5 +283,25 @@ mod tests {
             assert!(message.contains("another program has it open"), "{message}");
         }
         assert_eq!(clock.elapsed(), seconds(20));
+    }
+
+    /// An absent file stands for one that cannot be opened.
+    #[test]
+    fn storage_waits_for_the_flush_of_a_published_file() {
+        use super::super::tests::storage;
+        use crate::storage::{ObjectName, Storage};
+
+        /// `ENOENT` and `ERROR_FILE_NOT_FOUND`.
+        const ABSENT: &[i32] = &[2];
+
+        let (_dir, mut storage) = storage();
+        let (retry, clock) = retry(ABSENT);
+        storage.retry = retry;
+
+        let name = ObjectName::Config;
+        let message = storage.sync_published(&name).unwrap_err().to_string();
+
+        assert_eq!(clock.elapsed(), seconds(10));
+        assert!(message.contains("repo.cfg: another program"), "{message}");
     }
 }

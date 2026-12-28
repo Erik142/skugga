@@ -8,6 +8,7 @@ use skugga_format::blob::BlobId;
 use skugga_format::header::ObjectId;
 use skugga_format::tombstone::Tombstone;
 use skugga_repo::cancel::CancelToken;
+use skugga_repo::error::Interrupted;
 use skugga_repo::storage::{ObjectKind, ObjectName};
 use skugga_repo::verify::RetireReport;
 use skugga_repo::{Error, Repository};
@@ -22,6 +23,12 @@ pub const TOMBSTONE: ObjectName = ObjectName::Tombstone(TOMBSTONE_ID);
 
 pub fn retire(repository: &Repository) -> Result<RetireReport, Error> {
     repository.retire_damaged(&CancelToken::default())
+}
+
+pub fn retire_reporting(
+    repository: &Repository,
+) -> Result<RetireReport, Interrupted<RetireReport>> {
+    repository.retire_damaged_reporting(&CancelToken::default())
 }
 
 /// The pack with the only copy of a blob.
