@@ -1730,3 +1730,315 @@ For M3:
 - `Allocation::Used` fits the bitmap ioctl, also when it is read in chunks.
 - To decide: the policy for failed writers, and what a rerun does while a killed run's snapshots still exist.
 
+## Plan: Keep a repository safe on Windows and over SMB          spec: reqs/windows-storage.md (all), reqs/write-guard.md (FR-11, FR-12 only)   planned: 2026-12-28   status: approved
+
+Milestone 3, first part. Design: [architecture](docs/architecture.md) (sections 2, 3, 7, 9), [format](docs/format.md) (section 13), [test plan](docs/test-plan.md). Engineer: `implementer` (T-74: `docs-writer`). Task ids continue.
+
+### Questions for the user (answer before the named task)
+- Q-A (T-64): which crate for the Win32 calls, all inside `skugga-os`? Recommended: `windows-sys` 0.61.2, already in `Cargo.lock` through `tempfile`, features `Win32_Foundation`, `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_System_Ioctl`. Alternatives: `windows` 0.101 (named in architecture section 13), or hand-declared `extern` as in `apple.rs` (no dependency, more `unsafe` to review).
+- Q-B (optional, before T-64): install `rustup target add x86_64-pc-windows-gnu` and mingw-w64, so that `cargo clippy --all-targets` checks `cfg(windows)` code on the Mac? Without it, every Windows compile or lint error costs a push. Whether zstd builds that way is [U].
+- Q-C (T-63 on): approve pushes at the points P1 to P6 (below), each with its fix pushes? Branches `spike/winstore` and `m3-windows-storage`, created with `--no-track`. The unpushed commit `c577bc3` on `main` goes with them.
+- Q-D (T-67): AC-17 and AC-09 need a formatted and mounted VHDX. Formatting is a "change" under write-guard FR-15 / BR-06, which needs the deciding function of the guard (FR-01, FR-09), and neither is in this plan. Recommended: the harness selects the disk only by the path of the VHDX file that it just created and recorded (never by number or letter), all programs start in one module, and FR-15 stays NOT MET until the write-guard plan adds the check there. Alternative: pull that function into T-67 (more scope, one more task).
+- Q-E: local commit per task, and worktrees for the parallel groups? Without them, run all tasks in id order.
+
+### Answers (user, 2026-12-28: "Approve defaults")
+- Q-A: `windows-sys` 0.61.2 as a direct dependency of `skugga-os`. Q-B: no install. Q-C: P1 to P6 approved, with fix pushes. Q-E: yes.
+- Q-D: nothing is partitioned or formatted without the guard check. The check needs the guard function and the disk facts behind it, which is the write-guard plan's work. So T-67 delivers create, attach, detach, ledger and cleanup only; AC-17 `full_volume_is_reported` and the mount-point case of AC-09 move to the write-guard plan (pending until then).
+- S2 to S16: plan defaults.
+
+### Spec ambiguities and contradictions (reqs/ unchanged; the plan uses the default until the user says otherwise)
+- S1 See Q-D.
+- S2 AC-03 and AC-04 say a process "holds" a pack. Prune reads a pack before it deletes it, so a holder that denies read sharing makes prune skip the pack and AC-03 fail. Default: the holder shares read and write, not delete. A scanner that denies reading is not covered by the spec.
+- S3 FR-01 and FR-02 cover rename and delete only. A scanner that denies write sharing also blocks `sync_published` (it opens for write) and the read-back, which gives `Unverified`. Default: not retried.
+- S4 BR-01 "one command" has no meaning in the library. Default: one public repository operation (session up to commit, forget, prune, retire-damaged).
+- S5 BR-04 says the error names another program, but error 5 can also be a missing permission.
+- S6 FR-03 stops at the repository directory. `init` also flushes its parent (the repository's own name), which on Windows may be refused for lack of rights (drive or share root). Default: flush it; access denied there gives the warning, any other error fails.
+- S7 FR-04 wants a warning "in the report", but forget has no report. Default: the repository offers a flag; the backup `Report` gets a warning; the CLI prints it for every command.
+- S8 FR-08 "give the lock to the next run within 5 s" can mean that a run started at once may get `Locked` (no waiting is in scope). Default: the test retries the start and requires success within 5 s.
+- S9 FR-22 names forget and prune. `verify --retire-damaged` also deletes, and prune empties `tmp/` before it has the readers lock. Default: check in retire-damaged too; `tmp/` is not checked.
+- S10 FR-17 does not say "on Windows", and `:` is a legal file name on Unix. It also does not cover `--repo`. Default: Windows only, target and source image only.
+- S11 AC-21 is a set of other tests, not one test. Default: the evidence is the Windows job log showing each listed image-restore test; no test carries the name `image_restore_works_on_windows`.
+- S12 image-restore NFR-02 forbids device paths in crate sources; AC-22 needs them in a test. write-guard replaces that rule by BR-07, which is not built yet. Default: follow write-guard; AC-22 sits in its own file without any request for write access.
+- S13 For the write-guard plan: BR-07 reports `DeviceIoControl` and device-path text outside its list, and none of the four purposes fits FR-20 (sparse flag) or the FR-17 refusal code.
+- S14 The ledger format is not specified, and BR-04 (writable by administrators only) is outside this scope. Default: the harness defines the format; access rights follow with the write guard.
+- S15 FR-18 "gives no file identity": FAT can report ids that are not stable instead of none. Default: an error or an all-zero id counts as none. FAT and exFAT stay [U].
+- S16 BR-03 wants a query that the server answers, not the client cache, but names none. T-63 finds one.
+
+### Assumptions / open risks
+- A40 The Win32 calls go into `skugga-os`. No `skugga-windows` crate yet. Opening directories and share modes use safe `std` (`OpenOptionsExt`).
+- A41 The harness is test code in `crates/skugga-repo/tests/common/`, included by `#[path]`. No new crate.
+- A42 SMB shares and open files are controlled with `net.exe`, which BR-06 does not list. If T-63 shows that only PowerShell works, it starts from the harness module, and closing a file is not one of the "fixed queries" of BR-06: report that as a further contradiction.
+- Code facts that the tasks must handle: `sync_names` flushes the repository directory **first** (`BTreeSet` order), AC-05 needs it last; `name_path` drops `raw_os_error()`, so blocked and "not offered" codes must be read before it; `storage/local.rs` already has 406 lines, over the budget, so T-65 splits it; `target_file` takes identity from `Metadata`, which Windows needs from a handle.
+- The Mac cannot run Windows code. For [R] tests the failing run before the fix is not observed, to save pushes; [P] parts are written red first on the Mac.
+- CI uses current stable Rust (1.101), the Mac 1.91.1. A new lint fails the Windows job before any test runs.
+- The Windows job takes about 27 min today (limit 90, NFR-02). New kill and block tests add minutes.
+- Loopback SMB is not a network. Nothing here shows power-loss durability; only AC-06 [VM] does.
+
+### Definition of Done (all tasks)
+- Formatted, linted, builds; acceptance tests written first, with exactly the names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; functions at most 40 lines, files at most 400; no new dependency or tool without the user's yes; no secrets. All tasks must not touch `reqs/**`, `fuzz/**`, `crates/skugga-format/**`, or `docs/**` unless owned.
+- **GATE** (after every task, on the Mac): `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked` (about 17 min).
+- **RUNNER** (every [R] criterion): the `gate (windows-latest)` job is green and its log has each named test with `ok`: `gh run view <run> --job <job> --log | grep -E '<test names>'`. A named test that does not appear is a failure. Until then the task is `built, runner pending`, never `done`.
+- [VM] and [VM+S] criteria are listed as PENDING / NOT VERIFIED, never done.
+- No test, tool or program writes to a physical disk (the runner's disks count as physical). Only VHDX files of the harness are changed.
+
+### Execution order
+Walking skeleton: T-63 (runner, share, flush, VHDX), then T-64.
+T-63 -> T-64 -> G1 {T-65, T-67, T-69} -> T-66 -> T-68 -> G2 {T-70, T-71} -> G3 {T-72, T-73} -> T-74.
+T-66 may run beside T-67 and T-69. Critical path: T-63 -> T-64 -> T-65 -> T-66 -> T-68 -> T-71 -> T-73 -> T-74.
+
+Push points (each needs the user's approval):
+
+| Point | Content | Proves |
+|---|---|---|
+| P1 | T-63 on `spike/winstore`, own short workflow | platform assumptions |
+| P2 | T-64, T-65, T-67, T-69 | calls, flush, harness, restore |
+| P3 | T-66, T-68 | retries, locks, lost share |
+| P4 | T-70, T-71 | refusals, lost locks |
+| P5 | T-72, T-73 | ported tests |
+| P6 | T-74, merge to `main` | NFR-02 on `main` |
+
+### Tasks
+
+#### T-63 — Spike: what the Windows runner offers          [ ] todo
+- Type: spike (time box one day, one or two pushes)
+- Requirements: enabling FR-03 to FR-05, FR-07, FR-09, FR-11, FR-12, FR-19, FR-23; write-guard FR-11
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D3 — unverified platform behaviour that decides the design; runs `diskpart`
+- Depends on: Q-C
+- Files owned: on branch `spike/winstore` only: `.github/workflows/spike.yml` (`ci.yml` removed there), `spike/**`. On `main`: notes in PLAN.md. Never merged.
+- Context: the spec assumes a directory flush and a loopback share (Risks, first item). Only `std`, `net.exe` and `diskpart`; no new dependency. `diskpart` scripts select by `vdisk file=` only.
+- Questions, each printed as one line with the error code:
+  - [ ] Q1 Directory flush (`FILE_FLAG_BACKUP_SEMANTICS`, write access, `sync_all`) on NTFS: nested directory, VHDX volume root, a parent the user does not own.
+  - [ ] Q2 The same on `\\localhost\<share>`.
+  - [ ] Q3 Share created and removed with `net share`; a second share of the same folder; `try_lock` conflicts between two processes over it.
+  - [ ] Q4 Can the server side close one open file (`net file /close`, else `net session /delete`, else `Close-SmbOpenFile`)? Does the next write and flush on the old handle fail?
+  - [ ] Q5 Which read-only query on a closed handle of `locks/readers` fails (`metadata()`, others)?
+  - [ ] Q6 Error codes of listing steps after the share is removed; is any of them 2 (file not found)?
+  - [ ] Q7 Codes of `rename` and `remove_file` against a handle without delete sharing; error kind of a full volume.
+  - [ ] Q8 File id of one file through two shares (`fsutil file queryfileid`).
+  - [ ] Q9 VHDX of 64 MiB: create, attach, format, mount to a folder, detach; symlink, junction, mount point.
+- Outcome if it fails:
+  - Q1 (local NTFS flush): FR-03 cannot be met and every backup would stop (BR-02). T-65 is BLOCKED, back to `requirements-engineer` for another mechanism (write-through rename covers publishing, not deletion). T-64, T-66, T-67, T-69, T-70 go on. No release claim for Windows.
+  - Q2 with 1, 50 or 87: expected, FR-04 applies. Q2 with any other code: each backup to such a share would stop; BR-02 needs a change before T-65.
+  - Q3 (no usable share): AC-10, AC-11 keep only the NTFS half, and AC-12, AC-14, AC-15, AC-24 (second share), AC-26 to AC-28 move to PENDING [VM+S]. T-68 and T-71 keep the code, tested with fakes. The spec tags need a change.
+  - Q4 (cannot close, or the handle survives): AC-12, AC-26 to AC-28 PENDING [VM+S]; a surviving handle also puts BR-03 in doubt and goes back to the spec.
+  - Q5 (no query fails): the readers check of FR-22 and FR-23 is BLOCKED, back to the spec; the writer check goes on.
+  - Q9: T-67, AC-17 and AC-09 (mount point) BLOCKED (unlikely, the VSS spike used a VHDX).
+- Verification: the run log answers Q1 to Q9; answers recorded in this section under the task status log.
+- Gate: simulator (runner)
+
+#### T-64 — Windows calls in skugga-os          [ ] todo
+- Type: enabling (enables FR-03, FR-16, FR-18 to FR-20, the harness ledger)
+- Requirements: NFR-03
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — `unsafe` FFI
+- Depends on: T-63, Q-A
+- Files owned: `crates/skugga-os/**`, root `Cargo.toml`, `Cargo.lock`     Must not touch: other crates
+- Context: from an open file: identity (volume serial and 128-bit id), link count, change time, sparse flag, allocated size, and whether it is remote, local NTFS or another local file system.
+- Acceptance criteria:
+  - [ ] Given two hard links and a copy, the links have one identity and link count 2, the copy another identity.
+  - [ ] Given a file on the runner, the volume is local NTFS; a sparse 1 GiB file allocates under 1 MiB; a write with the old modification time set back still moves the change time.
+  - [ ] A refused or all-zero id is an error of kind `Unsupported`. Every `unsafe` block has a `SAFETY` comment. No call opens a disk or volume.
+- Verification: GATE; cross clippy if Q-B; RUNNER for `cargo test -p skugga-os` tests in `tests/windows.rs`
+- Gate: host + [R]
+
+#### T-65 — Durable names on Windows, and the warning          [ ] todo
+- Type: slice
+- Requirements: FR-03, FR-04, FR-05, BR-02
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — durability order, public API
+- Depends on: T-63 (Q1, Q2), T-64
+- Files owned: `crates/skugga-repo/src/{storage.rs,repository.rs}`, `crates/skugga-repo/src/storage/local.rs`, `crates/skugga-repo/src/storage/local/{durability,listing,flush,platform,tests}.rs`, `crates/skugga-repo/tests/{directory_flush,names_flushed}.rs`, `crates/skugga-engine/src/{report,backup}.rs`, `crates/skugga-engine/tests/missing_flush.rs`, `crates/skugga-cli/src/{commands,forget,prune,verify,output}.rs`     Must not touch: `engine/src/target_file*`, `repo/tests/common/**`
+- Context: `sync_names` does nothing on Windows. A replaceable directory flush and a pure classification (code, kind of volume) make FR-04 and FR-05 testable on every system.
+- Acceptance criteria:
+  - [ ] AC-05 `names_are_flushed_on_windows` [R]: record of flushes over backup, forget, prune; each directory above a published or removed name flushed before the next step, the repository directory last.
+  - [ ] AC-07 `missing_directory_flush_is_a_warning` [P]: on a share, each of 1, 50, 87 lets a backup succeed with the warning once.
+  - [ ] AC-08 `failed_directory_flush_stops_the_run` [P]: an I/O error, and 1, 50, 87 on local NTFS, give `Storage` for backup, forget, prune; nothing deleted.
+  - [ ] Table test of the classification (share, local NTFS, other local; 1, 50, 87, 5, 1117). Forget prints the warning too (S7). `init` follows S6.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test missing_flush`; `cargo test --locked -p skugga-repo --test directory_flush`; RUNNER for AC-05, AC-07, AC-08
+- Gate: host + [P] + [R]    Risk/notes: AC-05 also runs on the Mac, but counts only from Windows.
+
+#### T-66 — Wait out programs that block a rename or a deletion          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-02, BR-01, BR-04, BR-05, NFR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — timed retry with an injected clock, known call sites
+- Depends on: T-65 (same files)
+- Files owned: `crates/skugga-repo/src/storage/local/retry.rs`, `storage/local.rs`, `storage.rs`, `prune.rs`, `forget.rs`, `session.rs`, `verify/retire.rs` (start of the budget only), `crates/skugga-repo/tests/blocked_files.rs`
+- Context: codes 5, 32, 33; 10 s per file, 60 s per operation (S4), then one attempt.
+- Acceptance criteria:
+  - [ ] AC-01 `publish_waits_for_a_blocking_program` [R]: held 2 s without sharing, then published, content unchanged.
+  - [ ] AC-02 `publish_gives_up_after_ten_seconds` [R]: held 30 s, `Storage` names the file after 10 to 12 s, no backup listed.
+  - [ ] AC-03 `delete_waits_for_a_blocking_program` [R]: aged dead pack held 2 s is gone after prune.
+  - [ ] AC-04 `blocked_deletions_share_one_minute` [R]: ten held packs, prune ends within 90 s, names all ten, backups intact.
+  - [ ] [P] policy with a fake clock: 0 repetitions without a block (NFR-04); no repetition for other codes or systems; the budget; the message of BR-04.
+  - [ ] A file opened for reading can be renamed and deleted (BR-05).
+- Verification: GATE; `cargo test --locked -p skugga-repo retry`; RUNNER for AC-01 to AC-04
+- Gate: host + [R]    Risk/notes: what `std::fs::rename` answers on Windows comes from T-63 Q7.
+
+#### T-67 — VHDX test harness with ledger, and a full volume          [ ] todo
+- Type: slice
+- Requirements: write-guard FR-11, FR-12; FR-13
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — runs programs that change disks
+- Depends on: T-63 (Q9), T-64, Q-D
+- Files owned: `crates/skugga-repo/tests/common/{vhdx,ledger,programs}.rs`, `crates/skugga-repo/tests/{vhdx_harness,full_volume}.rs`     Must not touch: `repo/src/**` (if `StorageFull` needs a product change, stop and report), `common/mod.rs`
+- Context: own directory under `%ProgramData%\skugga\`; ledger entry (path and file identity) written after `create vdisk` and before `attach`; drive letters are avoided, volumes are mounted to folders.
+- Acceptance criteria:
+  - [ ] write-guard AC-13 `harness_cleans_up_after_a_failure` [R]: a test that panics leaves no attached disk, no file, no ledger entry.
+  - [ ] AC-17 `full_volume_is_reported` [R]: 64 MiB VHDX, a larger backup gives `StorageFull`, the earlier backup has its full content.
+  - [ ] [P] unit tests: the generated `diskpart` scripts name the disk only by `vdisk file=`, never `select disk`, a number or a letter; ledger add and remove under a lock; a leftover of a killed run is detached and deleted at the next start, only if the ledger lists it.
+  - [ ] One module starts `diskpart` and the other programs of BR-06; calls are serialised across test processes.
+- Verification: GATE; RUNNER for both criteria
+- Gate: host + [R]    Risk/notes: add `security-auditor` to the final review.
+
+#### T-68 — Locks and a vanishing share, NTFS and SMB          [ ] todo
+- Type: slice
+- Requirements: FR-07, FR-08, FR-11, FR-12
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — lock behaviour across processes and a network file system
+- Depends on: T-63 (Q3, Q6), T-65, T-66
+- Files owned: `crates/skugga-repo/tests/common/share.rs`, `crates/skugga-repo/tests/{smb_locks,lost_share}.rs`, and only if a test fails: `repo/src/storage/local.rs`, `storage/local/{lock,listing}.rs`
+- Context: share helper (create, remove, second share, close a file) used again by T-70 and T-71.
+- Acceptance criteria:
+  - [ ] AC-10 `second_windows_writer_is_refused` [R]: NTFS and loopback; `Locked` within 1 s, the first commits.
+  - [ ] AC-11 `killed_writer_frees_the_lock` [R]: 20 random kills each, next run succeeds within 5 s (S8), backups intact.
+  - [ ] AC-14 `lost_share_creates_no_backup` [R]: `Storage` within 120 s, no manifest, the next run after its return succeeds.
+  - [ ] AC-15 `lost_share_is_not_listed_as_empty` [R]: removed before each storage step of a listing, and between reading a directory and describing its entries, `Storage` each time.
+- Verification: GATE; RUNNER for AC-10, AC-11, AC-14, AC-15
+- Gate: [R]
+
+#### T-69 — Restore to an image file on Windows          [ ] todo
+- Type: slice
+- Requirements: FR-16, FR-18, FR-20
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — the only code that writes outside the repository
+- Depends on: T-64
+- Files owned: `crates/skugga-engine/src/target_file.rs`, `target_file/**`, `crates/skugga-engine/tests/{restore_skeleton,restore_sparse}.rs`, `tests/support/{restored_image,restore_run,overwritten}.rs`     Must not touch: `repo/**`, `engine/src/{restore,image,report,backup,lib}.rs`
+- Context: identity and link count from handles; directory flush before changing the target; sparse flag before the length is set; links refused with the reparse-point flag.
+- Acceptance criteria:
+  - [ ] AC-23 `target_without_identity_is_refused` [P]: a file system without file id gives `Unsupported`, nothing created.
+  - [ ] AC-25 `restored_image_is_sparse_on_ntfs` [R]: 1 GiB image, 1 MiB used, at most 64 MiB occupied.
+  - [ ] The restore skeleton tests run on Windows: a new file and `--overwrite` give an equal image; a target with two names, a link or a repository file is refused unchanged.
+- Verification: GATE; `cargo test --locked -p skugga-engine target_file`; RUNNER
+- Gate: host + [P] + [R]    Risk/notes: `LockFileEx` locks are mandatory; verification handles must only query. Identity of every repository file costs one open each, slow over SMB.
+
+#### T-70 — Refuse device and stream paths, and a source from the repository          [ ] todo
+- Type: slice
+- Requirements: FR-17, FR-19
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G2
+- Difficulty: D3 — untrusted path input, refusal must come before anything is opened
+- Depends on: T-68 (share helper), T-69
+- Files owned: `crates/skugga-engine/src/{paths,image,lib,target_file}.rs`, `target_file/outside.rs`, `crates/skugga-engine/tests/{device_paths,source_identity}.rs`
+- Context: a pure classifier (testable on the Mac) for device prefixes, reserved names (also with extension, trailing dot or space) and streams; on Windows the source image is compared with every repository file by identity.
+- Acceptance criteria:
+  - [ ] AC-22 `refuses_device_and_stream_paths` [R]: every path of the spec, as target and source, `InvalidArgument` saying device or stream within 1 s, nothing opened or created; no existing device named except `NUL` and `CON` (S12).
+  - [ ] AC-24 `source_image_in_repository_is_refused_on_windows` [R]: hard link into `tmp/`, and a name through a second share, both refused, both still exist.
+  - [ ] [P] classifier table; `C:\...`, `\\server\share\...`, `\\?\C:\...` and `\\?\UNC\...` stay allowed.
+  - [ ] An image changed with its modification time put back is noticed on Windows too.
+- Verification: GATE; `cargo test --locked -p skugga-engine paths`; RUNNER for AC-22, AC-24
+- Gate: host + [R]
+
+#### T-71 — Notice a lost lock before deleting or restoring          [ ] todo
+- Type: slice
+- Requirements: FR-09, FR-22, FR-23, FR-24, BR-03
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G2
+- Difficulty: D3 — guards deletion of backup data
+- Depends on: T-63 (Q4, Q5), T-68, T-69
+- Files owned: `crates/skugga-repo/src/{storage.rs,removal.rs,reader.rs}`, `storage/local/lock.rs`, `pack_writer/tests.rs`, `crates/skugga-repo/tests/common/{fault_storage.rs,fault_storage/**}`, `crates/skugga-repo/tests/lost_lock.rs`, `crates/skugga-engine/src/restore.rs`, `crates/skugga-engine/tests/lost_readers_lock.rs`
+- Context: `LockHandle` gets a check that writes nothing (no default body). A lost lock aborts; it is never counted as "could not delete" and never taken again.
+- Acceptance criteria:
+  - [ ] AC-12 `closed_session_prevents_commit` [R]: after the close and a second writer, the first returns an error and only the second creates a backup.
+  - [ ] AC-26 `lost_lock_stops_deletions` [R]: writer or readers file closed after the second deletion, `Storage`, nothing more deleted, backups intact, a rerun succeeds.
+  - [ ] AC-27 `lost_readers_lock_stops_a_restore_in_time` [R]: closed during the checks, `Storage`, target unchanged.
+  - [ ] AC-28 `restore_goes_on_after_a_lost_lock` [R]: closed after the first change, then a prune, the restore succeeds and the image equals the source.
+  - [ ] [P] with fake locks: a check before every deletion; no check on a read-only file system; retire-damaged follows S9.
+- Verification: GATE; `cargo test --locked -p skugga-repo --test lost_lock`; RUNNER for AC-12, AC-26 to AC-28
+- Gate: host + [R]    Risk/notes: one write and flush per deletion makes a large prune slower over SMB.
+
+#### T-72 — Repository tests on Windows, linked directories          [ ] todo
+- Type: slice
+- Requirements: FR-06, NFR-01
+- Agent: implementer    Priority: P1    Size: M    Parallel group: G3
+- Difficulty: D2 — porting tests in a known harness
+- Depends on: T-67, T-71
+- Files owned: `crates/skugga-repo/tests/*.rs` with a `cfg(unix)` part, `tests/common/**`, `src/storage/local/{tests.rs,lock/tests.rs}`, and `repo/src/**` only to fix what a test finds     Must not touch: `engine/**`, `cli/**`
+- Acceptance criteria:
+  - [ ] AC-09 `linked_directories_are_refused_on_windows` [R]: symlink, junction and mount point (harness volume) in place of `packs/`, each session `Storage`, nothing changed behind them.
+  - [ ] Every Unix-only test of `skugga-repo` and `skugga-os` runs on Windows or is on a list with its reason (input for T-74); the count of each is reported.
+- Verification: GATE; RUNNER; `grep -rn 'cfg(unix)\|cfg(not(windows))' crates/skugga-repo crates/skugga-os` matches the list
+- Gate: host + [R]
+
+#### T-73 — Engine and CLI tests on Windows          [ ] todo
+- Type: slice
+- Requirements: FR-16, NFR-01
+- Agent: implementer    Priority: P1    Size: M    Parallel group: G3
+- Difficulty: D2 — porting about 25 test files; product fixes may follow
+- Depends on: T-69, T-70, T-71
+- Files owned: `crates/skugga-engine/tests/**`, `crates/skugga-cli/tests/**`, and `engine/src/**`, `cli/src/**` only to fix what a test finds     Must not touch: `repo/**`
+- Context: split into engine (T-73) and CLI (new id) if it does not fit one context.
+- Acceptance criteria:
+  - [ ] AC-21 `image_restore_works_on_windows` [R]: AC-01 to AC-04, AC-06, AC-07, AC-09 to AC-17, AC-19 to AC-24 of image-restore appear with `ok` in the Windows log, with junctions and links of Windows (S11).
+  - [ ] Every other Unix-only test of the two crates runs on Windows or is listed with its reason.
+  - [ ] No assertion weakened on macOS or Linux.
+- Verification: GATE; RUNNER; the same `grep` for the two crates
+- Gate: host + [R]
+
+#### T-74 — Documents and closing checks          [ ] todo
+- Type: docs
+- Requirements: NFR-01 (list), NFR-02, NFR-03
+- Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D1 — the spec lists the changes
+- Depends on: T-72, T-73
+- Files owned: `docs/{architecture,format,test-plan}.md`, new `docs/user-guide.md`
+- Acceptance criteria:
+  - [ ] Every item under "Required document changes" of windows-storage is done; [U] is resolved only where a run showed it, with the run number; the rest stays [U].
+  - [ ] The test plan lists the remaining Unix-only tests with reasons and the PENDING criteria.
+  - [ ] The user guide names the Samba and ZFS settings that ignore flushes.
+  - [ ] CI log: each job under 90 minutes on `main`; search: `unsafe` only in `skugga-os`.
+- Verification: GATE; the CI run of P6
+- Gate: host + [R]    Risk/notes: then final `qa-verifier`, `code-reviewer` and `security-auditor` (T-64, T-67, T-70, T-71).
+
+### Split: not in this plan
+- **Part 1b**, when the user asks or approves the rented host: FR-14 (cancel a blocked call; its only criterion is [VM+S], and it needs its own thread and `unsafe` design), the script that makes the rented host, and the tests AC-06, AC-13, AC-16, AC-18, AC-19, AC-20, AC-29.
+- **write-guard**: everything but FR-11 and FR-12, in its own plan (and FR-15 if Q-D keeps it there).
+
+| Pending criterion | Environment | State |
+|---|---|---|
+| AC-06 `power_cut_keeps_earlier_backups` | [VM] | PENDING, NOT VERIFIED |
+| AC-13 `locks_exclude_other_systems` (FR-10; the format freeze needs it) | [VM+S] | PENDING, NOT VERIFIED |
+| AC-16 `interrupted_network_creates_no_partial_backup` | [VM+S] | PENDING, NOT VERIFIED |
+| AC-18 `full_quota_is_reported` | [VM+S] | PENDING, NOT VERIFIED |
+| AC-19 `cancel_interrupts_a_blocked_call` (FR-14 not built) | [VM+S] | PENDING, NOT BUILT |
+| AC-20 `tombstone_age_uses_the_server_clock` (FR-15: code exists) | [VM+S] | PENDING, NOT VERIFIED |
+| AC-29 `interrupted_lock_is_never_held_twice` | [VM+S] | PENDING, NOT VERIFIED |
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-01, FR-02 | T-66 | AC-01 to AC-04 |
+| FR-03 | T-65 | AC-05; AC-06 pending |
+| FR-04, FR-05, BR-02 | T-65 | AC-07, AC-08 |
+| FR-06 | T-72 | AC-09 |
+| FR-07, FR-08 | T-68 | AC-10, AC-11 |
+| FR-09 | T-71 | AC-12; AC-29 pending |
+| FR-10 | - (no code) | AC-13 pending |
+| FR-11, FR-12 | T-68 | AC-14, AC-15; AC-16 pending |
+| FR-13 | T-67 | AC-17; AC-18 pending |
+| FR-14 | part 1b | AC-19 pending |
+| FR-15 | - (existing code) | AC-20 pending |
+| FR-16 | T-69, T-73 | AC-21 |
+| FR-17, FR-19 | T-70 | AC-22, AC-24 |
+| FR-18, FR-20 | T-69 | AC-23, AC-25 |
+| FR-21 | - | Won't |
+| FR-22 to FR-24, BR-03 | T-71 | AC-26 to AC-28; AC-29 pending |
+| BR-01, BR-04, BR-05, NFR-04 | T-66 | AC-02, AC-04, unit tests |
+| NFR-01 | T-72, T-73, T-74 | search and list |
+| NFR-02 | T-74 | CI log |
+| NFR-03 | T-64, T-74 | search |
+| write-guard FR-11, FR-12 | T-67 | write-guard AC-13 |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-28: plan created, T-63 to T-74, all todo.
+- 2026-12-28: plan approved (Gate B); see Answers.
+
