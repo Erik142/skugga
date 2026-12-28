@@ -19,8 +19,8 @@ defaults:
 jobs:
   winstore:
     runs-on: windows-latest
-    # The time limits of the questions add up to 51 minutes.
-    timeout-minutes: 75
+    # Q4 alone may take 30 minutes. Without a name after `run`, all questions are asked.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,8 +35,8 @@ jobs:
         timeout-minutes: 5
       - run: cargo build --locked --manifest-path spike/Cargo.toml
         timeout-minutes: 5
-      - name: Answer Q1 to Q9
-        run: spike/target/debug/winstore-spike.exe run
+      - name: Answer Q4
+        run: spike/target/debug/winstore-spike.exe run Q4
       - name: Remove disk images and shares
         if: always()
         timeout-minutes: 5

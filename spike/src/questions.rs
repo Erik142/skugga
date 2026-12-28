@@ -24,7 +24,7 @@ pub const QUESTIONS: &[(&str, Duration, Question)] = &[
     ("Q1", minutes(6), flush::on_ntfs),
     ("Q2", minutes(3), flush::on_a_share),
     ("Q3", minutes(4), shares::locks_exclude),
-    ("Q4", minutes(6), closed::write_on_a_closed_handle),
+    ("Q4", minutes(30), closed::write_on_a_closed_handle),
     ("Q5", minutes(8), closed::query_on_a_closed_handle),
     ("Q6", minutes(10), lost_share::listing_steps),
     ("Q7", minutes(6), blocked::rename_delete_and_full),

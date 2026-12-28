@@ -1,17 +1,17 @@
 //! Q4 and Q5: what the handle of a lock file does after the server closed the file.
 
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::windows::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::holder::{Holder, LOCK, LOCK_SHARED, open_lock_file, try_lock};
 use crate::place::{self, SHARES};
 use crate::programs::{net, powershell};
-use crate::report::{Facts, error_code, outcome, say};
+use crate::report::{Facts, code, error_code, outcome, say};
 use crate::win::{self, query};
 
 /// Closes the open file whose name is given, or its whole session.
@@ -22,28 +22,26 @@ const CLOSERS: [(&str, Close); 3] = [
     ("powershell", close_with_powershell),
 ];
 
-/// The table that `net file` prints shortens long paths, so each entry is asked for by itself.
-fn close_with_net_file(name: &str) -> Result<(), String> {
+/// The numbers under which the server has a file open for clients. The table that `net file`
+/// prints shortens long paths, so each entry is asked for by itself.
+fn open_ids(name: &str) -> Result<Vec<String>, String> {
     let table = net(&["file"])?;
     let first_words = table
         .lines()
         .filter_map(|line| line.split_whitespace().next());
     let ids = first_words.filter(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
-    let mut closed = false;
-    for id in ids {
-        // It may have been closed since the table was printed.
-        if net(&["file", id]).is_ok_and(|entry| entry.contains(name)) {
-            net(&["file", id, "/close"])?;
-            closed = true;
-        }
+    // One may have been closed since the table was printed.
+    let ids = ids.filter(|id| net(&["file", id]).is_ok_and(|entry| entry.contains(name)));
+    Ok(ids.map(str::to_owned).collect())
+}
+
+fn close_with_net_file(name: &str) -> Result<(), String> {
+    let ids = open_ids(name)?;
+    if ids.is_empty() {
+        return Err(format!("{name} is not listed"));
     }
-    if closed {
-        return Ok(());
-    }
-    Err(format!(
-        "{name} is not listed: {}",
-        table.replace('\n', " / ")
-    ))
+    ids.iter()
+        .try_for_each(|id| net(&["file", id, "/close"]).map(drop))
 }
 
 fn close_sessions(_: &str) -> Result<(), String> {
@@ -67,29 +65,48 @@ fn confirm(mut file: &File) -> Result<(), String> {
     say("flush", file.sync_all())
 }
 
-struct Closed {
-    /// The old handle can still write.
-    survived: bool,
-    /// What another process got that asked for the lock.
-    other: String,
-}
+/// What is closed how: the lock of a writer, or that of a reader (AC-27 and AC-28).
+const CASES: [(&str, Close, &str); 4] = [
+    ("net_file", close_with_net_file, LOCK),
+    ("net_file", close_with_net_file, LOCK_SHARED),
+    ("net_session", close_sessions, LOCK),
+    ("powershell", close_with_powershell, LOCK),
+];
 
-/// Q4. PASS: with one of the ways, the lock is free for others and the old handle is of no use.
-/// DOUBLE: an old handle can write while another process has the lock. SURVIVES: a file was
-/// closed, but its handle goes on (BR-03 in doubt). LOCK_STAYS: the handle is of no use, but
-/// nobody else gets the lock. CANNOT_CLOSE: no way works.
+/// Q4. Each way to close is tried once per path that another process then asks through, with a
+/// file of its own, because a contender that got the lock would block the next one.
+///
+/// PASS: names the ways and paths where the other process gets the lock while the old handle is
+/// open, but of no use. DOUBLE: the old handle still works then. SURVIVES: it works, and nobody
+/// else gets the lock. LOCK_STAYS: it does not work, and nobody else gets the lock.
 pub fn write_on_a_closed_handle(directory: &Path, facts: &mut Facts) -> Result<String, String> {
-    let share = place::share(SHARES[0], directory)?;
+    let own = place::share(SHARES[0], directory)?;
+    let mut paths = vec![
+        ("same_share", own.clone()),
+        ("local", directory.to_owned()),
+        ("second_share", place::share(SHARES[1], directory)?),
+    ];
+    let other_session = PathBuf::from(format!(r"\\127.0.0.1\{}", SHARES[0]));
+    let reached = fs::read_dir(&other_session);
+    facts.note("other_session", code(&reached));
+    paths.extend(reached.is_ok().then_some(("other_session", other_session)));
+
     let mut verdicts = Vec::new();
-    for closer in CLOSERS {
-        let verdict = judge(&share, closer, facts);
-        facts.note(closer.0, verdict);
-        verdicts.push((verdict, closer.0));
+    for (closer, close, held) in CASES {
+        for (path, other) in &paths {
+            let label = format!("{closer}/{held}/{path}");
+            let name = format!("{closer}_{held}_{path}.lck");
+            say("lock file", fs::write(directory.join(&name), ""))?;
+            let result = contend(&own.join(&name), &other.join(&name), close, held);
+            let (verdict, text) = result.unwrap_or_else(|error| ("CANNOT_CLOSE", error));
+            facts.note(&label, format!("{verdict}[{text}]"));
+            verdicts.push((verdict, label));
+        }
     }
     // DOUBLE counts most: it is a danger even if another way works.
     for verdict in ["DOUBLE", "PASS", "SURVIVES", "LOCK_STAYS"] {
         let ways = verdicts.iter().filter(|(it, _)| *it == verdict);
-        let ways: Vec<_> = ways.map(|(_, name)| *name).collect();
+        let ways: Vec<_> = ways.map(|(_, label)| label.as_str()).collect();
         if !ways.is_empty() {
             return Ok(format!("{verdict}({})", ways.join(",")));
         }
@@ -97,65 +114,82 @@ pub fn write_on_a_closed_handle(directory: &Path, facts: &mut Facts) -> Result<S
     Ok("CANNOT_CLOSE".to_owned())
 }
 
-fn judge(share: &Path, (closer, close): (&str, Close), facts: &mut Facts) -> &'static str {
-    // Once on its own, and once after another process tried to take the lock.
-    let mut results = Vec::new();
-    for contested in [false, true] {
-        let suffix = if contested { "contested" } else { "alone" };
-        let name = format!("{closer}_{suffix}");
-        let result = close_writer(&share.join(&name), close, contested, facts);
-        if let Err(error) = &result {
-            facts.note(&name, format!("[{error}]"));
-        }
-        results.push(result);
-    }
-    match &results[..] {
-        [Ok(alone), Ok(contested)] => match contested.other.starts_with("taken") {
-            true if contested.survived => "DOUBLE",
-            _ if alone.survived || contested.survived => "SURVIVES",
-            true => "PASS",
-            false => "LOCK_STAYS",
-        },
-        _ => "CANNOT_CLOSE",
-    }
-}
-
-fn close_writer(
-    path: &Path,
+/// Closes the file of a lock that this process holds through `own`. Another process then asks
+/// for it through `other`: at once, after the old handle was used, and after it was dropped.
+fn contend(
+    own: &Path,
+    other: &Path,
     close: Close,
-    contested: bool,
-    facts: &mut Facts,
-) -> Result<Closed, String> {
-    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-    let (file, answer) = try_lock(path, LOCK);
+    held: &str,
+) -> Result<(&'static str, String), String> {
+    let name = own.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    let (file, answer) = try_lock(own, held);
     let file = file.ok_or(answer)?;
-    confirm(&file)?;
+    use_handle(&file, held)?;
     close(name)?;
-    let holder = contested.then(|| wait_for_lock(path)).transpose()?;
-    let first = confirm(&file);
-    // A lost lock must stay lost.
-    let again = confirm(&file);
-    let other = holder.map_or("not_asked".to_owned(), |(_, answer)| answer);
+    let listed = open_ids(name)?.len();
+
+    let mut contender = Contender::new(other);
+    let open = contender.ask(Duration::from_secs(60))?;
+    // Twice, because a lost lock must stay lost.
+    let uses = [use_handle(&file, held), use_handle(&file, held)];
+    let used = contender.ask(Duration::from_secs(5))?;
+    drop(file);
+    let dropped = contender.ask(Duration::from_secs(10))?;
+
+    let survived = uses.iter().any(Result::is_ok);
+    let verdict = match (open.starts_with("taken"), survived) {
+        (true, true) => "DOUBLE",
+        (true, false) => "PASS",
+        (false, true) => "SURVIVES",
+        (false, false) => "LOCK_STAYS",
+    };
+    let [first, again] = uses.map(|it| outcome(&it));
     let text = format!(
-        "other:{other},first:{},again:{}",
-        outcome(&first),
-        outcome(&again)
+        "server_lists:{listed},open:{open},first:{first},again:{again},used:{used},dropped:{dropped}"
     );
-    facts.note(name, text);
-    Ok(Closed {
-        survived: first.is_ok() || again.is_ok(),
-        other,
-    })
+    Ok((verdict, text))
 }
 
-/// Another process asks for the lock for up to 5 s (FR-08), and keeps it if it gets it.
-fn wait_for_lock(path: &Path) -> Result<(Holder, String), String> {
+/// What the holder of a lock does to check it. A reader has no write access.
+fn use_handle(file: &File, held: &str) -> Result<(), String> {
+    match held {
+        LOCK => confirm(file),
+        _ => say("metadata", file.metadata().map(drop)),
+    }
+}
+
+/// Another process that asks for an exclusive lock, and keeps it once it has it.
+struct Contender<'p> {
+    path: &'p Path,
+    holder: Option<Holder>,
+}
+
+impl<'p> Contender<'p> {
+    fn new(path: &'p Path) -> Self {
+        Self { path, holder: None }
+    }
+
+    /// Returns the last answer and how long it took. Does nothing once it has the lock.
+    fn ask(&mut self, limit: Duration) -> Result<String, String> {
+        if self.holder.is_some() {
+            return Ok("has_it".to_owned());
+        }
+        let (holder, text) = ask_until(self.path, limit)?;
+        self.holder = holder;
+        Ok(text)
+    }
+}
+
+fn ask_until(path: &Path, limit: Duration) -> Result<(Option<Holder>, String), String> {
     let started = Instant::now();
     loop {
         let (holder, answer) = Holder::start(LOCK, path)?;
         let elapsed = started.elapsed();
-        if answer == "taken" || elapsed > Duration::from_secs(5) {
-            return Ok((holder, format!("{answer}@{}ms", elapsed.as_millis())));
+        let taken = answer == "taken";
+        if taken || elapsed > limit {
+            let text = format!("{answer}@{}ms", elapsed.as_millis());
+            return Ok((taken.then_some(holder), text));
         }
         drop(holder);
         thread::sleep(Duration::from_millis(100));

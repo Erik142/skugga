@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let succeeded = match args[..] {
-        ["run"] => run(),
+        ["run", ref ids @ ..] => run(ids),
         ["cleanup"] => clean(),
         ["question", id] => answer(id),
         ["hold", kind, path] => holder::hold(kind, Path::new(path)),
@@ -46,8 +46,8 @@ fn main() -> ExitCode {
 }
 
 /// Fails if a question has no answer or something is left behind. An answer that is bad for the
-/// plan is still an answer.
-fn run() -> bool {
+/// plan is still an answer. Without `ids`, all questions are asked.
+fn run(ids: &[&str]) -> bool {
     for (program, args) in [
         ("cmd", &["/c", "ver"][..]),
         ("fsutil", &["fsinfo", "volumeinfo", "C:\\"]),
@@ -59,7 +59,8 @@ fn run() -> bool {
         );
     }
     let mut complete = clean();
-    for (id, limit, _) in QUESTIONS {
+    let chosen = |id: &str| ids.is_empty() || ids.contains(&id);
+    for (id, limit, _) in QUESTIONS.iter().filter(|(id, ..)| chosen(id)) {
         let result = ask(id, *limit);
         println!("{result}");
         add_to_summary(&result);
