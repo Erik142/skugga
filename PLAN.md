@@ -2041,4 +2041,4 @@ Push points (each needs the user's approval):
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-28: plan created, T-63 to T-74, all todo.
 - 2026-12-28: plan approved (Gate B); see Answers.
-
+- 2026-12-28: T-63 run 52310072137 (spike/winstore 23b7ce2). Q1 PASS (flush ok on NTFS and a VHDX volume). Q2 NOT_OFFERED (error 1 on every share directory, as expected: FR-04 warning). Q3 PASS. Q5 PASS (`metadata()` fails on a closed handle). Q6: `try_exists` returns `Ok(false)` when the share is gone; other steps give 67, also a half-read directory (first error). Q7 PASS (32; full volume 112 `StorageFull`). Q8 PASS. Q9 PASS (junction and mount point show as symlinks). Q4 LOCK_STAYS: the old handle is dead after a server close, but another process on the same share path did not get the lock within 5 s; a rerun asks through the local path and a second share.
