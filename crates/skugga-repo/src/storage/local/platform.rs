@@ -12,6 +12,8 @@ mod unix {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::path::Path;
 
+    use super::super::durability::VolumeKind;
+
     /// `O_NOFOLLOW`, which `std` does not export. On a platform without a value here this does
     /// not compile, instead of following links.
     #[cfg(target_vendor = "apple")]
@@ -48,21 +50,32 @@ mod unix {
         skugga_os::remove_acl(&File::open(path)?)
     }
 
-    /// Makes the names of the entries durable.
-    pub(in super::super) fn sync_directory(path: &Path) -> io::Result<()> {
-        super::super::flush::flush(&File::open(path)?)
+    /// Opens a directory so that it can be flushed.
+    pub(in super::super) fn open_directory(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
+
+    /// Not needed here, because every error of a flush is a failure.
+    pub(in super::super) fn volume_kind(_: &File) -> Option<VolumeKind> {
+        None
     }
 }
 
 /// Access is controlled by inherited access control lists.
 #[cfg(windows)]
 mod windows {
-    use std::fs::{DirBuilder, Metadata, OpenOptions};
+    use std::fs::{DirBuilder, File, Metadata, OpenOptions};
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
 
+    use skugga_os::Volume;
+
+    use super::super::durability::VolumeKind;
+
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    /// Without it, a directory cannot be opened.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
     /// Opens a link itself, which is then not a regular file.
     pub(in super::super) fn refuse_links(options: &mut OpenOptions) {
@@ -77,14 +90,26 @@ mod windows {
         false
     }
 
-    /// Does nothing: access control lists are what controls access here. A directory could not
-    /// be opened like a file either.
+    /// Does nothing: access control lists are what controls access here.
     pub(in super::super) fn remove_directory_acl(_: &Path) -> io::Result<()> {
         Ok(())
     }
 
-    /// Does nothing until it is known how names become durable here.
-    pub(in super::super) fn sync_directory(_: &Path) -> io::Result<()> {
-        Ok(())
+    /// Opens a directory so that it can be flushed, which needs write access.
+    pub(in super::super) fn open_directory(path: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.write(true);
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        options.open(path)
+    }
+
+    /// `None` if Windows does not tell.
+    pub(in super::super) fn volume_kind(directory: &File) -> Option<VolumeKind> {
+        let volume = skugga_os::volume(directory).ok()?;
+        Some(match volume {
+            Volume::Remote => VolumeKind::Share,
+            Volume::LocalNtfs => VolumeKind::LocalNtfs,
+            Volume::OtherLocal => VolumeKind::OtherLocal,
+        })
     }
 }

@@ -124,6 +124,13 @@ impl Repository {
         self.config.chunk_size().bytes()
     }
 
+    /// Whether something that was done through this value can be undone by a power cut, because
+    /// the storage does not offer to flush directories, or the one that holds a new repository
+    /// may not be flushed. The user should be told once.
+    pub fn lacks_durable_names(&self) -> bool {
+        self.storage.lacks_durable_names()
+    }
+
     /// Checks that the storage still holds this repository.
     ///
     /// A share that is unmounted can leave an empty directory at its path. Without this check

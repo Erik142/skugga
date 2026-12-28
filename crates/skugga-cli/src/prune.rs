@@ -10,7 +10,7 @@ use skugga_repo::storage::ObjectName;
 use skugga_repo::{Error, Repository};
 
 use crate::failure::{Failure, reported};
-use crate::output::{Results, settle};
+use crate::output::{Results, settle, warn_of_names};
 use crate::text::{escape, with_causes};
 use crate::verify::{print_damage, warn_of_damage};
 
@@ -29,7 +29,9 @@ pub(crate) fn prune(out: &mut dyn Write, repo: &Path, dry_run: bool) -> Result<(
         let written = out.finish().map_err(Failure::from);
         return settle(Failure::unless_intact(&causes), written);
     }
-    let (report, failed) = reported(repository.prune_reporting(&cancel))?;
+    let outcome = repository.prune_reporting(&cancel);
+    warn_of_names(&mut io::stderr(), &repository);
+    let (report, failed) = reported(outcome)?;
     let undeleted = report.undeleted.len();
     let mut out = Results::new(out);
     let causes = print_prune_report(&mut out, report)?;
@@ -124,7 +126,9 @@ fn print_counts(out: &mut dyn Write, report: &PruneReport) -> io::Result<()> {
 pub(crate) fn rebuild_index(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     // Ctrl-C ends the process, which is as safe as a crash.
-    let report = repository.rebuild_index(&CancelToken::default())?;
+    let outcome = repository.rebuild_index(&CancelToken::default());
+    warn_of_names(&mut io::stderr(), &repository);
+    let report = outcome?;
     let mut out = Results::new(out);
     let causes = print_rebuild_report(&mut out, report)?;
     let written = out.finish().map_err(|source| Failure::DoneUnreported {

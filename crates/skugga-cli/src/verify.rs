@@ -11,7 +11,7 @@ use skugga_repo::{Error, Repository};
 
 use crate::commands::find_even_damaged;
 use crate::failure::{Failure, expect_manifests, reported};
-use crate::output::{Results, settle};
+use crate::output::{Results, settle, warn_of_names};
 use crate::prune::print_undeleted;
 use crate::text::{escape, with_causes};
 
@@ -48,7 +48,9 @@ pub(crate) fn verify(
 pub(crate) fn retire(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let repository = Repository::open(repo)?;
     // Ctrl-C ends the process. Damaged tombstones are only deleted after new ones are written.
-    let (report, failed) = reported(repository.retire_damaged_reporting(&CancelToken::default()))?;
+    let outcome = repository.retire_damaged_reporting(&CancelToken::default());
+    warn_of_names(&mut io::stderr(), &repository);
+    let (report, failed) = reported(outcome)?;
     let undeleted = report.undeleted.len();
     let has_written = !report.retired.is_empty() || !report.deleted.is_empty();
     let mut out = Results::new(out);

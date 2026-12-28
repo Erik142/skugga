@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
+use super::listing::is_absent;
 use super::*;
 
 const ID: ObjectId = ObjectId::from_bytes([0xab; 16]);
@@ -186,8 +187,6 @@ fn names_are_made_durable_in_each_directory_above_them_once() {
     storage.sync_names(&names[..1]).unwrap();
 }
 
-/// On Windows nothing is flushed yet.
-#[cfg(unix)]
 #[test]
 fn failure_to_make_names_durable_is_reported() {
     let (dir, storage) = storage();
