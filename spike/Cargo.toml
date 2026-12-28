@@ -1,0 +1,9 @@
+# Throwaway: answers Q1 to Q9 of T-63 in PLAN.md on a GitHub Windows runner. Never merged.
+[package]
+name = "winstore-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keeps this package out of the workspace above.
+[workspace]
