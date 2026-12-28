@@ -3,13 +3,19 @@
 //! Links, mounts, `/dev/fd`, firmlinks and letter case give the same file many paths. So files
 //! and directories are compared by identity. If a place that the repository uses cannot be
 //! examined, every target is refused. What else is in its directory does not matter.
+//!
+//! On Windows, a source image is compared with the files of the repository in the same way.
 
+#[cfg(any(windows, test))]
+use std::fs::File;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use skugga_repo::error::StorageOp;
 
+#[cfg(any(windows, test))]
+use super::platform::examine;
 use super::platform::{Examined, FileId, Links, examine_path};
 use super::{directory_failed, examine_failed, is_absent, refused};
 use crate::Error;
@@ -38,15 +44,33 @@ pub(super) fn expect_directory_outside(directory: &Path, repository: &Path) -> R
 /// Refuses an open file that is one of the repository. Its path does not tell that if a single
 /// file is mounted, or if the repository has a link to it.
 pub(super) fn expect_file_outside(file: FileId, repository: &Path) -> Result<(), Error> {
-    if holds_file(repository, file).map_err(unknown)? {
+    if holds_file(repository, Some(file)).map_err(unknown)? {
         return Err(is_inside());
     }
     Ok(())
 }
 
-fn holds_file(repository: &Path, file: FileId) -> io::Result<bool> {
+/// Whether an open source image is a file of the repository. A file system without file identity
+/// gives none for any path of a file, so an image without one is none of the files that have one.
+/// If a file of the repository has none either, this is an error.
+#[cfg(any(windows, test))]
+pub(crate) fn is_repository_file(image: &File, repository: &Path) -> Result<bool, Error> {
+    let id = match examine(image) {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+        result => {
+            let examined = result.map_err(|source| Error::Source { offset: 0, source })?;
+            Some(examined.id)
+        }
+    };
+    holds_file(repository, id).map_err(unknown)
+}
+
+/// Examines every file of the repository, unless `file` is found before.
+fn holds_file(repository: &Path, file: Option<FileId>) -> io::Result<bool> {
     let is_in = |directory: &Path| -> io::Result<bool> {
-        Ok(entries(directory)?.iter().any(|(_, _, id)| *id == file))
+        Ok(entries(directory)?
+            .iter()
+            .any(|(_, _, id)| Some(*id) == file))
     };
     // A running session moves files from `tmp` to the other directories. One that has already
     // left is found there, because those are listed later.
@@ -54,7 +78,7 @@ fn holds_file(repository: &Path, file: FileId) -> io::Result<bool> {
         return Ok(true);
     }
     let config = follow(&repository.join("repo.cfg"))?;
-    if config.is_some_and(|it| it.id == file) {
+    if config.is_some_and(|it| Some(it.id) == file) {
         return Ok(true);
     }
     for (directory, _) in directories(repository)? {
@@ -123,9 +147,7 @@ const fn unknown(source: io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
-    use super::super::platform::examine;
+    use super::super::platform::fault::FAILING;
     use super::super::tests::link_to_file;
     use super::*;
 
@@ -168,6 +190,61 @@ mod tests {
         for path in &outside {
             check(path).unwrap();
         }
+    }
+
+    /// A repository with a file in `tmp` that `image` is a hard link to.
+    fn repository_with_linked_image(image: &Path) -> tempfile::TempDir {
+        let repository = tempfile::tempdir().unwrap();
+        for name in ["tmp", "packs"] {
+            fs::create_dir(repository.path().join(name)).unwrap();
+            fs::write(repository.path().join(name).join("file"), "").unwrap();
+        }
+        fs::hard_link(repository.path().join("tmp/file"), image).unwrap();
+        repository
+    }
+
+    #[test]
+    fn source_image_is_recognised_by_its_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let (linked, other) = (
+            directory.path().join("linked"),
+            directory.path().join("other"),
+        );
+        fs::write(&other, "").unwrap();
+        let repository = repository_with_linked_image(&linked);
+        let is_of_repository =
+            |path: &Path| is_repository_file(&File::open(path).unwrap(), repository.path());
+
+        assert!(is_of_repository(&linked).unwrap());
+        assert!(is_of_repository(&repository.path().join("packs/file")).unwrap());
+        assert!(!is_of_repository(&other).unwrap());
+    }
+
+    #[test]
+    fn source_image_without_identity_is_refused_only_if_it_can_be_in_the_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let (linked, other) = (
+            directory.path().join("linked"),
+            directory.path().join("other"),
+        );
+        fs::write(&other, "").unwrap();
+        let repository = repository_with_linked_image(&linked);
+        let while_failing = |path: &Path, error: fn() -> io::Error| {
+            let file = File::open(path).unwrap();
+            FAILING.set(Some((examine(&file).unwrap().id, error)));
+            let result = is_repository_file(&file, repository.path());
+            FAILING.set(None);
+            result
+        };
+        let no_identity = || io::ErrorKind::Unsupported.into();
+
+        assert!(!while_failing(&other, no_identity).unwrap());
+        // Neither the image nor the file in `tmp` has one.
+        let result = while_failing(&linked, no_identity);
+        assert!(matches!(result, Err(Error::Storage { .. })), "{result:?}");
+        // Any other failure says nothing about the image.
+        let result = while_failing(&other, || io::ErrorKind::TimedOut.into());
+        assert!(matches!(result, Err(Error::Source { .. })), "{result:?}");
     }
 
     #[test]

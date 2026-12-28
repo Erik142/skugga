@@ -5,7 +5,7 @@
 //! written in the directory of the repository.
 
 mod flush;
-mod outside;
+pub(crate) mod outside;
 mod platform;
 
 use std::ffi::{OsStr, OsString};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::error::TargetOp;
+use crate::paths;
 use crate::target::{BlockTarget, DiskGeometry};
 use flush::{Flushed, flush};
 use platform::{Examined, FileId, Links, examine_path};
@@ -50,6 +51,7 @@ impl TargetFile {
     /// error, which is [`Error::Unsupported`] if the file system of the target does not identify
     /// its files.
     pub fn open(path: &Path, repository: &Path, existing: Existing) -> Result<Self, Error> {
+        paths::expect_file_path(path)?;
         let (directory, name) = split(path)?;
         outside::expect_directory_outside(&directory, repository)?;
         let existing = find(&directory.join(name), existing)?;
@@ -226,6 +228,10 @@ fn split(path: &Path) -> Result<(PathBuf, &OsStr), Error> {
     let name = name.ok_or_else(|| refused("the target path does not end with a file name"))?;
     if !platform::is_file_name(name) {
         return Err(refused("the target path names a drive or a stream"));
+    }
+    // The directory is used in a form in which Windows would keep such an end.
+    if cfg!(windows) && paths::loses_its_end(name) {
+        return Err(refused("the target name ends with a dot or a space"));
     }
     let directory = match path.parent() {
         Some(parent) if parent != Path::new("") => parent,
