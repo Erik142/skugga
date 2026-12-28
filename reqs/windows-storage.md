@@ -132,7 +132,7 @@ One criterion = one test.
 
 **Lost and full storage**
 - AC-14 `lost_share_creates_no_backup` [R] (FR-11): Given a loopback share that is removed in the middle of a run, When the run ends, Then `Storage` is returned within 120 s, no manifest exists And after the share is back the next run succeeds.
-- AC-15 `lost_share_is_not_listed_as_empty` [R] (FR-12): Given a share that is removed between two steps of a listing, for each step, When listed, Then `Storage` is returned.
+- AC-15 `lost_share_is_not_listed_as_empty` [R] (FR-12): Given a share that is removed between two steps of a listing, for each step, When listed, Then `Storage` is returned, Or the complete listing if only the read of an already open file was left.
 - AC-16 `interrupted_network_creates_no_partial_backup` [VM+S] (FR-11): Given a firewall rule that drops all packets for 5 s, and one for 300 s, in the middle of a run, When the run ends, Then it either created a backup with its full content or returned `Storage` without one.
 - AC-17 `full_volume_is_reported` [R] (FR-13): Given a repository on a VHDX of 64 MiB, When a larger backup runs, Then `StorageFull` is returned And the earlier backup has its full content.
 - AC-18 `full_quota_is_reported` [VM+S] (FR-13): Given a Samba share with a quota, When it is exhausted, Then the result is as in AC-17.

@@ -82,6 +82,9 @@ fn lost_share_creates_no_backup() {
 }
 
 /// `list` returns how many backups it found.
+///
+/// The last call reads a file that is already open, which Windows may answer although the share is
+/// gone. The listing is then complete.
 fn expect_storage_failure(list: impl Fn(&Repository, &ObjectId) -> Result<usize, Error>) {
     let dir = tempfile::tempdir().unwrap();
     let id = back_up(&create(dir.path(), 0), "", &noise_chunks(0..1)).unwrap();
@@ -94,8 +97,9 @@ fn expect_storage_failure(list: impl Fn(&Repository, &ObjectId) -> Result<usize,
     for remove_at in 0..calls {
         let result = list(remove_at).1;
         let case = format!("removed before call {remove_at} of {calls}");
+        let is_complete = remove_at == calls - 1 && matches!(result, Ok(1));
         assert!(
-            matches!(result, Err(Error::Storage { .. })),
+            is_complete || matches!(result, Err(Error::Storage { .. })),
             "{case}: {result:?}"
         );
     }
