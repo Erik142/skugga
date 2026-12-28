@@ -1,5 +1,4 @@
 //! A restore never writes into the repository, whatever path leads there (image-restore FR-11).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -11,21 +10,33 @@ mod backup_run;
 mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
+#[path = "support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[path = "support/listing.rs"]
 mod listing;
 #[path = "support/restored_image.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod restored_image;
+#[cfg(unix)]
+#[path = "support/rights.rs"]
+mod rights;
 #[path = "support/stored_backup.rs"]
 mod stored_backup;
 
 use std::fmt::Debug;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs;
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use links::{remove_link, symlink};
 use listing::listing;
 use restored_image::assert_same_image;
+#[cfg(unix)]
+use rights::{assert_blamed_if_unreadable, assert_refused_without_rights};
 use skugga_engine::Error;
 use skugga_engine::target_file::{Existing, TargetFile};
 use stored_backup::StoredBackup;
@@ -62,6 +73,21 @@ fn refuses_target_inside_repository() {
     symlink(root, elsewhere.path().join("linked")).unwrap();
     symlink(root.join("index"), elsewhere.path().join("linked index")).unwrap();
     fs::create_dir_all(root.join("tmp/inner")).unwrap();
+    let mut directories = vec![
+        root.to_owned(),
+        root.join("index/.."),
+        root.join("tmp/inner/../.."),
+        elsewhere.path().join("linked"),
+    ];
+    // Leads to the parent of `index`, not to that of the link. Windows takes `name/..` out of
+    // a path by its text, so there the path leads out of the repository.
+    #[cfg(unix)]
+    directories.push(elsewhere.path().join("linked index/.."));
+    #[cfg(windows)]
+    {
+        links::junction(root, &elsewhere.path().join("junction"));
+        directories.push(elsewhere.path().join("junction"));
+    }
     let before = listing(root);
     let names = [
         pack(root),
@@ -72,14 +98,7 @@ fn refuses_target_inside_repository() {
     ];
 
     for name in &names {
-        for directory in [
-            root.to_owned(),
-            root.join("index/.."),
-            root.join("tmp/inner/../.."),
-            elsewhere.path().join("linked"),
-            // Leads to the parent of `index`, not to that of the link.
-            elsewhere.path().join("linked index/.."),
-        ] {
+        for directory in &directories {
             let path = directory.join(name);
             assert_inside(&backup.restore(&path, Existing::Overwrite), path);
         }
@@ -183,7 +202,13 @@ fn directory_that_became_part_of_the_repository_is_refused() {
             .open(&directory.join("new"), Existing::Refuse)
             .unwrap();
         fs::remove_dir(&directory).unwrap();
-        symlink(root.join(name), &directory).unwrap();
+        // Not `join("")`, which ends with a separator.
+        let destination = if name.is_empty() {
+            root.to_owned()
+        } else {
+            root.join(name)
+        };
+        symlink(destination, &directory).unwrap();
         let before = listing(root);
 
         assert_inside(&backup.restore_to(&mut target), name);
@@ -204,6 +229,11 @@ fn existing_target_that_moved_into_the_repository_is_refused() {
         let path = directory.join("disk.img");
         fs::write(&path, "precious").unwrap();
         let mut target = backup.open(&path, Existing::Overwrite).unwrap();
+        // Windows does not move a directory while a file in it is open.
+        if cfg!(windows) && moves_directory {
+            fs::rename(&directory, index.join("images")).unwrap_err();
+            continue;
+        }
         let moved = if moves_directory {
             replace_with_link(&directory, &index.join("images"));
             index.join("images/disk.img")
@@ -214,6 +244,8 @@ fn existing_target_that_moved_into_the_repository_is_refused() {
 
         let result = backup.restore_to(&mut target);
 
+        // Windows lets nobody else read a file while it is locked.
+        drop(target);
         assert_eq!(fs::read(moved).unwrap(), b"precious");
         if moves_directory {
             // The path still leads to the same file.
@@ -250,7 +282,7 @@ fn refuses_every_directory_that_the_repository_uses() {
         }
 
         fs::remove_file(moved.join("file")).unwrap();
-        fs::remove_file(root.join(&name)).unwrap();
+        remove_link(&root.join(&name));
         fs::rename(&moved, root.join(&name)).unwrap();
     }
 }
@@ -262,6 +294,7 @@ fn foreign_entries_of_the_repository_do_not_prevent_a_restore() {
     let root = backup.root.path();
     let foreign = root.join(".Trashes");
     fs::create_dir(&foreign).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&foreign, Permissions::from_mode(0o0)).unwrap();
     symlink("nothing", root.join("link")).unwrap();
     let directory = TempDir::new().unwrap();
@@ -269,6 +302,7 @@ fn foreign_entries_of_the_repository_do_not_prevent_a_restore() {
 
     let results = [Existing::Refuse, Existing::Overwrite].map(|it| backup.restore(&path, it));
 
+    #[cfg(unix)]
     fs::set_permissions(&foreign, Permissions::from_mode(0o700)).unwrap();
     for result in results {
         result.unwrap();
@@ -292,19 +326,14 @@ fn target_is_refused_if_a_directory_of_the_repository_cannot_be_examined() {
     for name in ["packs", "index", "manifests", "tombstones", "tmp", "locks"] {
         let place = root.join(name);
         fs::create_dir_all(&place).unwrap();
-        fs::set_permissions(&place, Permissions::from_mode(0o0)).unwrap();
-        if fs::read_dir(&place).is_err() {
-            assert_blamed(&place);
-        } else {
-            println!("NOT APPLICABLE: this user may read everything");
-        }
-        fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
+        assert_blamed_if_unreadable(&place, &assert_blamed);
 
         let moved = directory.path().join(name);
         fs::rename(&place, &moved).unwrap();
         symlink("nothing", &place).unwrap();
         assert_blamed(&place);
-        fs::remove_file(&place).unwrap();
+        remove_link(&place);
         fs::rename(&moved, &place).unwrap();
     }
     backup.open(&old, Existing::Overwrite).unwrap();
@@ -328,22 +357,13 @@ fn target_is_refused_if_the_repository_cannot_be_examined() {
         }
     };
 
-    // Without the right to list it, and without the right to look at what is in it.
-    for mode in [0o300, 0o600] {
-        fs::set_permissions(&packs, Permissions::from_mode(mode)).unwrap();
-        let is_effective = fs::read_dir(&packs).is_err() || fs::metadata(packs.join(".")).is_err();
-        if is_effective {
-            assert_not_accepted(&format!("mode {mode:o}"));
-        } else {
-            println!("NOT APPLICABLE: this user may read everything");
-        }
-        fs::set_permissions(&packs, Permissions::from_mode(0o700)).unwrap();
-    }
+    #[cfg(unix)]
+    assert_refused_without_rights(&packs, &assert_not_accepted);
 
     let link = packs.join("link");
     symlink("nothing", &link).unwrap();
     assert_not_accepted("a link to nothing");
-    fs::remove_file(link).unwrap();
+    remove_link(&link);
 
     let absent = directory.path().join("absent");
     let result = TargetFile::open(&new, &absent, Existing::Refuse);

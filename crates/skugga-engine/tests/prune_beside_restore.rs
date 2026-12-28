@@ -1,5 +1,4 @@
 //! A prune while another process restores (repository-maintenance FR-23).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

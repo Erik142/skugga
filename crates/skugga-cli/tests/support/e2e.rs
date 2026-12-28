@@ -91,15 +91,13 @@ pub fn beside(workspace: &Workspace, name: &str) -> PathBuf {
     workspace.repo().with_file_name(name)
 }
 
-/// Restores to a new file and compares. Restore needs Unix until M3, so elsewhere nothing is done.
+/// Restores to a new file and compares.
 pub fn assert_restores(workspace: &Workspace, backup: &str, expected: &[u8]) {
-    if cfg!(unix) {
-        let target = beside(workspace, "restored.img");
-        workspace.run([&"restore", &backup, &target]).succeeded();
-        // Not `assert_eq!`, which would print megabytes.
-        assert!(fs::read(&target).unwrap() == expected, "{backup} differs");
-        fs::remove_file(target).unwrap();
-    }
+    let target = beside(workspace, "restored.img");
+    workspace.run([&"restore", &backup, &target]).succeeded();
+    // Not `assert_eq!`, which would print megabytes.
+    assert!(fs::read(&target).unwrap() == expected, "{backup} differs");
+    fs::remove_file(target).unwrap();
 }
 
 pub fn assert_code(run: &Run, code: i32) {

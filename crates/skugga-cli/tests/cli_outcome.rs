@@ -9,16 +9,23 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
+use std::io::Write;
 use std::process::Command;
-use std::{fs, io};
+use std::time::Duration;
+use std::{fs, io, thread};
 
 use skugga_format::header::{self, TRAILER_LEN};
 use support::{Run, Workspace};
 
 /// Runs a command whose standard output nobody reads.
 fn unread(workspace: &Workspace, args: &[&str]) -> (Option<i32>, String) {
-    let (reader, closed) = io::pipe().unwrap();
+    let (reader, mut closed) = io::pipe().unwrap();
     drop(reader);
+    // Another test's child can have inherited the reader, and keeps it until it starts its
+    // program.
+    while closed.write_all(&[0]).is_ok() {
+        thread::sleep(Duration::from_millis(1));
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_skugga"));
     command.args(args).stdout(closed);
     let output = command.arg("--repo").arg(workspace.repo()).output();

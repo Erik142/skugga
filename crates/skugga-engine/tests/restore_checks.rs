@@ -1,6 +1,5 @@
 //! What is checked before a restore modifies its target (image-restore FR-06, FR-07, FR-12,
 //! FR-22).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

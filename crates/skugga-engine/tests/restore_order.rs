@@ -1,6 +1,5 @@
 //! The order in which a restore writes, and what it reports if the target or a chunk is bad
 //! (image-restore FR-04, FR-13 to FR-15, BR-03).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

@@ -1,5 +1,4 @@
 //! Others who use or change the target while it is restored (image-restore FR-15, BR-03).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -90,7 +89,25 @@ fn only_one_of_two_restores_creates_the_target() {
         matches!(result, Err(Error::InvalidArgument { .. })),
         "{result:?}"
     );
+    // Windows lets nobody else read a file while it is locked.
+    drop(targets);
     assert_same_image(&fs::read(&path).unwrap(), &backup.image, "first");
+}
+
+/// Puts another file of the same length at the path.
+#[cfg(unix)]
+fn replace(path: &Path) -> io::Result<()> {
+    fs::copy(path, path.with_extension("copy"))?;
+    fs::rename(path.with_extension("copy"), path)
+}
+
+/// Puts another file of the same length at the path. Windows lets nobody read the locked target
+/// to copy it, and may refuse to rename a file over it.
+#[cfg(windows)]
+fn replace(path: &Path) -> io::Result<()> {
+    let len = fs::metadata(path)?.len();
+    fs::rename(path, path.with_extension("renamed"))?;
+    fs::write(path, vec![0; len as usize])
 }
 
 /// Success would say that the path now leads to the restored image, and nothing else to it.
@@ -102,10 +119,7 @@ fn target_that_changed_while_it_was_written_is_reported_as_incomplete() {
         ("renamed", |path| {
             fs::rename(path, path.with_extension("renamed"))
         }),
-        ("replaced", |path| {
-            fs::copy(path, path.with_extension("copy"))?;
-            fs::rename(path.with_extension("copy"), path)
-        }),
+        ("replaced", replace),
         ("second name", |path| {
             fs::hard_link(path, path.with_extension("second"))
         }),
