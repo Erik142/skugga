@@ -3,6 +3,9 @@
 
 #[path = "common/ledger.rs"]
 mod ledger;
+#[path = "common/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[path = "common/programs.rs"]
 mod programs;
 #[path = "common/vhdx.rs"]
@@ -310,14 +313,11 @@ fn damaged_or_linked_ledger_counts_as_empty() {
         fs::write(&file, &damaged).unwrap();
         assert_eq!(read(), [], "{damaged:?}");
     }
-    #[cfg(unix)]
-    {
-        let real = directory.path().join("real");
-        fs::write(&real, &intact).unwrap();
-        fs::remove_file(&file).unwrap();
-        std::os::unix::fs::symlink(&real, &file).unwrap();
-        assert_eq!(read(), []);
-    }
+    let real = directory.path().join("real");
+    fs::write(&real, &intact).unwrap();
+    fs::remove_file(&file).unwrap();
+    links::symlink(&real, &file);
+    assert_eq!(read(), []);
     // A change replaces it.
     ledger.add(expected.clone()).unwrap();
     assert_eq!(read(), [expected]);

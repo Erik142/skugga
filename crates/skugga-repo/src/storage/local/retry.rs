@@ -251,21 +251,18 @@ mod tests {
         }
     }
 
-    /// The calls of the storage are the ones that are repeated. A directory that may not be
-    /// written stands for the other program.
-    #[cfg(unix)]
+    /// The calls of the storage are the ones that are repeated. A directory in which nothing may
+    /// be renamed or deleted stands for the other program.
     #[test]
     fn storage_waits_for_renames_and_deletions() {
-        use std::fs::{self, Permissions};
-        use std::os::unix::fs::PermissionsExt;
-
         use skugga_format::header::ObjectId;
 
+        use super::super::tests::denied::Denied;
         use super::super::tests::storage;
         use crate::storage::{ObjectName, Storage};
 
-        /// `EACCES`.
-        const DENIED: &[i32] = &[13];
+        /// `ERROR_ACCESS_DENIED` and `EACCES`.
+        const DENIED: &[i32] = if cfg!(windows) { &[5] } else { &[13] };
         const ID: ObjectId = ObjectId::from_bytes([1; 16]);
 
         let (dir, mut storage) = storage();
@@ -273,12 +270,11 @@ mod tests {
         storage.retry = retry;
         drop(storage.create_tmp(&ID).unwrap());
         let tmp = dir.path().join("tmp");
-        let set_mode = |mode| fs::set_permissions(&tmp, Permissions::from_mode(mode)).unwrap();
-        set_mode(0o500);
+        let denied = Denied::deleting(&tmp);
 
         let published = storage.publish(&ID, &ObjectName::Manifest(ID));
         let removed = storage.remove(&ObjectName::Tmp(ID));
-        set_mode(0o700);
+        drop(denied);
 
         for (result, file) in [(published, ".man"), (removed, "tmp")] {
             let message = result.unwrap_err().to_string();

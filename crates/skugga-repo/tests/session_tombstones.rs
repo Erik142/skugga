@@ -245,6 +245,7 @@ fn tombstone_of_a_newer_version_is_refused() {
     drop(repository.reader().unwrap());
 }
 
+// Windows refuses to rename a directory that holds open files.
 /// Starts a session. An empty directory takes the place of the repository before call
 /// `vanish_at` of the storage. Also returns the number of calls.
 #[cfg(unix)]
@@ -267,6 +268,7 @@ fn start_while_vanishing(vanish_at: usize) -> (usize, Result<(), Error>) {
     (calls.load(Ordering::Relaxed), result)
 }
 
+// Windows refuses to rename a directory that holds open files.
 /// Without this check, no tombstone would look like nothing to be careful about.
 #[cfg(unix)]
 #[test]

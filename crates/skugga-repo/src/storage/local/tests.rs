@@ -4,6 +4,12 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[path = "../../../tests/common/denied.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+pub(super) mod denied;
+#[path = "../../../tests/common/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+pub(super) mod links;
 #[cfg(windows)]
 mod lost_share;
 
@@ -125,22 +131,20 @@ fn clear_tmp_removes_files_of_any_name_but_no_directories() {
     assert!(dir.path().join("tmp/dir/file").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn clear_tmp_does_not_follow_links() {
-    use std::os::unix::fs::symlink;
     let (dir, storage) = storage();
     let outside = tempfile::tempdir().unwrap();
     put(&outside, "file");
     let tmp = dir.path().join("tmp");
 
-    symlink(outside.path(), &tmp).unwrap();
+    links::symlink(outside.path(), &tmp);
     let error = storage.clear_tmp().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::NotADirectory);
 
-    fs::remove_file(&tmp).unwrap();
+    links::remove_directory_link(&tmp);
     fs::create_dir(&tmp).unwrap();
-    symlink(outside.path(), tmp.join("link")).unwrap();
+    links::symlink(outside.path(), &tmp.join("link"));
     storage.clear_tmp().unwrap();
     assert_eq!(entries(&tmp).unwrap().len(), 0);
     assert!(outside.path().join("file").exists());
@@ -284,7 +288,6 @@ fn a_repository_far_below_a_file_is_not_a_directory() {
 }
 
 /// Fails if a change drops or misroutes a flush, which nothing else would notice.
-#[cfg(unix)]
 #[test]
 fn every_step_that_promises_durability_flushes() {
     use super::flush::log;

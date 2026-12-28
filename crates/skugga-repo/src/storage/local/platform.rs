@@ -7,7 +7,7 @@ pub(super) use windows::*;
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+    use std::fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions};
     use std::io;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::path::Path;
@@ -28,6 +28,11 @@ mod unix {
         any(target_arch = "aarch64", target_arch = "arm")
     ))]
     const NO_FOLLOW: i32 = 0o100_000;
+
+    /// Removes what is no directory. A link is removed, not what it leads to.
+    pub(in super::super) fn remove_file_or_link(entry: &DirEntry) -> io::Result<()> {
+        fs::remove_file(entry.path())
+    }
 
     /// Makes opening fail if the last part of the path is a link.
     pub(in super::super) fn refuse_links(options: &mut OpenOptions) {
@@ -64,9 +69,9 @@ mod unix {
 /// Access is controlled by inherited access control lists.
 #[cfg(windows)]
 mod windows {
-    use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+    use std::fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions};
     use std::io;
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::Path;
 
     use skugga_os::Volume;
@@ -76,6 +81,17 @@ mod windows {
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     /// Without it, a directory cannot be opened.
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    /// Removes what is no directory. A link is removed, not what it leads to.
+    ///
+    /// A link to a directory, or a junction, is removed like a directory. `remove_file` would
+    /// fail with an error that looks like a file that somebody holds.
+    pub(in super::super) fn remove_file_or_link(entry: &DirEntry) -> io::Result<()> {
+        if entry.file_type()?.is_symlink_dir() {
+            return fs::remove_dir(entry.path());
+        }
+        fs::remove_file(entry.path())
+    }
 
     /// Opens a link itself, which is then not a regular file.
     pub(in super::super) fn refuse_links(options: &mut OpenOptions) {

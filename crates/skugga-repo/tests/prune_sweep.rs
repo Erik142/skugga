@@ -16,9 +16,7 @@ use skugga_repo::{Error, Repository};
 use tempfile::TempDir;
 
 use common::fault_storage::{Faults, Op};
-#[cfg(unix)]
-use common::fixture::store;
-use common::fixture::{back_up, create, flip, names, noise_chunks, read_chunks};
+use common::fixture::{back_up, create, flip, names, noise_chunks, read_chunks, store};
 #[cfg(unix)]
 use common::hooked::open_hooked;
 #[cfg(unix)]
@@ -28,7 +26,6 @@ use common::tombstoned::{TOMBSTONE, path, write_tombstone};
 use common::verified::{open_logged, sorted};
 
 /// The writer of the first session has lost its lock, so that another one gets it.
-#[cfg(unix)]
 #[test]
 fn revived_pack_is_not_deleted() {
     let dir = tempfile::tempdir().unwrap();

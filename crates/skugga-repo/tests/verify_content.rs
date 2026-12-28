@@ -222,6 +222,7 @@ fn verify_with(
     (calls.load(Ordering::Relaxed), result)
 }
 
+// Windows refuses to rename a directory that holds open files.
 /// An unmounted share can leave an empty directory at its path.
 #[cfg(unix)]
 #[test]

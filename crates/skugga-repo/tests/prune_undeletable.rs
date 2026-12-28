@@ -1,13 +1,9 @@
 //! One file that cannot be deleted does not keep the others (repository-maintenance FR-17, FR-20,
 //! FR-24).
 
-#![cfg(unix)]
-
 mod common;
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use skugga_format::header::ObjectId;
 use skugga_format::index::Index;
@@ -15,29 +11,13 @@ use skugga_repo::error::StorageOp;
 use skugga_repo::storage::{ObjectKind, ObjectName};
 use skugga_repo::{Error, Repository};
 
+use common::denied::Denied;
 use common::fault_storage::NameLoss;
 use common::fixture::{back_up, names, noise_chunks};
 use common::indexes::{assert_tidy, indexes, listed_packs};
 use common::pruned::{Duplicated, pack_ids, prune};
 use common::tombstoned::{Damaged, TOMBSTONE, path, retire};
 use common::verified::open_logged;
-
-/// A directory in which nothing can be deleted or created until this is dropped.
-struct ReadOnly(PathBuf);
-
-impl ReadOnly {
-    fn above(root: &Path, name: ObjectName) -> Self {
-        let directory = path(root, name).parent().unwrap().to_owned();
-        fs::set_permissions(&directory, Permissions::from_mode(0o500)).unwrap();
-        Self(directory)
-    }
-}
-
-impl Drop for ReadOnly {
-    fn drop(&mut self) {
-        fs::set_permissions(&self.0, Permissions::from_mode(0o700)).unwrap();
-    }
-}
 
 /// Those of the packs that lie in the same directory as this one.
 fn beside(pack: ObjectId, packs: &[ObjectId]) -> Vec<ObjectId> {
@@ -61,7 +41,8 @@ fn prune_deletes_the_others_and_goes_on() {
             *due.last().unwrap()
         };
         let stuck = beside(stuck, due);
-        let read_only = ReadOnly::above(root, ObjectName::Pack(stuck[0]));
+        let directory = path(root, ObjectName::Pack(stuck[0]));
+        let denied = Denied::deleting(directory.parent().unwrap());
 
         let report = prune(&repository).unwrap();
 
@@ -83,7 +64,7 @@ fn prune_deletes_the_others_and_goes_on() {
         assert!(names(root, ObjectKind::Tombstone).contains(&TOMBSTONE));
         stored.assert_readable();
 
-        drop(read_only);
+        drop(denied);
         assert_eq!(prune(&repository).unwrap().deleted, stuck);
         assert!(stuck.iter().all(|pack| !pack_ids(root).contains(pack)));
         common::pruned::prune_until_quiet(root);

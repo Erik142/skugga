@@ -346,7 +346,7 @@ fn closed_session_prevents_commit() {
 
 /// Every file of a share that disappeared is reported as not found. A tombstone must not be
 /// deleted because of that, if the share comes back in time.
-// The packs are ones that a listing leaves out, which takes linked directories.
+// Windows refuses to rename a directory that holds open files.
 #[cfg(unix)]
 #[test]
 fn packs_of_a_lost_share_do_not_count_as_deleted() {
