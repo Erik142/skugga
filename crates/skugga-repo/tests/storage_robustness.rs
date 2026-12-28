@@ -2,12 +2,12 @@
 
 mod common;
 
-#[cfg(unix)]
 use std::fs;
 
 use skugga_repo::Repository;
 use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 
+use common::denied::Denied;
 use common::fault_storage::{FaultStorage, Op};
 use common::fixture::{
     back_up, copies_of, create, damage_copy, map_ids, noise_chunks, read_chunks, write_file,
@@ -85,39 +85,35 @@ fn tombstones_are_published_only_into_the_repository_that_is_there() {
 }
 
 /// For example what a NAS keeps about its files.
-#[cfg(unix)]
 #[test]
 fn other_directories_below_packs_are_ignored() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let repository = create(dir.path(), 0);
     back_up(&repository, "", &noise_chunks(0..2)).unwrap();
     let other = dir.path().join("packs/@eaDir");
     fs::create_dir(&other).unwrap();
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = Denied::reading(&other);
 
     let result = back_up(&repository, "", &noise_chunks(2..3));
 
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
     result.unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn storage_errors_name_the_path() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     drop(create(dir.path(), 0));
     let closed = dir.path().join("manifests");
     fs::create_dir_all(&closed).unwrap();
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = Denied::reading(&closed);
 
     let listed = LocalStorage::new(dir.path()).list(ObjectKind::Manifest);
     let opened = LocalStorage::new(dir.path()).open_read(&ObjectName::Pack(
         skugga_format::header::ObjectId::from_bytes([3; 16]),
     ));
 
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
     let listed = listed.unwrap_err().to_string();
     assert!(listed.contains("manifests"), "{listed}");
     let opened = opened.map(drop).unwrap_err();

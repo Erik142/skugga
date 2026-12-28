@@ -1,12 +1,9 @@
 //! A link with the name of a manifest, index file or pack is reported, not silently left out
 //! (repository-maintenance FR-02, FR-03, FR-08).
 
-#![cfg(unix)]
-
 mod common;
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use skugga_format::header::ObjectId;
@@ -17,6 +14,7 @@ use skugga_repo::{Error, Repository};
 use tempfile::TempDir;
 
 use common::fixture::{back_up, create, files, flip, names, noise_chunks};
+use common::links::symlink;
 use common::tombstoned::{TOMBSTONE, path, retire, write_tombstone};
 use common::verified::{damage, verify, verify_with};
 
@@ -25,7 +23,7 @@ fn link(root: &Path, name: ObjectName) {
     let file = path(root, name);
     let moved = root.join("moved");
     fs::rename(&file, &moved).unwrap();
-    symlink(&moved, &file).unwrap();
+    symlink(&moved, &file);
 }
 
 /// Two backups, and a link in place of the manifest of the first.

@@ -16,13 +16,11 @@ use skugga_repo::session::SessionOptions;
 use skugga_repo::storage::{LocalStorage, LockMode, LockName, ObjectKind, ObjectName, Storage};
 use skugga_repo::{Error, Repository};
 
+use common::denied::Denied;
 use common::fault_storage::{FaultStorage, Faults};
 use common::fixture::{
-    CHUNK_SIZE, back_up, create, noise, noise_chunks, packs, read_chunks, store,
+    CHUNK_SIZE, back_up, backup_ids, create, noise, noise_chunks, packs, read_chunks, store,
 };
-
-#[cfg(unix)]
-use common::fixture::backup_ids;
 
 const PACK_SIZE: u32 = 4 << 20;
 
@@ -342,22 +340,17 @@ fn index_with_a_read_error_does_not_block_the_others() {
     assert_unreadable_index_is_bypassed(&repository, backups, index);
 }
 
-#[cfg(unix)]
 #[test]
 fn files_without_read_permission_do_not_block_the_others() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (backups, index, manifest) = two_backups(dir.path());
-    let deny = |name: ObjectName| {
-        let path = dir.path().join(name.to_string());
-        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
-    };
+    let deny = |name: ObjectName| Denied::reading(&dir.path().join(name.to_string()));
     let repository = Repository::open(dir.path()).unwrap();
-    deny(index);
+    let _index = deny(index);
     assert_unreadable_index_is_bypassed(&repository, backups, index);
 
     let before = backup_ids(&repository).len();
-    deny(manifest);
+    let _manifest = deny(manifest);
     let list = repository.backups().unwrap();
     assert_eq!(list.valid.len(), before - 1);
     let [damaged] = &list.damaged[..] else {

@@ -180,7 +180,7 @@ fn remove_unless_directory(entry: &DirEntry) -> io::Result<()> {
     if entry.file_type()?.is_dir() {
         return Ok(());
     }
-    fs::remove_file(entry.path())
+    platform::remove_file_or_link(entry)
 }
 
 fn create_dir_if_absent(path: &Path, owner_only: bool) -> io::Result<()> {

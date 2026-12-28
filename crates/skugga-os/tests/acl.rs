@@ -1,10 +1,10 @@
-//! Access control lists that a new file inherits (macOS).
-#![cfg(target_os = "macos")]
+//! Access control lists that a new file inherits (macOS). Elsewhere, removing them does nothing.
 
-use std::fs::{self, File};
-use std::path::Path;
-use std::process::Command;
+use std::fs::File;
+#[cfg(target_os = "macos")]
+use std::{fs, path::Path, process::Command};
 
+#[cfg(target_os = "macos")]
 fn run(program: &str, arguments: &[&str], path: &Path) -> String {
     let output = Command::new(program)
         .args(arguments)
@@ -15,10 +15,12 @@ fn run(program: &str, arguments: &[&str], path: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn grants_everyone(path: &Path) -> bool {
     run("/bin/ls", &["-lde"], path).contains("everyone")
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_inherited_entry_is_removed() {
     let dir = tempfile::tempdir().unwrap();

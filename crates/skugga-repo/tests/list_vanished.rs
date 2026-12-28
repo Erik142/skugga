@@ -1,4 +1,6 @@
 //! A share that disappears while its backups are listed must not look like one without backups.
+// Windows refuses to rename a directory that holds open files.
+// `lost_share.rs` covers listing there.
 #![cfg(unix)]
 
 mod common;

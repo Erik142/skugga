@@ -1,13 +1,10 @@
 //! Links in a repository never lead a removal or a publication out of it, and never hide what a
 //! backup needs (repository-maintenance FR-15, FR-17, BR-01, BR-03; format.md section 11).
 
-#![cfg(unix)]
-
 mod common;
 
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use skugga_format::header::ObjectId;
@@ -21,6 +18,7 @@ use tempfile::TempDir;
 use common::fixture::{
     back_up, chunk_size, content_of, create, files, names, noise_chunks, read_chunks, write_file,
 };
+use common::links::symlink;
 use common::pruned::{age_tombstones, pack_ids, prune};
 use common::tombstoned::{TOMBSTONE, path, retire, write_tombstone};
 
@@ -58,7 +56,7 @@ fn replace_by_link(target: &Path, link: &Path) {
     if link.exists() {
         fs::remove_dir_all(link).unwrap();
     }
-    symlink(target, link).unwrap();
+    symlink(target, link);
 }
 
 fn assert_refused<T: std::fmt::Debug>(result: Result<T, Error>, case: &str) {
@@ -78,6 +76,26 @@ fn without_blobs() -> (TempDir, Repository) {
     let manifest = Manifest::new(repository.id(), id, content, chunk_size()).unwrap();
     write_file(dir.path(), ObjectName::Manifest(id), &manifest.encode());
     (dir, repository)
+}
+
+#[test]
+fn linked_directories_are_refused_on_windows() {
+    type Link = fn(&Path, &Path);
+    let kinds: &[(&str, Link)] = &[
+        ("symlink", symlink),
+        #[cfg(windows)]
+        ("junction", common::links::junction),
+    ];
+    for (kind, link) in kinds {
+        let victim = Victim::new();
+        let (dir, repository) = without_blobs();
+        link(&victim.root().join("packs"), &dir.path().join("packs"));
+
+        let session = repository.start_session(&Default::default());
+
+        assert_refused(session.map(drop), kind);
+        victim.assert_untouched(kind);
+    }
 }
 
 #[test]
@@ -111,7 +129,7 @@ fn copied_configuration_gives_no_access_through_a_link() {
     for name in copied.chain([ObjectName::Manifest(small)]) {
         write_file(dir.path(), name, &fs::read(path(root, name)).unwrap());
     }
-    symlink(root.join("packs"), dir.path().join("packs")).unwrap();
+    symlink(&root.join("packs"), &dir.path().join("packs"));
     let thief = Repository::open(dir.path()).unwrap();
     write_tombstone(dir.path(), &thief, pack_ids(root));
     age_tombstones(dir.path());
@@ -175,8 +193,7 @@ fn pack_is_not_removed_or_published_through_a_linked_subdirectory() {
     symlink(
         path(victim.root(), pack).parent().unwrap(),
         place.parent().unwrap(),
-    )
-    .unwrap();
+    );
     let storage = LocalStorage::new(dir.path());
     let mut sibling = pack_ids(victim.root())[0].as_bytes().to_owned();
     sibling[15] ^= 1;
@@ -209,7 +226,7 @@ fn stopped(result: Result<PruneReport, Error>) -> (MissingObject, Option<ObjectI
 fn link_file(root: &Path, name: ObjectName) {
     let moved = root.join("moved");
     fs::rename(path(root, name), &moved).unwrap();
-    symlink(&moved, path(root, name)).unwrap();
+    symlink(&moved, &path(root, name));
 }
 
 fn replace_by_directory(root: &Path, name: ObjectName) {
@@ -283,7 +300,7 @@ fn advice_for_a_linked_pack_directory_is_not_to_forget() {
         let elsewhere = tempfile::tempdir().unwrap();
         let moved = elsewhere.path().join("moved");
         fs::rename(&directory, &moved).unwrap();
-        symlink(&moved, &directory).unwrap();
+        symlink(&moved, &directory);
         if is_dangling {
             fs::rename(&moved, elsewhere.path().join("away")).unwrap();
         } else {
@@ -319,7 +336,7 @@ fn tombstone_of_a_pack_behind_a_link_stays() {
     let elsewhere = tempfile::tempdir().unwrap();
     let moved = elsewhere.path().join("moved");
     fs::rename(&directory, &moved).unwrap();
-    symlink(&moved, &directory).unwrap();
+    symlink(&moved, &directory);
 
     prune(&repository).unwrap();
 

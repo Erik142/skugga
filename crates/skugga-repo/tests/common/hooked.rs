@@ -63,6 +63,15 @@ impl fmt::Debug for HookedStorage {
 }
 
 impl Storage for HookedStorage {
+    fn start_operation(&self) {
+        self.call().start_operation();
+    }
+
+    /// Asks no file system, so `before` is not called.
+    fn lacks_durable_names(&self) -> bool {
+        self.inner.lacks_durable_names()
+    }
+
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         Ok(Box::new(UnflushedFile(self.call().create_tmp(id)?)))
     }
