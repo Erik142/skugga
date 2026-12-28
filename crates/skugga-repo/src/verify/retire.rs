@@ -94,12 +94,10 @@ impl Repository {
         retired.retain(|pack| !tombstones.retired.contains(pack));
         publish_tombstones(self, writer, &retired)?;
         done.retired = retired;
-        done.undeleted = remove_tombstones(self, writer, &damaged)?;
-        done.deleted = damaged;
-        let left = &done.undeleted;
-        done.deleted
-            .retain(|file| left.iter().all(|it| it.file != *file));
-        Ok(())
+        let (removed, result) = remove_tombstones(self, writer, &damaged);
+        done.deleted = removed.files;
+        done.undeleted = removed.undeleted;
+        result
     }
 }
 

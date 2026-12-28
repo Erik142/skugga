@@ -107,12 +107,20 @@ pub struct Undeleted {
     pub error: Error,
 }
 
-/// Deletes packs and makes that durable. Returns those that could not be deleted.
+/// What a call has done, also if it failed.
+#[derive(Default)]
+pub(crate) struct Removed {
+    /// The files that are gone.
+    pub(crate) files: Vec<ObjectName>,
+    pub(crate) undeleted: Vec<Undeleted>,
+}
+
+/// Deletes packs and makes that durable. Those that cannot be deleted do not make it fail.
 pub(crate) fn remove_packs(
     repository: &Repository,
     (writer, readers): (&mut WriterLock, &NoReaders),
     permits: &[Permit],
-) -> Result<Vec<Undeleted>, Error> {
+) -> (Removed, Result<(), Error>) {
     let names = permits.iter().map(|it| ObjectName::Pack(it.pack()));
     let names: Vec<_> = names.collect();
     remove(repository, (writer, Some(readers)), &names)
@@ -124,7 +132,7 @@ pub(crate) fn remove_indexes(
     repository: &Repository,
     (writer, readers): (&mut WriterLock, &NoReaders),
     ids: &[ObjectId],
-) -> Result<Vec<Undeleted>, Error> {
+) -> (Removed, Result<(), Error>) {
     let names: Vec<_> = ids.iter().copied().map(ObjectName::Index).collect();
     remove(repository, (writer, Some(readers)), &names)
 }
@@ -134,7 +142,7 @@ pub(crate) fn remove_used_up_tombstones(
     repository: &Repository,
     (writer, readers): (&mut WriterLock, &NoReaders),
     names: &[ObjectName],
-) -> Result<Vec<Undeleted>, Error> {
+) -> (Removed, Result<(), Error>) {
     remove(repository, (writer, Some(readers)), names)
 }
 
@@ -144,7 +152,7 @@ pub(crate) fn remove_tombstones(
     repository: &Repository,
     writer: &mut WriterLock,
     names: &[ObjectName],
-) -> Result<Vec<Undeleted>, Error> {
+) -> (Removed, Result<(), Error>) {
     remove(repository, (writer, None), names)
 }
 
@@ -152,30 +160,38 @@ pub(crate) fn remove_tombstones(
 /// if the whole storage did, or if a lock was lost.
 fn remove(
     repository: &Repository,
+    locks: Locks<'_>,
+    names: &[ObjectName],
+) -> (Removed, Result<(), Error>) {
+    let mut removed = Removed::default();
+    let result = remove_into(&mut removed, repository, locks, names);
+    (removed, result)
+}
+
+fn remove_into(
+    removed: &mut Removed,
+    repository: &Repository,
     mut locks: Locks<'_>,
     names: &[ObjectName],
-) -> Result<Vec<Undeleted>, Error> {
-    let mut undeleted = Vec::new();
+) -> Result<(), Error> {
     if names.is_empty() {
-        return Ok(undeleted);
+        return Ok(());
     }
     // The locks say nothing about the path, and much time may have passed.
     repository.expect_present()?;
     let storage = repository.storage();
-    let mut removed = Vec::new();
     for &file in names {
         check(&mut locks)?;
         match storage.remove(&file) {
-            Ok(()) => removed.push(file),
+            Ok(()) => removed.files.push(file),
             Err(source) => {
                 let error = Error::storage(StorageOp::Remove, source);
                 let error = blame_file(repository, error)?;
                 // Trying took time, and nothing may check the locks after the last file.
                 check(&mut locks)?;
-                undeleted.push(Undeleted { file, error });
+                removed.undeleted.push(Undeleted { file, error });
             }
         }
     }
-    files::sync_names(storage, &removed)?;
-    Ok(undeleted)
+    files::sync_names(storage, &removed.files)
 }

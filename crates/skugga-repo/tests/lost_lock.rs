@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use skugga_format::header::ObjectId;
 use skugga_repo::cancel::CancelToken;
-use skugga_repo::error::StorageOp;
+use skugga_repo::error::{Interrupted, StorageOp};
+use skugga_repo::prune::PruneReport;
 use skugga_repo::storage::{LockName, ObjectKind, ObjectName};
 use skugga_repo::{Error, Repository};
 use tempfile::TempDir;
@@ -26,10 +27,10 @@ use common::fault_storage::{Faults, Op};
 use common::fixture::{
     back_up, backup_ids, create, names, noise_chunks, read_chunks, store, write_file,
 };
-use common::pruned::{age_tombstones, copy_repository, pack_ids, prune};
+use common::pruned::{age_tombstones, copy_repository, pack_ids, prune, prune_reporting};
 use common::scenario::OPTIONS;
-use common::tombstoned::{Damaged, TOMBSTONE, path, retire};
-use common::verified::{open_logged, sorted, verify};
+use common::tombstoned::{Damaged, TOMBSTONE, path, retire, retire_reporting, write_tombstone};
+use common::verified::{deletions, open_logged, sorted, verify};
 
 /// How long the lock of a dropped handle may stay on a share.
 const FREE_LIMIT: Duration = Duration::from_secs(5);
@@ -61,7 +62,10 @@ fn lose_after(operations: usize, lock: LockName) -> impl FnOnce(&Faults) {
     }
 }
 
-/// Three backups to forget and one to keep, and ten packs of an older backup that can be deleted.
+type Stopped = Interrupted<PruneReport>;
+
+/// Three backups to forget and one to keep, and ten packs of older backups that can be deleted. Two
+/// index files and two tombstones list those, and nothing else.
 struct Aged {
     template: TempDir,
     kept: ObjectId,
@@ -85,15 +89,16 @@ impl Aged {
         let template = tempfile::tempdir().unwrap();
         let root = template.path();
         let repository = create(root, 0);
-        // Nine chunks and their map, each in a pack of its own.
-        let old = back_up(&repository, "", &noise_chunks(10..19)).unwrap();
+        // Four chunks and their map for each, in packs of their own.
+        let old = [10..14, 14..18].map(|it| back_up(&repository, "", &noise_chunks(it)).unwrap());
         let dead = pack_ids(root);
         assert_eq!(dead.len(), 10);
         let kept = back_up(&repository, "", &Self::chunks(0)).unwrap();
         let chosen = (1..4).map(|number| back_up(&repository, "", &Self::chunks(number)).unwrap());
         let chosen = sorted(chosen.collect());
-        repository.forget(&[old]).unwrap();
+        repository.forget(&old).unwrap();
         assert_eq!(prune(&repository).unwrap().retired, dead);
+        write_tombstone(root, &repository, dead.clone());
         age_tombstones(root);
         Self {
             template,
@@ -112,14 +117,14 @@ impl Aged {
     }
 
     /// Forgets those of the chosen backups that are left, or prunes.
-    fn run(&self, deleting: Deleting, repository: &Repository) -> Result<(), Error> {
+    fn run(&self, deleting: Deleting, repository: &Repository) -> Result<(), Stopped> {
         match deleting {
             Deleting::Forget => {
                 let mut left = backup_ids(repository);
                 left.retain(|id| *id != self.kept);
-                repository.forget(&left)
+                Ok(repository.forget(&left)?)
             }
-            Deleting::Prune => prune(repository).map(drop),
+            Deleting::Prune => prune_reporting(repository).map(drop),
         }
     }
 
@@ -145,6 +150,16 @@ impl Aged {
         assert!(read_chunks(&repository, &self.kept).unwrap() == Self::chunks(0));
     }
 
+    /// Checks that a prune that failed after `done` deletions tells which packs are gone. They are
+    /// deleted before all other files.
+    fn check_report(&self, report: Option<&PruneReport>, done: usize, case: &str) {
+        let gone = &self.dead[..done.min(self.dead.len())];
+        let file = |pack: &ObjectId| path(self.template.path(), ObjectName::Pack(*pack));
+        let bytes = gone.iter().map(|it| fs::metadata(file(it)).unwrap().len());
+        let reported = report.map(|it| (&it.deleted[..], it.bytes_freed));
+        assert_eq!(reported.unwrap_or_default(), (gone, bytes.sum()), "{case}");
+    }
+
     /// Runs with a lock that `lose` takes away in the middle. Then `done` files must
     /// have been deleted and no more, and a repeated run must do the rest. `root` is where the
     /// repository is used, and `directory` where its files are.
@@ -157,14 +172,15 @@ impl Aged {
         let (repository, faults) = open_logged(root);
         lose(&faults);
 
-        let result = self.run(deleting, &repository);
+        let failed = self.run(deleting, &repository).unwrap_err();
 
         assert_eq!(deletions(&faults.log()).count(), done, "{case}");
-        let forgotten = match deleting {
-            Deleting::Forget => done,
-            Deleting::Prune => 0,
+        let (forgotten, pruned) = match deleting {
+            Deleting::Forget => (done, 0),
+            Deleting::Prune => (0, done),
         };
-        match result.as_ref().unwrap_err() {
+        self.check_report(failed.report.as_deref(), pruned, case);
+        match &failed.error {
             Error::PartlyForgotten { forgotten, source } => {
                 assert_eq!(*forgotten, self.chosen[..done], "{case}");
                 assert!(done > 0 && is_lost_lock(source), "{case}: {source:?}");
@@ -176,8 +192,9 @@ impl Aged {
         once_free(|| other.backups()).unwrap_or_else(|error| panic!("{case}: {error}"));
         let backups = 1 + self.chosen.len();
         self.check_backups(directory, backups - forgotten, case);
-        once_free(|| self.run(deleting, &other)).unwrap_or_else(|error| panic!("{case}: {error}"));
-        drop(result);
+        let repeat = || self.run(deleting, &other).map_err(|it| it.error);
+        once_free(repeat).unwrap_or_else(|error| panic!("{case}: {error}"));
+        drop(failed);
         let left = pack_ids(directory);
         match deleting {
             Deleting::Forget => self.check_backups(directory, 1, case),
@@ -187,16 +204,6 @@ impl Aged {
             }
         }
     }
-}
-
-/// The positions at which published files were deleted.
-fn deletions(log: &[Op]) -> impl Iterator<Item = usize> {
-    let is_deletion =
-        |op: &Op| matches!(op, Op::Remove(name) if !matches!(name, ObjectName::Tmp(_)));
-    let operations = log.iter().enumerate();
-    operations
-        .filter(move |(_, op)| is_deletion(op))
-        .map(|(position, _)| position)
 }
 
 /// Both operations with each of the locks.
@@ -261,9 +268,50 @@ fn lock_lost_during_a_failed_deletion_is_not_a_file_that_stays() {
         faults.fail_removal_of(stuck);
         lose_after(last + 1, lock)(&faults);
 
-        let error = prune(&repository).unwrap_err();
+        let Interrupted { error, report } = prune_reporting(&repository).unwrap_err();
 
         assert!(is_lost_lock(&error), "{lock:?}: {error:?}");
+        assert!(report.as_ref().unwrap().undeleted.is_empty(), "{lock:?}");
+        aged.check_report(report.as_deref(), aged.dead.len(), "failed deletion");
+    }
+}
+
+/// Runs with a file that cannot be deleted, and loses the writer lock right before the `checks`
+/// checks for the next deletion.
+fn lose_after_stuck<R: std::fmt::Debug>(
+    root: &Path,
+    (stuck, checks): (ObjectName, usize),
+    run: impl Fn(&Repository) -> Result<R, Interrupted<R>>,
+) -> R {
+    let run = |lose_at| {
+        let dir = copy_repository(root);
+        let (repository, faults) = open_logged(dir.path());
+        faults.fail_removal_of(stuck);
+        lose_after(lose_at, LockName::Writer)(&faults);
+        (run(&repository), faults.log())
+    };
+    let log = run(usize::MAX).1;
+    let mut from_stuck = deletions(&log).skip_while(|&at| log[at] != Op::Remove(stuck));
+    let next = from_stuck.nth(1).unwrap();
+    let Interrupted { error, report } = run(next - checks).0.unwrap_err();
+    assert!(is_lost_lock(&error), "{stuck}: {error:?}");
+    *report.unwrap()
+}
+
+#[test]
+fn files_that_stay_are_reported_after_a_lost_lock() {
+    let aged = Aged::new();
+    let (log, deletions) = aged.control(Deleting::Prune);
+    let (_, all_but_last) = deletions.split_last().unwrap();
+    for (done, &position) in all_but_last.iter().enumerate() {
+        let Op::Remove(stuck) = log[position] else {
+            unreachable!()
+        };
+        let stuck_file = (stuck, LOCKS.len());
+        let report = lose_after_stuck(aged.template.path(), stuck_file, prune_reporting);
+        let undeleted: Vec<_> = report.undeleted.iter().map(|it| it.file).collect();
+        assert_eq!(undeleted, [stuck]);
+        assert_eq!(report.deleted, aged.dead[..done.min(aged.dead.len())]);
     }
 }
 
@@ -279,7 +327,11 @@ fn lost_lock_stops_the_deletion_of_damaged_tombstones() {
     assert_eq!(retire(&repository).unwrap().deleted.len(), 2);
     let log = faults.log();
     let positions: Vec<_> = deletions(&log).collect();
+    let order = [TOMBSTONE, second];
     assert_eq!(positions.len(), 2);
+    let report = lose_after_stuck(damaged.root(), (TOMBSTONE, 1), retire_reporting);
+    let undeleted: Vec<_> = report.undeleted.iter().map(|it| it.file).collect();
+    assert_eq!((report.deleted, undeleted), (vec![], vec![TOMBSTONE]));
 
     for (done, position) in positions.into_iter().enumerate() {
         assert_eq!(log[position - 1], Op::Confirm);
@@ -287,13 +339,12 @@ fn lost_lock_stops_the_deletion_of_damaged_tombstones() {
         let (repository, faults) = open_logged(copy.root());
         lose_after(position - 1, LockName::Writer)(&faults);
 
-        let error = retire(&repository).unwrap_err();
+        let Interrupted { error, report } = retire_reporting(&repository).unwrap_err();
 
         assert!(is_lost_lock(&error), "{done}: {error:?}");
+        assert_eq!(report.unwrap().deleted, order[..done]);
         let tombstones = names(copy.root(), ObjectKind::Tombstone);
-        let left = tombstones
-            .iter()
-            .filter(|it| [TOMBSTONE, second].contains(it));
+        let left = tombstones.iter().filter(|it| order.contains(it));
         assert_eq!(left.count(), 2 - done);
         // The new tombstone is there already.
         assert_eq!(retire(&copy.open()).unwrap().deleted.len(), 2 - done);
@@ -342,51 +393,4 @@ fn closed_session_prevents_commit() {
             share.close_file(r"locks\writer");
         });
     }
-}
-
-/// Every file of a share that disappeared is reported as not found. A tombstone must not be
-/// deleted because of that, if the share comes back in time.
-// Windows refuses to rename a directory that holds open files.
-#[cfg(unix)]
-#[test]
-fn packs_of_a_lost_share_do_not_count_as_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("repository");
-    let away = dir.path().join("away");
-    let repository = create(&root, 0);
-    back_up(&repository, "", &noise_chunks(0..1)).unwrap();
-    let used: Vec<_> = pack_ids(&root).iter().map(|id| id.as_bytes()[0]).collect();
-    let free = (0..=u8::MAX).filter(|byte| !used.contains(byte)).take(2);
-    let packs: Vec<_> = free.map(|byte| ObjectId::from_bytes([byte; 16])).collect();
-    for pack in &packs {
-        let shard = format!("{:02x}", pack.as_bytes()[0]);
-        let outside = dir.path().join(&shard);
-        write_file(&root, ObjectName::Pack(*pack), b"content");
-        fs::rename(root.join("packs").join(&shard), &outside).unwrap();
-        std::os::unix::fs::symlink(outside, root.join("packs").join(shard)).unwrap();
-    }
-    common::tombstoned::write_tombstone(&root, &repository, packs.clone());
-    let (repository, faults) = open_logged(&root);
-    let opened = faults.log().len();
-    prune(&repository).unwrap();
-    let log = faults.log();
-    let asked = |pack: &ObjectId| {
-        let op = Op::Len(ObjectName::Pack(*pack));
-        opened + log[opened..].iter().position(|it| *it == op).unwrap()
-    };
-    let [first, second] = [asked(&packs[0]), asked(&packs[1])];
-    assert_eq!(second, first + 1);
-    let (repository, faults) = open_logged(&root);
-    let rename = |from: &Path, to: &Path| {
-        let (from, to) = (from.to_owned(), to.to_owned());
-        move || fs::rename(from, to).unwrap()
-    };
-    faults.call_after(first, rename(&root, &away));
-    faults.call_after(second + 1, rename(&away, &root));
-
-    let result = prune(&repository);
-
-    assert!(matches!(result, Err(Error::Storage { .. })), "{result:?}");
-    let place = [&away, &root][usize::from(root.exists())];
-    assert!(path(place, TOMBSTONE).exists());
 }

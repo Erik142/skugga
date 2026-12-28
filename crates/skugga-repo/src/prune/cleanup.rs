@@ -108,8 +108,9 @@ impl Pruner<'_> {
         if is_needed {
             self.replace_indexes(writer, (&stale, superseded.clone()), &present)?;
         }
-        let undeleted = remove_indexes(self.repository, (writer, readers), &superseded)?;
-        self.report.undeleted.extend(undeleted);
+        let (removed, result) = remove_indexes(self.repository, (writer, readers), &superseded);
+        self.report.undeleted.extend(removed.undeleted);
+        result?;
 
         self.remove_used_up((writer, readers), &present)
     }
@@ -163,9 +164,9 @@ impl Pruner<'_> {
         let used_up = usable.filter(|(_, it)| it.packs().iter().all(is_gone));
         let mut used_up: Vec<_> = used_up.map(|(file, _)| *file).collect();
         used_up.retain(|file| !unusable.contains(file));
-        let undeleted = remove_used_up_tombstones(self.repository, locks, &used_up)?;
-        self.report.undeleted.extend(undeleted);
-        Ok(())
+        let (removed, result) = remove_used_up_tombstones(self.repository, locks, &used_up);
+        self.report.undeleted.extend(removed.undeleted);
+        result
     }
 
     /// Lists the packs of the stale files that still exist again.

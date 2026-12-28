@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use skugga_format::header::ObjectId;
 use skugga_repo::cancel::CancelToken;
+use skugga_repo::error::Interrupted;
 use skugga_repo::prune::PruneReport;
 use skugga_repo::storage::{ObjectKind, ObjectName};
 use skugga_repo::{Error, Repository};
@@ -23,6 +24,10 @@ pub const GRACE: Duration = Duration::from_secs(72 * 3600);
 
 pub fn prune(repository: &Repository) -> Result<PruneReport, Error> {
     repository.prune(&CancelToken::default())
+}
+
+pub fn prune_reporting(repository: &Repository) -> Result<PruneReport, Interrupted<PruneReport>> {
+    repository.prune_reporting(&CancelToken::default())
 }
 
 /// Sets back the time of a file.
