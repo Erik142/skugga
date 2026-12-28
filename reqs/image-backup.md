@@ -162,5 +162,5 @@ One criterion = one test. "Content of a backup" is read by a test helper that us
 - A-03: Losing the bytes outside partitions is acceptable if reported. On GPT disks no boot code is expected there.
 
 ### Open Questions
-- [x] Q4 Where do the Linux tests run? On the user's Linux host over SSH, with Rust installed for that user only. Its SSH name is not known yet and is needed before the first Linux run; until then Linux is NOT VERIFIED. - owner: user
+- [x] Q4 Where do the Linux tests run? In a local arm64 Linux VM on the Mac, and in CI for x86_64. The first answer, the user's Linux host over SSH, was withdrawn on 2026-12-28 (Q13 of [windows-storage](windows-storage.md)): that is a production system. - owner: user
 - [x] Q5 Does verify stay a separate step after a backup? Yes, see [repository-maintenance](repository-maintenance.md). - owner: user

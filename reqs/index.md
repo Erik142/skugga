@@ -11,4 +11,13 @@
 
 Question numbers (Q1 to Q7, all answered) are shared by the milestone 2 files. The VSS spike in the Windows VM is a throwaway activity without a spec; see the risks in image-backup.md.
 
-Milestones 3 to 6 get their own files when each one starts. Design: [architecture](../docs/architecture.md), [format](../docs/format.md), [test plan](../docs/test-plan.md).
+**Milestone 3**, Windows backend, in the order of implementation
+1. [windows-storage.md](windows-storage.md): durable names, retries, locks and lost connections on Windows and over SMB, file identity, restore to an image file on Windows. Defines the test environments of milestone 3. Status: ready.
+2. [write-guard.md](write-guard.md): which disks may be written, the VHDX test harness and its ledger. Status: ready.
+3. [vss-backup.md](vss-backup.md): backup of the NTFS data volumes of a running disk from a VSS snapshot, incremental runs, BitLocker, CLI `disks` and `backup --disk`. Status: ready.
+4. [disk-restore.md](disk-restore.md): restore to a guarded disk, `chkdsk`, interruption, CLI `restore --disk`. Status: ready.
+5. [format-freeze.md](format-freeze.md): gaps in the format, measurement on real volumes, golden repository, conditions for the freeze. Status: ready.
+
+Questions Q8 to Q17 are shared by the milestone 3 files and all answered. The Windows 11 VM runs on a rented host, which needs the user's approval before each run (windows-storage.md).
+
+Milestones 4 to 6 get their own files when each one starts. Design: [architecture](../docs/architecture.md), [format](../docs/format.md), [test plan](../docs/test-plan.md).
