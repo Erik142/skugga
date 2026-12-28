@@ -105,7 +105,10 @@ fn shared_lock_is_refused_if_its_file_may_not_be_created() {
     let (dir, storage) = storage();
     let take = || storage.lock(LockName::Readers, LockMode::Shared);
     let without_directory = without_write_access(dir.path(), take);
-    fs::create_dir(dir.path().join("locks")).unwrap();
+    let locks = dir.path().join("locks");
+    // The privileges of a hosted runner create the directory on Windows in spite of the denial.
+    assert!(cfg!(windows) || !locks.exists());
+    fs::create_dir_all(locks).unwrap();
     let without_file = without_write_access(dir.path(), take);
     for result in [without_directory, without_file] {
         assert_eq!(result.err().unwrap().kind(), ErrorKind::PermissionDenied);

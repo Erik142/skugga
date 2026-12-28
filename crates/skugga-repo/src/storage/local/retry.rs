@@ -251,7 +251,7 @@ mod tests {
         }
     }
 
-    /// The calls of the storage are the ones that are repeated. A directory in which nothing may
+    /// The calls of the storage are the ones that are repeated. A directory in which no file can
     /// be renamed or deleted stands for the other program.
     #[test]
     fn storage_waits_for_renames_and_deletions() {
@@ -261,8 +261,8 @@ mod tests {
         use super::super::tests::storage;
         use crate::storage::{ObjectName, Storage};
 
-        /// `ERROR_ACCESS_DENIED` and `EACCES`.
-        const DENIED: &[i32] = if cfg!(windows) { &[5] } else { &[13] };
+        /// `ERROR_SHARING_VIOLATION` and `EACCES`.
+        const DENIED: &[i32] = if cfg!(windows) { &[32] } else { &[13] };
         const ID: ObjectId = ObjectId::from_bytes([1; 16]);
 
         let (dir, mut storage) = storage();
