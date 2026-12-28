@@ -1,10 +1,9 @@
-//! Open files and locks of a [`FaultStorage`](super::FaultStorage).
+//! Open files of a [`FaultStorage`](super::FaultStorage).
 
 use std::io::{self, Write};
-use std::time::SystemTime;
 
 use skugga_format::header::ObjectId;
-use skugga_repo::storage::{LockHandle, ObjectName, ReadFile, TmpFile};
+use skugga_repo::storage::{ObjectName, ReadFile, TmpFile};
 
 use super::{Faults, Op};
 
@@ -61,26 +60,5 @@ impl ReadFile for FaultReadFile {
             return Err(io::Error::other("injected fault: unreadable file"));
         }
         self.inner.read_exact_at(offset, buf)
-    }
-}
-
-pub(super) struct FaultLock {
-    pub(super) inner: Box<dyn LockHandle>,
-    pub(super) faults: Faults,
-}
-
-impl LockHandle for FaultLock {
-    fn confirm(&mut self) -> io::Result<()> {
-        self.faults.begin(Op::Confirm)?;
-        if self.faults.state().confirm_fails {
-            return Err(io::Error::other("injected fault: lock lost"));
-        }
-        self.inner.confirm()
-    }
-
-    fn modified(&self) -> io::Result<SystemTime> {
-        self.faults.begin(Op::LockModified)?;
-        let modified = self.inner.modified()?;
-        Ok(self.faults.by_storage_clock(modified))
     }
 }

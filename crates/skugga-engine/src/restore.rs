@@ -50,6 +50,9 @@ pub fn restore(
     if let Some(directory) = repository.directory() {
         target.expect_outside(directory)?;
     }
+    // The checks can take long. From here on a lost lock no longer matters, because each chunk is
+    // checked before it is written.
+    blobs.check_lock()?;
     target.prepare(geometry(content))?;
     let mut restore = Restore {
         blobs: &blobs,

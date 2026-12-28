@@ -200,6 +200,11 @@ pub trait LockHandle: Send {
     /// example because the connection to the server was interrupted. Needs an exclusive lock.
     fn confirm(&mut self) -> io::Result<()>;
 
+    /// Asks the server for a property of the open lock file, and writes nothing. An error means
+    /// the same as for [`confirm`](Self::confirm). Succeeds for a handle that stands for no lock,
+    /// because nothing can be lost then.
+    fn check(&self) -> io::Result<()>;
+
     /// When the lock file was last written, by the clock of the storage. Right after
     /// [`confirm`](Self::confirm), this is the time there.
     fn modified(&self) -> io::Result<SystemTime>;
