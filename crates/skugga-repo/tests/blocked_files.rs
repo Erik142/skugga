@@ -184,6 +184,8 @@ mod on_windows {
     const NOT_SHARED: u32 = 0;
     /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, but not `FILE_SHARE_DELETE`.
     const NOT_FOR_DELETION: u32 = 3;
+    /// `FILE_SHARE_READ | FILE_SHARE_DELETE`, but not `FILE_SHARE_WRITE`.
+    const NOT_FOR_WRITING: u32 = 5;
     const OPEN_ELSEWHERE: &str = "another program has it open";
 
     /// The child: opens the files that the list names, and holds them until its input ends.
@@ -283,6 +285,25 @@ mod on_windows {
         drop(held);
         let published = file(dir.path(), ObjectName::Manifest(ID));
         assert_eq!(fs::read(published).unwrap(), b"content");
+    }
+
+    /// A program that lets the rename pass can still keep the file from being opened for the flush.
+    #[test]
+    fn flush_of_a_published_file_waits_for_a_blocking_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = LocalStorage::new(dir.path());
+        drop(storage.create_tmp(&ID).unwrap());
+        let unpublished = file(dir.path(), ObjectName::Tmp(ID));
+        let held = hold(NOT_FOR_WRITING, &[unpublished], Duration::from_secs(2));
+        let start = Instant::now();
+        let name = ObjectName::Manifest(ID);
+        storage.publish(&ID, &name).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1), "rename waited");
+
+        storage.sync_published(&name).unwrap();
+
+        assert!(start.elapsed() > Duration::from_secs(1), "did not wait");
+        drop(held);
     }
 
     #[test]
