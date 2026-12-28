@@ -1,5 +1,5 @@
-//! Restoring a backup to a new image file (image-restore FR-01 to FR-04, FR-14).
-#![cfg(unix)]
+//! Restoring a backup to a new image file (image-restore FR-01 to FR-04, FR-14), and what is
+//! refused as a target.
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -20,7 +20,7 @@ mod restored_image;
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use backup_run::{new_repository, run};
 use forged::{FORGED, forge_chunk, forge_copy, store};
@@ -174,6 +174,75 @@ fn existing_file_is_refused_and_unchanged() {
         );
     }
     assert_eq!(fs::read(&path).unwrap(), b"precious");
+}
+
+#[test]
+fn overwritten_image_equals_a_new_one() {
+    let image = Image::new(&[noise(1, 2 * CHUNK)]);
+    let expected = expected(&image, SECTOR, &[Held::All]);
+    let (directory, repository) = new_repository(CHUNK);
+    let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
+    let targets = TempDir::new().unwrap();
+    let path = targets.path().join("restored.img");
+    // Longer than the image, so that something would be left of it.
+    fs::write(&path, vec![0xDB; expected.len() + CHUNK]).unwrap();
+
+    let mut target = TargetFile::open(&path, directory.path(), Existing::Overwrite).unwrap();
+    restore_quietly(&repository, &backup.backup_id, &mut target).unwrap();
+    drop(target);
+
+    assert_same_image(&fs::read(&path).unwrap(), &expected, "overwritten");
+}
+
+fn link(destination: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(destination, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(destination, link).unwrap();
+}
+
+/// All files in a directory and below it.
+fn files_below(directory: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(directory).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let files = paths.flat_map(|path| match path.is_dir() {
+        true => files_below(&path),
+        false => vec![path],
+    });
+    files.collect()
+}
+
+#[test]
+fn second_name_link_and_repository_file_are_refused_unchanged() {
+    let (directory, repository) = new_repository(CHUNK);
+    let image = Image::new(&[noise(1, CHUNK)]);
+    run(&MemorySource::new(image.bytes), &repository).unwrap();
+    let targets = TempDir::new().unwrap();
+    let path = |name| targets.path().join(name);
+    let of_repository = files_below(directory.path());
+    let pack = of_repository
+        .iter()
+        .find(|path| path.extension().is_some_and(|it| it == "pack"));
+    fs::write(path("first"), "precious").unwrap();
+    fs::hard_link(path("first"), path("second")).unwrap();
+    fs::write(path("file"), "precious").unwrap();
+    link(Path::new("file"), &path("link"));
+    fs::hard_link(pack.unwrap(), path("pack")).unwrap();
+
+    let mut refused = ["first", "second", "link", "pack"].map(path).to_vec();
+    refused.extend(of_repository);
+    let content = || refused.iter().map(|path| fs::read(path).unwrap());
+    let before: Vec<_> = content().collect();
+    for path in &refused {
+        let result = TargetFile::open(path, directory.path(), Existing::Overwrite);
+        assert!(
+            matches!(result, Err(Error::InvalidArgument { .. })),
+            "{path:?}: {result:?}"
+        );
+    }
+
+    assert!(content().eq(before));
+    assert!(path("link").is_symlink());
 }
 
 #[test]
