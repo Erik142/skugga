@@ -1,6 +1,8 @@
 # skugga engine architecture (part 1)
 
-Status: approved. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
+This is a design document: parts of it are not built. See [project status](status.md).
+
+Status: approved. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](https://github.com/Erik142/skugga/blob/main/reqs/repository-core.md).
 
 Claims are tagged **[V]** (checked against the linked source on 2026-12-23, or shown by the CI run whose number follows) or **[U]** (believed, not verified; the test plan says where it gets proven). Untagged text is a design decision.
 
@@ -28,7 +30,7 @@ The engine is built portable first, then given its Windows backend:
 | Windows 11 x86_64 VM on the rented host | From M3, Windows tests that a runner cannot do, only on VHDX files created inside the VM |
 | UTM/QEMU emulation on the Mac | Slow fallback for a boot check |
 
-The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing here depends on Hyper-V. Windows is still the first target platform, but M2 needs no Windows apart from the spike. The user's own Linux machines are production systems: no test runs there and nothing is installed there. Windows never runs the tool on bare metal during development.
+Boot tests use KVM, not Hyper-V. Windows is still the first target platform, but M2 needs no Windows apart from the spike. Windows never runs the tool on bare metal during development.
 
 ## 2. Workspace
 
@@ -126,7 +128,7 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](../reqs/windows-storage.md) FR-14).
+- Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.

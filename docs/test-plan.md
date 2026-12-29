@@ -1,5 +1,7 @@
 # skugga test plan (part 1)
 
+See [project status](status.md) for what is built.
+
 Status: approved. Rule for every milestone report: a check that did not run is listed as **NOT VERIFIED**, never as passed.
 
 ## 1. Where tests run
@@ -14,7 +16,7 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
 
-No Hyper-V and no Hyper-V PowerShell cmdlets. VHDX files are created and attached with the virtdisk API (`CreateVirtualDisk`, `AttachVirtualDisk`), or `diskpart` in setup scripts. The tool itself never runs on the user's bare-metal Windows desktop.
+No Hyper-V and no Hyper-V PowerShell cmdlets. VHDX files are created and attached with the virtdisk API (`CreateVirtualDisk`, `AttachVirtualDisk`), or `diskpart` in setup scripts. The tool itself never runs on a bare-metal Windows desktop.
 
 The milestone 3 specs tag each criterion with where it runs. One that did not run there is NOT VERIFIED.
 
@@ -36,7 +38,6 @@ A loopback share (`\\localhost\...`) says nothing about a real network, a NAS or
 - A script makes it, so that a run can be repeated; it is deleted after the run, once the logs are on the Mac.
 - It holds test data only: no real backup, no credentials beyond those of the run.
 - Samba, the VM and its remote access are reachable through SSH only, never from the internet.
-- The user's own Linux machines are production systems: no test runs there and nothing is installed there.
 
 - **Base image**: Windows 11 x86_64, OVMF, swtpm, e1000e network, system disk on emulated AHCI or NVMe. No virtio drivers, so the restored system needs no special drivers. An edition with BitLocker (Pro or Enterprise) is needed for the BitLocker tests.
 - **Clean start**: each run uses a throwaway qcow2 overlay on the read-only base image.
@@ -87,7 +88,7 @@ Pass: no panic, no sanitizer report, no allocation above the format limits, and 
 | Power loss of the VM host or NAS | Kill the QEMU process while it writes to its virtual disk | T5 | Earlier backups intact |
 | Real NAS power loss | Not simulated | none | **NOT VERIFIED** |
 
-Samba on the rented host stands in for TrueNAS. A final manual run against the real TrueNAS share needs a dedicated test directory from the user.
+Samba on the rented host stands in for TrueNAS. A final manual run against a real NAS needs a dedicated test directory.
 
 ## 6. Boot test (KVM, OVMF)
 
@@ -109,7 +110,7 @@ Samba on the rented host stands in for TrueNAS. A final manual run against the r
 
 | Milestone | Tests | Tiers | Exit criteria |
 |---|---|---|---|
-| 1 Repository | [repository-core.md](../reqs/repository-core.md) | T1, T2 | All acceptance tests pass on the Mac; fuzz run clean |
+| 1 Repository | [repository-core.md](https://github.com/Erik142/skugga/blob/main/reqs/repository-core.md) | T1, T2 | All acceptance tests pass on the Mac; fuzz run clean |
 | 2 Portable engine | Early throwaway VSS and bitmap-on-snapshot spike; GPT and NTFS parser tests and fuzzing; image round trips with 512 B, 4 KiB and 64 KiB clusters, fragmented, nearly full and compressed-file volumes; second run with no changes stores zero data chunks; *k* changed chunks store at most *k*; verify; prune crash at every step; prune stops if a manifest is unreadable; raw-image writer refuses device nodes and other non-regular files; chunk-size measurement | T1, T2, T3 (T4 for the spike only) | Used units equal; fuzz run clean; spike findings checked against the trait design |
 | 3 Windows backend | Guard refusal table; NTFS data volume on VHDX: back up, restore, incremental; writes during backup; BitLocker assumptions; SMB faults, durability and lock behaviour on Windows | T1, T3, T4 | Used units equal, chkdsk clean, guard refuses the VM's own disk; format frozen; golden repository committed |
 | 4 System disk | GPT unit tests, relocation to larger disk, refusals; section 6 | T1, T4, T5 | Required boot variants pass |
@@ -159,7 +160,7 @@ Some tests that run on Windows leave out cases there: special files (FIFO, socke
 
 ## 10. Milestone 3 part 1: criteria not verified
 
-Criteria of [windows-storage.md](../reqs/windows-storage.md) that have not run as written:
+Criteria of [windows-storage.md](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) that have not run as written:
 
 | Criterion | Environment | State |
 |---|---|---|
