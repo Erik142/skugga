@@ -6,6 +6,9 @@ mod gpt_builder;
 #[path = "../../skugga-engine/tests/support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[path = "../../skugga-engine/tests/support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[path = "../../skugga-engine/tests/support/ntfs_builder.rs"]
 mod ntfs_builder;
 #[path = "../../skugga-engine/tests/support/ntfs_image.rs"]
@@ -27,7 +30,6 @@ mod flows_backup;
 mod flows_locks;
 #[path = "support/flows_recovery.rs"]
 mod flows_recovery;
-#[cfg(unix)]
 #[path = "support/flows_restore.rs"]
 mod flows_restore;
 
@@ -123,13 +125,10 @@ fn assert_damage_is_reported(workspace: &Workspace, ids: &[String]) {
         let line = format!("affected backup: {id}\n");
         assert!(verified.stdout.contains(&line), "{verified:?}");
     }
-    #[cfg(unix)]
-    {
-        let target = e2e::beside(workspace, "damaged.img");
-        let restored = workspace.run([&"restore", &ids[0], &target]);
-        assert_code(&restored, 3);
-        assert!(restored.stderr.contains("incomplete"), "{restored:?}");
-    }
+    let target = e2e::beside(workspace, "damaged.img");
+    let restored = workspace.run([&"restore", &ids[0], &target]);
+    assert_code(&restored, 3);
+    assert!(restored.stderr.contains("incomplete"), "{restored:?}");
 }
 
 #[test]

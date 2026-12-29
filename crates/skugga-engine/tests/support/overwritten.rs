@@ -1,7 +1,6 @@
 //! A backup that is restored over an older image, and what an interruption may leave of it.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use skugga_engine::target_file::Existing;
@@ -84,8 +83,16 @@ impl Overwritten {
     }
 
     /// Changes if the file is deleted and created again.
+    #[cfg(unix)]
     pub fn inode(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
         fs::metadata(&self.path).unwrap().ino()
+    }
+
+    /// Changes if the file is deleted and created again.
+    #[cfg(windows)]
+    pub fn inode(&self) -> skugga_os::FileId {
+        skugga_os::file_id(&fs::File::open(&self.path).unwrap()).unwrap()
     }
 
     /// Where nothing is.

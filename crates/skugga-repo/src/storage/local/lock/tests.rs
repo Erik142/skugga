@@ -1,12 +1,9 @@
 use std::fs;
 use std::time::Duration;
 
-#[cfg(unix)]
-use tempfile::TempDir;
-
-#[cfg(unix)]
 use super::super::entries;
-use super::super::tests::storage;
+use super::super::tests::denied::Denied;
+use super::super::tests::{links, storage};
 use super::*;
 use crate::storage::Storage;
 
@@ -75,26 +72,11 @@ fn writer_lock_provides_the_readers_lock_file() {
 }
 
 /// Runs `action` while nobody may write to the repository.
-#[cfg(unix)]
-fn without_write_access<T>(dir: &TempDir, action: impl FnOnce() -> T) -> T {
-    use std::os::unix::fs::PermissionsExt;
-    let locks = dir.path().join("locks");
-    let set = |path: &Path, mode| {
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        }
-    };
-    let files = [locks.join("readers"), locks.join("writer")];
-    files.iter().for_each(|file| set(file, 0o444));
-    [&locks, dir.path()].iter().for_each(|dir| set(dir, 0o555));
-    let result = action();
-    // Otherwise the directory could not be deleted.
-    [dir.path(), &locks].iter().for_each(|dir| set(dir, 0o755));
-    files.iter().for_each(|file| set(file, 0o644));
-    result
+fn without_write_access<T>(root: &Path, action: impl FnOnce() -> T) -> T {
+    let _denied = Denied::writing(root);
+    action()
 }
 
-#[cfg(unix)]
 #[test]
 fn shared_lock_needs_no_write_access() {
     use LockMode::{Exclusive, Shared};
@@ -103,11 +85,11 @@ fn shared_lock_needs_no_write_access() {
     let holder = take(Exclusive).unwrap();
     assert!(holder.is_some());
 
-    let contended = without_write_access(&dir, || take(Shared).map(|lock| lock.is_some()));
+    let contended = without_write_access(dir.path(), || take(Shared).map(|lock| lock.is_some()));
     assert!(!contended.unwrap(), "the exclusive lock was ignored");
 
     drop(holder);
-    let (shared, exclusive) = without_write_access(&dir, || (take(Shared), take(Exclusive)));
+    let (shared, exclusive) = without_write_access(dir.path(), || (take(Shared), take(Exclusive)));
     let shared = shared.unwrap();
     assert!(shared.is_some());
     assert_eq!(exclusive.err().unwrap().kind(), ErrorKind::PermissionDenied);
@@ -118,14 +100,16 @@ fn shared_lock_needs_no_write_access() {
 }
 
 /// Somebody else may be able to create the lock file, so there is no safe way to go on.
-#[cfg(unix)]
 #[test]
 fn shared_lock_is_refused_if_its_file_may_not_be_created() {
     let (dir, storage) = storage();
     let take = || storage.lock(LockName::Readers, LockMode::Shared);
-    let without_directory = without_write_access(&dir, take);
-    fs::create_dir(dir.path().join("locks")).unwrap();
-    let without_file = without_write_access(&dir, take);
+    let without_directory = without_write_access(dir.path(), take);
+    let locks = dir.path().join("locks");
+    // The privileges of a hosted runner create the directory on Windows in spite of the denial.
+    assert!(cfg!(windows) || !locks.exists());
+    fs::create_dir_all(locks).unwrap();
+    let without_file = without_write_access(dir.path(), take);
     for result in [without_directory, without_file] {
         assert_eq!(result.err().unwrap().kind(), ErrorKind::PermissionDenied);
     }
@@ -174,6 +158,29 @@ fn confirm_writes_to_the_lock_file() {
     unwritable.confirm().unwrap_err();
 }
 
+/// Nothing may be written to the file of the readers lock.
+#[test]
+fn check_writes_nothing_and_needs_no_lock_on_a_read_only_file_system() {
+    let (dir, storage) = storage();
+    let path = dir.path().join("locks/readers");
+    for mode in [LockMode::Shared, LockMode::Exclusive] {
+        let lock = storage.lock(LockName::Readers, mode).unwrap().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .unwrap();
+        let before = lock.modified().unwrap();
+
+        lock.check().unwrap();
+
+        assert_eq!(lock.modified().unwrap(), before, "{mode:?}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{mode:?}");
+    }
+    NoLock.check().unwrap();
+}
+
 /// The age of a tombstone is measured against this time.
 #[test]
 fn confirm_renews_the_time_of_the_lock_file() {
@@ -199,10 +206,8 @@ fn confirm_renews_the_time_of_the_lock_file() {
     assert_eq!(no_lock.kind(), ErrorKind::ReadOnlyFilesystem);
 }
 
-#[cfg(unix)]
 #[test]
 fn linked_lock_files_are_refused() {
-    use std::os::unix::fs::symlink;
     let outside = tempfile::tempdir().unwrap();
     let victim = outside.path().join("victim");
     fs::write(&victim, b"x").unwrap();
@@ -212,7 +217,7 @@ fn linked_lock_files_are_refused() {
         for target in [&victim, &absent] {
             let (dir, storage) = storage();
             fs::create_dir(dir.path().join("locks")).unwrap();
-            symlink(target, dir.path().join("locks").join(file)).unwrap();
+            links::symlink(target, &dir.path().join("locks").join(file));
             let modes = [LockMode::Exclusive, LockMode::Shared];
             let refused = modes.map(|mode| storage.lock(name, mode).is_err());
             assert_eq!(refused, [true, true], "{name:?} {target:?}");
@@ -222,12 +227,11 @@ fn linked_lock_files_are_refused() {
     assert!(!absent.exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn linked_locks_directory_is_refused() {
     let (dir, storage) = storage();
     let outside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), dir.path().join("locks")).unwrap();
+    links::symlink(outside.path(), &dir.path().join("locks"));
     for name in [LockName::Writer, LockName::Readers] {
         for mode in [LockMode::Exclusive, LockMode::Shared] {
             let error = storage.lock(name, mode).err().unwrap();
@@ -264,13 +268,16 @@ fn writer_lock_file_with_content_is_refused_and_kept() {
     assert_eq!(fs::read(&victim).unwrap(), b"12");
 }
 
-#[cfg(unix)]
+/// A directory, and on Unix a socket. Windows has nothing like it in a directory.
 #[test]
 fn lock_file_must_be_a_regular_file() {
-    use std::os::unix::net::UnixListener;
     let (dir, storage) = storage();
     fs::create_dir_all(dir.path().join("locks/readers")).unwrap();
-    let _socket = UnixListener::bind(dir.path().join("locks/writer"));
+    let writer = dir.path().join("locks/writer");
+    #[cfg(unix)]
+    let _socket = std::os::unix::net::UnixListener::bind(writer);
+    #[cfg(windows)]
+    fs::create_dir(writer).unwrap();
     for name in [LockName::Writer, LockName::Readers] {
         for mode in [LockMode::Exclusive, LockMode::Shared] {
             assert!(storage.lock(name, mode).is_err(), "{name:?} {mode:?}");

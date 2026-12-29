@@ -1,15 +1,17 @@
 //! `restore` (image-restore FR-15, FR-18 to FR-20).
 
-#![cfg(unix)]
-
 #[path = "../../skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 #[path = "../../skugga-engine/tests/support/images.rs"]
 mod images;
+#[path = "../../skugga-engine/tests/support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
-use std::fs::{File, Permissions};
+use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -183,8 +185,12 @@ fn errors_before_the_first_change_leave_the_target() {
     let backup = Backup::new();
     let target = backup.target();
     let link = target.with_file_name("link");
-    std::os::unix::fs::symlink(backup.workspace.repo(), &link).unwrap();
-    for inside in [backup.workspace.repo().join("new"), link.join("new")] {
+    links::symlink(backup.workspace.repo(), &link).unwrap();
+    let mut inside = vec![backup.workspace.repo().join("new"), link.join("new")];
+    let junction = target.with_file_name("junction");
+    let junction = links::junction(&backup.workspace.repo(), &junction);
+    inside.extend(junction.map(|it| it.join("new")));
+    for inside in inside {
         let case = inside.display().to_string();
         assert_refused(&backup.overwrite(&inside), 2, &case);
         assert!(!inside.exists(), "{case}");
@@ -260,8 +266,9 @@ fn cli_refuses_a_target_that_another_restore_writes() {
 
     assert_refused(&run, 2, "in use");
     assert!(run.stderr.contains("the target is in use"), "{run:?}");
-    assert_eq!(fs::read(&target).unwrap(), b"other");
+    // Windows lets nobody else read a file while it is locked.
     drop(other);
+    assert_eq!(fs::read(&target).unwrap(), b"other");
     backup.overwrite(&target).succeeded();
 }
 
@@ -270,7 +277,12 @@ fn cli_names_the_operation_that_failed() {
     let backup = Backup::new();
     let target = backup.target();
     fs::write(&target, "precious").unwrap();
-    fs::set_permissions(&target, Permissions::from_mode(0o400)).unwrap();
+    let mut read_only = fs::metadata(&target).unwrap().permissions();
+    #[cfg(unix)]
+    read_only.set_mode(0o400);
+    #[cfg(windows)]
+    read_only.set_readonly(true);
+    fs::set_permissions(&target, read_only).unwrap();
     if File::options().write(true).open(&target).is_ok() {
         println!("NOT APPLICABLE: this user may write everything");
         return;

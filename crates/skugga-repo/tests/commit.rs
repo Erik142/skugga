@@ -18,6 +18,7 @@ use skugga_repo::session::{Session, SessionOptions, SessionReport};
 use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 use skugga_repo::{Error, Repository};
 
+use common::denied::Denied;
 use common::fault_storage::{Damage, FaultStorage, Faults, Op};
 use common::fixture::{
     CHUNK_SIZE, back_up, backup_ids, content, content_of, create, noise, noise_chunks, packs,
@@ -539,36 +540,14 @@ fn session_start_removes_leftovers_and_commit_confirms_the_lock() {
     assert_eq!(backup_ids(&repository), []);
 }
 
-/// Sets the permissions of everything in a repository: `dirs` for directories, `files` for files.
-#[cfg(unix)]
-fn set_modes(path: &Path, dirs: u32, files: u32) {
-    use std::fs::{self, Permissions};
-    use std::os::unix::fs::PermissionsExt;
-    if !path.is_dir() {
-        return fs::set_permissions(path, Permissions::from_mode(files)).unwrap();
-    }
-    // The directory must be writable, or at least searchable, while its entries are changed.
-    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
-    for entry in fs::read_dir(path).unwrap() {
-        set_modes(&entry.unwrap().path(), dirs, files);
-    }
-    fs::set_permissions(path, Permissions::from_mode(dirs)).unwrap();
-}
-
 /// Readers need the lock file, and cannot create it themselves without write access.
-#[cfg(unix)]
 #[test]
 fn stays_readable_when_write_access_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let chunks = noise_chunks(0..2);
     let read_only = |read: &dyn Fn(&Repository)| {
-        set_modes(dir.path(), 0o555, 0o444);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            read(&Repository::open(dir.path()).unwrap());
-        }));
-        // Otherwise the directory could not be deleted.
-        set_modes(dir.path(), 0o755, 0o644);
-        result.unwrap();
+        let _denied = Denied::writing(dir.path());
+        read(&Repository::open(dir.path()).unwrap());
     };
 
     let repository = create(dir.path(), PACK_SIZE);

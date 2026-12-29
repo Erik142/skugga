@@ -1,5 +1,4 @@
 //! What a restore and a backup demand of any target and source, not only of image files.
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

@@ -1,4 +1,5 @@
 //! Who may access the files of a repository. A backup holds everything that was on the disk.
+// Modes, the umask and inherited entries of macOS do not exist on Windows.
 #![cfg(unix)]
 
 mod common;

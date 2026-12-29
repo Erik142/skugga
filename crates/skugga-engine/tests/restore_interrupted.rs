@@ -1,6 +1,5 @@
 //! A restore that stops at any point never looks complete (image-restore FR-15, FR-16, FR-22,
 //! BR-02).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

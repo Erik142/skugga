@@ -1,6 +1,5 @@
 //! A restoring process that is killed never leaves a target that looks complete (image-restore
 //! FR-15, FR-16).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -32,8 +31,8 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
-use std::{env, thread};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
 use hooked::HookedTarget;
 use images::noise;
@@ -45,12 +44,15 @@ use stored_backup::restore_run::restore_quietly;
 
 const KILLS: usize = 20;
 /// Operations on the target of an [`Overwritten`].
-const OPERATIONS: usize = 10;
+const OPERATIONS: usize = 11;
+/// What the child writes once it has restored everything.
+const RESTORED: &str = "restored";
 /// The child waits this long before each operation, so that a kill can hit it there.
 const PAUSE: Duration = Duration::from_millis(5);
 /// A bit more than an operation takes together with the pause.
 const MAX_DELAY_US: u64 = 8000;
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Tell the child process what to restore, and to where.
 const CHILD_REPOSITORY: &str = "SKUGGA_TEST_CHILD_REPOSITORY";
 const CHILD_BACKUP: &str = "SKUGGA_TEST_CHILD_BACKUP";
@@ -59,7 +61,7 @@ const CHILD_TARGET: &str = "SKUGGA_TEST_CHILD_TARGET";
 const SEED: &str = "SKUGGA_TEST_SEED";
 
 /// The child: restores, and writes a line to stderr before each operation on the target and after
-/// the last one. Then it waits to be killed, or for the parent to die.
+/// the restore. Then it waits to be killed, or for the parent to die.
 fn restore_until_killed(root: &Path) {
     let repository = Repository::open(root).unwrap();
     let backup = ObjectId::from_hex(&env::var(CHILD_BACKUP).unwrap()).unwrap();
@@ -71,7 +73,7 @@ fn restore_until_killed(root: &Path) {
     });
     restore_quietly(&repository, &backup, &mut target).unwrap();
     assert_eq!(target.operations, OPERATIONS);
-    eprintln!("{OPERATIONS}");
+    eprintln!("{RESTORED}");
     io::stdin().read_line(&mut String::new()).unwrap();
 }
 
@@ -104,25 +106,50 @@ impl Restorer {
         Self { child, lines }
     }
 
-    fn wait_for(&self, step: usize) {
+    fn wait_for(&mut self, step: usize, case: &str) {
+        let expected = match step {
+            OPERATIONS => RESTORED.to_owned(),
+            _ => step.to_string(),
+        };
         let line = self.lines.recv_timeout(CHILD_TIMEOUT);
-        assert_eq!(line, Ok(step.to_string()));
+        if line.as_ref() != Ok(&expected) {
+            let rest = self.end();
+            panic!("{case}: {line:?} instead of {expected}, then:\n{rest}");
+        }
     }
 
     /// Kills the child, which must still be running, and waits until it is gone.
-    fn kill(mut self) {
-        assert_eq!(self.child.try_wait().unwrap(), None, "the child has ended");
+    fn kill(mut self, case: &str) {
+        if let Some(status) = self.child.try_wait().unwrap() {
+            panic!("{case}: the child has ended, {status}:\n{}", self.end());
+        }
         self.child.kill().unwrap();
         let status = self.child.wait().unwrap();
         assert!(!status.success(), "{status}");
+    }
+
+    /// Ends the child and returns what it wrote that was not received yet.
+    fn end(&mut self) -> String {
+        // Fails if the child has already ended.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.lines.iter().collect::<Vec<_>>().join("\n")
     }
 }
 
 impl Drop for Restorer {
     fn drop(&mut self) {
-        // Fails if the child has already ended.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end();
+    }
+}
+
+/// Windows releases the lock of a killed process some time after it has ended.
+fn wait_for_release(path: &Path) {
+    let deadline = Instant::now() + RELEASE_TIMEOUT;
+    // "Lock violation", which nothing else answers.
+    while cfg!(windows) && fs::read(path).is_err_and(|error| error.raw_os_error() == Some(33)) {
+        assert!(Instant::now() < deadline, "{path:?} stays locked");
+        thread::sleep(PAUSE);
     }
 }
 
@@ -148,15 +175,20 @@ fn killed_restore_can_be_repeated() {
 
     let mut incomplete = 0;
     for kill in 0..KILLS {
-        // After the last step, the restore has ended.
-        let step = next(OPERATIONS as u64 + 1) as usize;
+        // After the last step, the restore has ended. The first child always gets that far, so
+        // that a wrong number of operations is noticed in every run.
+        let step = match kill {
+            0 => OPERATIONS,
+            _ => next(OPERATIONS as u64 + 1) as usize,
+        };
         let delay = Duration::from_micros(next(MAX_DELAY_US));
         let case = format!("seed {seed}, kill {kill}: {delay:?} after step {step}");
         scenario.reset();
-        let restorer = Restorer::start(&scenario);
-        (0..=step).for_each(|step| restorer.wait_for(step));
+        let mut restorer = Restorer::start(&scenario);
+        (0..=step).for_each(|step| restorer.wait_for(step, &case));
         thread::sleep(delay);
-        restorer.kill();
+        restorer.kill(&case);
+        wait_for_release(&scenario.path);
 
         // Fails if the target looks complete, but is not.
         let state = scenario.state(&case);

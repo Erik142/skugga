@@ -9,7 +9,6 @@ mod images;
 #[allow(dead_code, reason = "shared with other tests")]
 mod support;
 
-#[cfg(unix)]
 use gpt_builder::{Entry, GptImage, name};
 use support::{Run, Workspace};
 
@@ -70,7 +69,6 @@ fn cli_escapes_control_characters() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn restore_escapes_partition_names_and_arguments() {
     let workspace = Workspace::new();
@@ -88,7 +86,13 @@ fn restore_escapes_partition_names_and_arguments() {
     workspace.run([&"init"]).succeeded();
     let backup = workspace.run([&"backup", &image]).succeeded();
     let id = backup.field("backup");
-    let target = workspace.repo().with_file_name(HOSTILE);
+    // No file name has control characters on Windows.
+    let name = if cfg!(windows) {
+        "restored.img"
+    } else {
+        HOSTILE
+    };
+    let target = workspace.repo().with_file_name(name);
 
     let restore = workspace.run([&"restore", &id, &target]).succeeded();
     assert_clean(&restore);
@@ -100,7 +104,9 @@ fn restore_escapes_partition_names_and_arguments() {
         let refused = workspace.run([&"restore", &id, &target]);
         assert_eq!(refused.code, Some(2), "{refused:?}");
         assert_clean(&refused);
-        assert!(refused.stderr.contains(ESCAPED), "{refused:?}");
+        // The message names what was given: the id, or else the target.
+        let is_hostile = id == HOSTILE || cfg!(unix);
+        assert_eq!(refused.stderr.contains(ESCAPED), is_hostile, "{refused:?}");
         assert_eq!(refused.stderr.lines().count(), 1, "{refused:?}");
     }
 }

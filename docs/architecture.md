@@ -2,7 +2,7 @@
 
 Status: approved. Companions: [format.md](format.md), [test-plan.md](test-plan.md), [milestone 1 spec](../reqs/repository-core.md).
 
-Claims are tagged **[V]** (checked against the linked source on 2026-12-23) or **[U]** (believed, not verified; the test plan says where it gets proven). Untagged text is a design decision.
+Claims are tagged **[V]** (checked against the linked source on 2026-12-23, or shown by the CI run whose number follows) or **[U]** (believed, not verified; the test plan says where it gets proven). Untagged text is a design decision.
 
 ## 1. Scope and environment
 
@@ -22,18 +22,22 @@ The engine is built portable first, then given its Windows backend:
 | Machine | Role |
 |---|---|
 | Mac (arm64, Rust 1.91.1) | Development, portable core, milestone 1 and 2 tests |
-| Linux host with KVM | Runs the Windows VM and the boot-test VMs (OVMF, swtpm, emulated AHCI/NVMe), driven over SSH from the Mac |
-| Windows 11 x86_64 VM | M2 spike; from M3, Windows backend build and tests, only on VHDX files created inside the VM |
+| GitHub runners | CI for Windows (Windows Server), Linux x86_64 and macOS; the VSS spike ran there |
+| Linux arm64 VM on the Mac (to be made) | Linux tests |
+| Rented x86_64 Linux host with KVM | Runs the Windows VM, the boot-test VMs (OVMF, swtpm, emulated AHCI/NVMe) and Samba, driven over SSH from the Mac. Rented for a test run and deleted after it; renting needs the user's approval each time. Not rented yet |
+| Windows 11 x86_64 VM on the rented host | From M3, Windows tests that a runner cannot do, only on VHDX files created inside the VM |
 | UTM/QEMU emulation on the Mac | Slow fallback for a boot check |
 
-The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing here depends on Hyper-V. Windows is still the first target platform, but M2 needs no Windows apart from the spike. Windows never runs the tool on bare metal during development.
+The brief named Hyper-V for boot tests. The user replaced it with KVM; nothing here depends on Hyper-V. Windows is still the first target platform, but M2 needs no Windows apart from the spike. The user's own Linux machines are production systems: no test runs there and nothing is installed there. Windows never runs the tool on bare metal during development.
 
 ## 2. Workspace
 
 ```
 crates/
   skugga-format     byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
-  skugga-os         the calls std does not offer (macOS fsync fallback, ACL removal). The only unsafe
+  skugga-os         the calls std does not offer (macOS fsync fallback and ACL removal; Windows
+                    file identity, link count, change time, volume kind, sparse flag).
+                    The only unsafe in the product code
   skugga-repo       Storage trait, packs, index, commit, locks, (M2) prune
   skugga-engine     traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
   skugga-windows    VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
@@ -51,7 +55,7 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 | `BlockSource` | `size`, `read_at(offset, buf)`, `check_unchanged`, `provenance`, `expect_outside` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
 | `BlockTarget` | `expect_outside`, `prepare(geometry)`, `write_at`, `write_zeros`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
 | `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
-| `Storage` | `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `open_read`, `list`, `list_irregular`, `len`, `modified`, `remove`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
+| `Storage` | `start_operation`, `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `lacks_durable_names`, `open_read`, `list`, `list_irregular`, `has_manifest_directory`, `len`, `modified`, `remove`, `clear_tmp`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
 Which bytes of a partition are used is not a trait in M2 but the type `Allocation`: everything, or what the NTFS `$Bitmap` says. M3 adds the Windows volume bitmap.
 
@@ -59,7 +63,7 @@ Which bytes of a partition are used is not a trait in M2 but the type `Allocatio
 
 `BlockTarget` is written from scratch and never read. `prepare` gets the size and sector size of the disk, refuses a target that does not fit, and only then removes the old content or creates the target. An error from it means that the target is as it was, unless it is `IncompleteTarget`. A target can still hold old content afterwards, so zero chunks are passed to `write_zeros`. A file is made empty and then given its length, so it leaves them as holes, which take no space where the file system supports sparse files. Unused chunks are skipped.
 
-`sync_names` makes the names of published and removed files durable by flushing each directory above them. It does nothing on Windows yet (M3). `modified` tells when a file was last written, by the clock of the storage. The handle of a lock has the same operation, because the lock files have no name in this trait: right after a write to the writer lock file, its time is the time now.
+`sync_names` makes the names of published and removed files durable by flushing each directory above them, the inner ones first and the repository directory last. On Windows, a directory is opened with write access and backup semantics for this (section 7). `lacks_durable_names` tells that a flush was not offered. `modified` tells when a file was last written, by the clock of the storage. The handle of a lock has `confirm` (write and flush), `check` (a query that writes nothing) and `modified`, the last because the lock files have no name in this trait: right after a write to the writer lock file, its time is the time now.
 
 `Storage` is deliberately small: SMB is reached through the operating system's own client as a UNC path, so no SMB library is needed.
 
@@ -89,11 +93,11 @@ Details that are easy to miss:
 - NTFS keeps a backup boot sector in the last sector of the partition, outside the cluster range **[V]**. A snapshot device gives it only after `FSCTL_ALLOW_EXTENDED_DASD_IO` **[V]**. Everything after the last whole cluster is always treated as used.
 - `pagefile.sys`, `hiberfil.sys`, `swapfile.sys` and VSS diff-area files are allocated clusters but worthless. Their extents are omitted (restored as zeros) and listed in the manifest. A zero-filled `hiberfil.sys` must not trigger a resume attempt **[U]** (M4 boot test). M2 and M3 store them; omission arrives in M4.
 
-**Restore to a raw image (M2).** The target is a regular file (section 9). The steps, in this order:
+**Restore to a raw image (M2; Windows since M3).** The target is a regular file (section 9). The steps, in this order:
 
 1. Open the target without changing it, lock it against other restores (section 9), and take the shared readers lock, which keeps packs from being removed until the end.
-2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`.
-3. Flush the directory, and an existing file too, so that a file system that cannot flush is refused before anything changes. Discard the old content or create the file, then set its length. After creating it, its directory is flushed again.
+2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`. After these checks, which can take long, the readers lock is checked (section 7); if it is lost, the restore returns `Storage` with the target unchanged.
+3. Flush the directory, and an existing file too, so that a file system that cannot flush is refused before anything changes. Discard the old content or create the file, then set its length. After creating it, its directory is flushed again. On Windows, the file is marked sparse before its length is set.
 4. Write the data chunks, each only after its content matched its id, and the zero chunks. Flush.
 5. Write the backup table, flush, write the primary table, flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
 
@@ -122,11 +126,13 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it; cancelling the blocked I/O itself is an M3 item (Windows and SMB).
+- Cancel is checked per chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](../reqs/windows-storage.md) FR-14).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.
-- `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and on Unix the open file is compared with the entries of `tmp/` by device and inode, since a mount or `/dev/stdin` hides the real path. Windows needs the same with its file index (M3).
+- `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and the open file is compared by identity, since a mount or `/dev/stdin` hides the real path: on Unix with the entries of `tmp/` by device and inode, on Windows with every file of the repository (below).
+- A file identity on Windows is the volume serial number and the 128-bit file id, read from an open handle. A refused query (error 1, 50, 87 or 124) and an id of all zeros or all ones count as no identity. Two shares of one directory and its local path gave the same identity on NTFS **[V]** (run 52310072137).
+- The Windows comparison of a source opens each file of the repository, and the CLI does it twice for one backup (before the session and in `backup`). Its cost over SMB is not measured. FAT and exFAT are believed to have no file ids **[U]**. If the repository is on such a file system: an image that has an id is taken for none of the files without one, so it can be backed up; an image without an id is refused with `Storage`, unless every file of the repository has one; and a restore to a file always fails with `Storage`, because it writes. Any other failure to examine a file of the repository, such as a lost share, is `Storage` for all of them. If one path to a file gave an id and another gave none, a source image could not be recognised by identity that way.
 - CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked. Errors that wrap another one have the code of the cause.
 - `verify`, `prune` and `rebuild-index` finish their work and then exit with 3 if they reported damage, or with 1 if they only reported files that could not be read, could not be deleted, or need a newer version. Damage because of which no backup is incomplete is a warning and exits with 0: a bad copy of a blob that has an intact one, or a missing pack that no backup needs. A prune or `--retire-damaged` that fails after it found or deleted something prints its report first, and damage outranks the failure in the exit code. A skipped sweep, a prune without backups and a damaged index file that a rebuild replaced exit with 0 too.
 - Verify, prune and the rebuild of the index report no progress. A full verify is silent until its report.
@@ -145,9 +151,23 @@ Files are immutable once published. Only forget and prune delete them, and `veri
 
 A crash before step 5 leaves unreferenced files and no visible backup; earlier backups are never opened for writing.
 
+**Checking the locks again.** A server can give up a lock at any time. Right before each deletion of forget and prune, the writer lock is confirmed by the write and flush of step 4, and the readers lock is checked by a query of the open file that writes nothing (`File::metadata`). Both are checked again after a deletion that failed. `verify --retire-damaged` deletes with the writer lock only. A lost lock ends the operation with `Storage`, nothing more is deleted, and the lock is never taken again in that operation. A restore checks its readers lock once, right before it first changes the target (section 4); after that it goes on, because every chunk is checked before it is written. Where a reader needs no lock (read-only file system), there is nothing to check. Open: the locks are not checked between the attempts of one blocked deletion, so at most that one file is concerned.
+
+**Blocked files (Windows).** A rename that publishes a file, the flush of the published file after it, or a deletion, that fails with error 5, 32 or 33 is repeated every 100 ms for up to 10 s. The flush opens the file again for writing, which a program can block although it let the rename pass. All repetitions of deletions in one operation that takes the writer lock take at most 60 s together; after that, each blocked deletion gets one attempt. The error then names the file and says that another program has it open, followed by the answer of the system, because error 5 can also be a missing permission. Reading a published file back is not repeated.
+
+**Durable names.** On Windows, each directory above the published or removed names is flushed, up to the repository directory. Some file systems do not offer this. Then the run goes on, and the report of a backup and the CLI warn once that names are not durable. Which answers mean "not offered":
+
+| Kind of volume | Error codes |
+|---|---|
+| Share | 1, 50, 87 |
+| Local, not NTFS | 1, 50 |
+| Local NTFS, or a directory that could not be opened or whose kind is unknown | none: every error is a failure |
+
+Every other error is `Storage`. Creating a repository also flushes the directory that holds it; if access to that is denied, it warns instead of failing.
+
 **Tombstones.** A blob whose only copies are in packs with a tombstone is not reused, but stored again. For each pack, the index keeps "exists" and "may be reused" apart, so readers can use such copies without asking the storage. While a tombstone is damaged or cannot be read, it is unknown which packs it lists. Until then, each stored blob is read before it is reused, and stored again if it is bad; the backup warns and names the tombstone. A tombstone of a newer format version is refused with `Unsupported`.
 
-**Vanished share.** An unmounted share can leave an empty directory at its path, or another repository can appear there. The check in steps 1 and 4 keeps a backup from going there; listing and opening a reader do the same check, so they fail with `Storage` instead of finding no backups. If the share vanishes during a session, packs may be left in the directory, but no manifest.
+**Vanished share.** An unmounted share can leave an empty directory at its path, or another repository can appear there. The check in steps 1 and 4 keeps a backup from going there; listing and opening a reader do the same check, so they fail with `Storage` instead of finding no backups. If the share vanishes during a session, packs may be left in the directory, but no manifest. On Windows, a removed loopback share answers with error 67, which `std` reports as "not found", and `Path::try_exists` answers that nothing is there **[V]** (run 52310072137). A file therefore counts as gone only after error 2, and prune asks whether the repository is still there before it takes an unlisted pack for deleted.
 
 **Lost manifests.** `manifests/` is created with the first backup and stays, also when all are forgotten. If it is missing although there are packs, `list` and `verify` say so and exit with 3: a partial copy lost it, or the first backup never finished.
 
@@ -159,7 +179,7 @@ A crash before step 5 leaves unreferenced files and no visible backup; earlier b
 
 ### Access permissions
 
-A backup holds everything that was on the disk. On Unix, repository directories are therefore created with mode 0700 and files with 0600. `CreateOptions::owner_only = false` leaves it to the umask, for example to share a repository with a group. Later sessions follow the mode of `repo.cfg`: if group or others have any access to it, the umask decides. A directory that existed before creation keeps its mode, and existing files are never changed. On macOS, the access control entries that a new file or directory inherits from its parent are removed too, unless the umask decides; an existing file that a restore overwrites keeps its own. Between creating a file and removing them, before anything is written into it, another user who may open it can do so and keeps that handle. On Windows, and on a share whose server ignores Unix modes, the access control lists of the directory or share decide.
+A backup holds everything that was on the disk. On Unix, repository directories are therefore created with mode 0700 and files with 0600. `CreateOptions::owner_only = false` leaves it to the umask, for example to share a repository with a group. Later sessions follow the mode of `repo.cfg`: if group or others have any access to it, the umask decides. A directory that existed before creation keeps its mode, and existing files are never changed. On macOS, the access control entries that a new file or directory inherits from its parent are removed too, unless the umask decides; an existing file that a restore overwrites keeps its own. Between creating a file and removing them, before anything is written into it, another user who may open it can do so and keeps that handle. On Windows, and on a share whose server ignores Unix modes, the access control lists of the directory or share decide; the tool does not set them.
 
 ### What the storage guarantees
 
@@ -168,16 +188,32 @@ A backup holds everything that was on the disk. On Unix, repository directories 
 | Rust `sync_all` | Calls `FlushFileBuffers` on Windows and `F_FULLFSYNC` on macOS **[V]** (std 1.91.1 source) |
 | `F_FULLFSYNC` unsupported (macOS) | Some file systems and SMB servers refuse it. `fsync` is used then, which does not wait for a drive to write out its cache, so a power cut there can lose more **[U]** |
 | `FlushFileBuffers` | Supported over SMB 3.0 **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)) |
+| Directory flush on Windows | Accepted on local NTFS, also a volume on a VHDX, through a handle with write access; a read-only handle gets error 5 **[V]** (run 52310072137). That it makes the names durable is **[U]** (AC-06) |
 | Samba | `strict sync = yes` is the default and makes smbd honour client flushes; with `no` they are ignored **[V]** ([smb.conf](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)) |
 | ZFS | `sync=standard` writes sync requests to stable storage; `sync=disabled` ignores them **[V]** ([zfsprops](https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html)) |
 | TrueNAS | That its SMB shares keep both defaults is **[U]**; the user must check the share and dataset |
 | Rename | Windows gives no documented durability promise for a same-volume rename without extra flags. The flush after rename in step 5 is expected to persist it on NTFS and ZFS **[U]** |
 
+### Findings on a loopback share
+
+A share of a Windows Server 2025 runner, opened by the same machine as `\\localhost\...`. This shows the behaviour of the Windows SMB client and server, **not** of a network, a NAS, Samba or a power cut.
+
+| Topic | Finding |
+|---|---|
+| Flush | A file is flushed; a directory flush answers error 1, so every write to such a repository warns **[V]** (run 52310072137) |
+| Rename and deletion | Against a handle without delete sharing, error 32 **[V]** (run 52310072137) |
+| Locks | Locks through the same share, a second share, the local path and another logon session exclude each other; shared locks go together; a killed process frees its lock **[V]** (run 52310072137) |
+| Server closes an open lock file | The handle of the client is dead (error 6 or 59), but the lock stayed until the client closed that handle: in all 16 combinations of three ways to close, lock mode and path of the second client, the second never got it before **[V]** (run 52311976505) |
+| Checking a lock | After such a close, a read can still be answered from the cache of the client. A query such as `File::metadata` fails **[V]** (run 52310072137) |
+| Share removed | Error 67, also from a half-read directory **[V]** (run 52310072137) |
+
+Not shown: what a dropped or interrupted connection does to a lock (AC-29), locks between Windows and macOS or Linux on Samba (AC-13) **[U]**, and behaviour of a real NAS.
+
 Consequence: with default settings, a power cut on the NAS can at worst lose the newest backup, which then shows as missing or damaged. If flushes are ignored (`strict sync=no`, `sync=disabled`, or a drive that lies), a recently "successful" backup can be damaged. The client cannot detect this; the documentation must say so.
 
 ### Locking
 
-- OS file locks (`File::try_lock`, `LockFileEx` on Windows **[V]**, supported over SMB 3.0 **[V]**), not lock files with timestamps: a dead process releases its lock, so there is no stale-lock cleanup. After a client crash the server may hold the lock until its session times out **[U]**.
+- OS file locks (`File::try_lock`, `LockFileEx` on Windows **[V]**, supported over SMB 3.0 **[V]**), not lock files with timestamps: a dead process releases its lock, so there is no stale-lock cleanup. After a client crash the server may hold the lock until its session times out **[U]**. What was seen on a loopback share is in the findings above.
 - One writer per repository at a time, a deliberate simplification. `locks/readers` keeps files from being deleted while somebody uses them:
 
   | Operation | `locks/writer` | `locks/readers` |
@@ -203,7 +239,7 @@ Verify also reads the header, directory and footer of each indexed pack and comp
 
 ### Forget
 
-Forget deletes manifests and nothing else. All of them are checked first. If one of the ids is unknown, or one manifest cannot be read or has a newer format version, none is deleted. A damaged manifest can be deleted.
+Forget deletes manifests and nothing else. All of them are checked first. Both locks are checked before each deletion (section 7). If one of the ids is unknown, or one manifest cannot be read or has a newer format version, none is deleted. A damaged manifest can be deleted.
 
 Before the first deletion, forget flushes the names of all other manifests, all index files and all packs. A commit does this too, but other writers may not have, and a crash must not undo the publication of what a remaining backup needs after an older one was deleted.
 
@@ -214,7 +250,7 @@ Forget, prune and `--retire-damaged` refuse a repository in which any manifest, 
 Without any backup, prune does nothing, because everything would count as dead. Otherwise the steps are, each durable before the next one starts:
 
 1. **Mark.** Load all index files, manifests and maps, and choose the kept copies. Stop with `PruneStopped`, with nothing changed but `tmp/` emptied, if a manifest, a live map or an index file in force is unusable, if something with the name of a manifest is no regular file, or if a live blob has no copy of the right length in an indexed pack that exists with the right length. The content of data blobs is not read for this. Then flush the names of all manifests, index files and packs, which other runs may have left in memory.
-2. **Sweep.** Take the readers lock. If somebody holds it, skip this step, report that, and go on. Delete the packs that may be deleted (below). Publish an index without them. Delete the index files that it or another one supersedes, then the tombstones whose packs are all gone. A file that cannot be deleted does not keep the others: the deletions are made durable, the cleanup and the later steps follow, and the report names the file. The next prune tries again.
+2. **Sweep.** Take the readers lock. If somebody holds it, skip this step, report that, and go on. Before each deletion, check both locks (section 7). Delete the packs that may be deleted (below). Publish an index without them. Delete the index files that it or another one supersedes, then the tombstones whose packs are all gone. A file that cannot be deleted does not keep the others: the deletions are made durable, the cleanup and the later steps follow, and the report names the file. The next prune tries again.
 3. **Tombstones.** List these packs, unless a readable tombstone does: dead ones, including those that no index lists, and those in which this run read a bad copy. A pack with a lost blob stays, and the next backup of a source that has the data stores the blob again.
 4. **Repack.** Copy the kept copies out of the packs that are to be emptied: in batches of about one new pack each: publish the new packs, then an index that lists them, then tombstones for the packs that the batch emptied. A storage that fills up keeps what was emptied by then. Each record is checked against its id and copied as it is stored.
 
@@ -240,27 +276,35 @@ A pack with a copy of a lost blob is not emptied, however. Its good blobs would 
 
 **Dry run.** `--dry-run` takes the same locks, reads the same blobs to decide and gives the same report. It leaves out everything that changes files, also emptying `tmp/`, except writing to the lock files. It cannot foresee errors of writing, such as a full storage.
 
-The grace period protects against the one case locks cannot: a writer whose SMB session dropped and which commits just after losing its lock. Behaviour over SMB is checked in M3.
+The grace period protects against the one case locks cannot: a writer whose SMB session dropped and which commits just after losing its lock. A session closed by the server was tried on a loopback share only (section 7); a dropped connection was not tried.
 
 ## 9. Physical-disk write guard
 
 In M2 there is no disk writing at all: the raw-image writer only creates or writes regular files and refuses anything else, including device nodes. It is the only module that opens a file for writing outside the repository, and it refuses with `InvalidArgument`:
 
-- a target that is a link, a device, a FIFO, a socket or a directory. The type is checked before opening, because opening a device can have effects. The file is then opened without following links, and checked again on the open handle that is written;
+- on Windows, a path that names a device or an alternate data stream, judged by its text before anything is opened (the image to back up too, not the repository path): a path in the device namespace (`\\.\`, `\??\`, or `\\?\` other than `\\?\X:\` and `\\?\UNC\server\share`), the shares `pipe`, `mailslot` and `IPC$`, a reserved name (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1` to `COM9`, `LPT1` to `LPT9`, also with superscript 1 to 3) as any part of the path, with any extension, or a `:` after the drive. A target name that ends with a dot or a space is refused too;
+- a target that is a link (on Windows any reparse point), a device, a FIFO, a socket or a directory. The type is checked before opening, because opening a device can have effects. The file is then opened without following links, and checked again on the open handle that is written;
 - an existing file, unless overwriting was requested. A new file is created with `create_new`, so one that appeared in the meantime is not touched, and on Unix with mode 0600;
 - an existing file with several hard links, checked on the handle, and again right before its content is discarded. At that point the path must still lead to the open file, so a file that was moved in the meantime is not overwritten under its new name;
 - a target that another restore uses. The open file is locked (`File::try_lock`) from before the checks to the end of the restore, a new one as soon as it was created. The lock is advisory: it does not stop other programs. The exit code is 2, because 4 stands for the repository;
-- a target inside the repository. This is decided by file identity (device and inode), not by spelling: the target's directory and each one above it are compared with the repository directory and each directory in it that the repository uses (`packs` and those in it, `index`, `manifests`, `tombstones`, `tmp`, `locks`), and an existing file is compared with `repo.cfg` and every file in those directories. This also covers links, mounts and other letter case. The directories are checked again right before the old content is discarded or a new file is created. If one of these places cannot be examined, the target is refused with the cause and the path. Anything else in the repository directory is ignored.
+- a target inside the repository. This is decided by file identity (section 6), not by spelling: the target's directory and each one above it are compared with the repository directory and each directory in it that the repository uses (`packs` and those in it, `index`, `manifests`, `tombstones`, `tmp`, `locks`), and an existing file is compared with `repo.cfg` and every file in those directories. This also covers links, mounts and other letter case. The directories are checked again right before the old content is discarded or a new file is created. If one of these places cannot be examined, the target is refused with the cause and the path. Anything else in the repository directory is ignored.
 
 Known gaps: the same share mounted a second time under another device number is not recognised. `std` cannot create a file relative to an open directory, so someone who swaps the parent directory at the last moment can move a *new* file elsewhere, but can never make the tool overwrite one.
 
-File identity and link counts need Unix. On other systems, restoring to a file returns `Unsupported` until M3, instead of running with weaker checks.
+On Windows, the same rules hold, with identity and link count read from handles. Differences:
+
+- A file system that gives no identity for the target or its directory: `Unsupported`, nothing is created.
+- A share offers no directory flush, so step 3 of the restore fails with `Target` and the target is unchanged: **restoring to an image file on a share is refused from Windows**. The warning of section 7 applies to the repository only.
+- A new file gets the access control list of its directory.
+- The target is made sparse, so unwritten ranges take no space on NTFS.
+
+Restore to a file needs Unix or Windows.
 
 The guard below arrives in M3 with the Windows backend.
 
 The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
 
-- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (to be checked by a search in CI, which does not exist yet).
+- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (to be checked by a search in CI, which does not exist yet). So far only the test harness exists: it creates, attaches and detaches VHDX files on GitHub-hosted runners, keeps a ledger of them, and changes no disk content (`crates/skugga-repo/tests/common`).
 
 | Build | May write to |
 |---|---|
@@ -339,7 +383,8 @@ Versions and licences from crates.io, 2026-12-23 **[V]**.
 | thiserror 2 | MIT or Apache-2.0 | M1 | Error enums |
 | proptest, tempfile (dev) | MIT or Apache-2.0 | M1 | Tests |
 | crossbeam-channel 0.5 | MIT or Apache-2.0 | M2 | Pipeline queues |
-| windows 0.101 | MIT or Apache-2.0 | M3 | Win32 |
+| windows-sys 0.61 | MIT or Apache-2.0 | M3 | Win32 calls in `skugga-os` |
+| windows 0.101 | MIT or Apache-2.0 | M3 | VSS backend; not added yet |
 | clap 4 | MIT or Apache-2.0 | M2 | CLI |
 
 Not used: `gpt` (we store the GPT bytes verbatim and need only a small bounded parser), `serde` formats (the layout is specified byte by byte), `fastcdc` (see format.md), `tokio`.
@@ -358,4 +403,4 @@ Not used: `gpt` (we store the GPT bytes verbatim and need only a small bounded p
 | A bug damages data on a user's machine | Guard; GPT written last; no writes to source or earlier backups |
 | Chunk size turns out wrong | Stored per repository; measured in M2; the format is frozen at the end of M3 |
 
-Approved: the design and the licence. Nightly Rust and cargo-fuzz are installed on the Mac. Still to be asked before use: installing tools (QEMU, OVMF, swtpm and Samba on the Linux host; Build Tools, Rust, OpenSSH and later the ADK in the VM; NTFS fixture tooling, see the test plan) and the M6 guard exception.
+Approved: the design and the licence. Nightly Rust and cargo-fuzz are installed on the Mac. Still to be asked before use: renting the host, each time; installing tools (QEMU, OVMF, swtpm and Samba on the rented host; Build Tools, Rust, OpenSSH and later the ADK in the VM; NTFS fixture tooling, see the test plan) and the M6 guard exception.

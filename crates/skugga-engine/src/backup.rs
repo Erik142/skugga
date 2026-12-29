@@ -114,6 +114,8 @@ impl Backup<'_> {
             statistics: Some(statistics),
         };
         let backup_id = session.commit(content, self.control.cancel)?;
+        let is_lacking = self.repository.lacks_durable_names();
+        warnings.extend(is_lacking.then_some(Warning::NamesNotDurable));
         Ok(Report {
             bytes_outside_partitions: outside,
             warnings,

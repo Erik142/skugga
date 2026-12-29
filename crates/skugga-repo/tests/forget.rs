@@ -143,8 +143,8 @@ fn forget_is_refused_on_a_newer_minor_version() {
     assert!(files(dir.path()) == before);
 }
 
-/// The presence of the repository is checked again under the locks, and the lock is confirmed
-/// before the first removal.
+/// The presence of the repository is checked again under the locks, and both locks are confirmed
+/// right before each removal.
 #[test]
 fn everything_is_checked_before_the_first_removal() {
     let (dir, ids) = repository_with_three_backups();
@@ -166,9 +166,11 @@ fn everything_is_checked_before_the_first_removal() {
     let mut chosen = ids[..2].to_vec();
     chosen.sort();
     let chosen: Vec<_> = chosen.into_iter().map(ObjectName::Manifest).collect();
-    let mut expected: Vec<_> = chosen.iter().copied().map(Op::Remove).collect();
+    let steps = chosen.iter().copied();
+    let steps = steps.flat_map(|name| [Op::Confirm, Op::Confirm, Op::Remove(name)]);
+    let mut expected: Vec<_> = steps.collect();
     expected.push(Op::SyncNames(chosen));
-    assert_eq!(log[removed..], expected);
+    assert_eq!(log[confirmed..], expected);
 
     let (repository, faults) = open_logged(dir.path());
     faults.fail_confirm();
@@ -240,8 +242,8 @@ fn interrupted_forget_deletes_only_chosen_manifests() {
         let healthy = Repository::open(root).unwrap();
         assert!(read_chunks(&healthy, &kept).unwrap() == chunks()[2]);
     }
-    // Before the second removal and before the flush.
-    assert_eq!(partly, 2 * losses.len());
+    // Before each check of a lock for the second removal, before that and before the flush.
+    assert_eq!(partly, 4 * losses.len());
 }
 
 /// The commit of the second backup made no names durable but that of its manifest.

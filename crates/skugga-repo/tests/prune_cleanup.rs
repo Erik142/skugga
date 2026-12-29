@@ -333,3 +333,50 @@ fn directory_of_a_pack_is_believed_and_not_only_the_index() {
     repository.rebuild_index(&cancel).unwrap();
     assert!(read_chunks(&repository, &backup).unwrap() == noise_chunks(0..3));
 }
+
+/// Every file of a share that disappeared is reported as not found. A tombstone must not be
+/// deleted because of that, if the share comes back in time.
+// Windows refuses to rename a directory that holds open files.
+#[cfg(unix)]
+#[test]
+fn packs_of_a_lost_share_do_not_count_as_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repository");
+    let away = dir.path().join("away");
+    let repository = create(&root, 0);
+    back_up(&repository, "", &noise_chunks(0..1)).unwrap();
+    let used: Vec<_> = pack_ids(&root).iter().map(|id| id.as_bytes()[0]).collect();
+    let free = (0..=u8::MAX).filter(|byte| !used.contains(byte)).take(2);
+    let packs: Vec<_> = free.map(|byte| ObjectId::from_bytes([byte; 16])).collect();
+    for pack in &packs {
+        let shard = format!("{:02x}", pack.as_bytes()[0]);
+        let outside = dir.path().join(&shard);
+        write_file(&root, ObjectName::Pack(*pack), b"content");
+        fs::rename(root.join("packs").join(&shard), &outside).unwrap();
+        std::os::unix::fs::symlink(outside, root.join("packs").join(shard)).unwrap();
+    }
+    common::tombstoned::write_tombstone(&root, &repository, packs.clone());
+    let (repository, faults) = open_logged(&root);
+    let opened = faults.log().len();
+    prune(&repository).unwrap();
+    let log = faults.log();
+    let asked = |pack: &ObjectId| {
+        let op = Op::Len(ObjectName::Pack(*pack));
+        opened + log[opened..].iter().position(|it| *it == op).unwrap()
+    };
+    let [first, second] = [asked(&packs[0]), asked(&packs[1])];
+    assert_eq!(second, first + 1);
+    let (repository, faults) = open_logged(&root);
+    let rename = |from: &Path, to: &Path| {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        move || fs::rename(from, to).unwrap()
+    };
+    faults.call_after(first, rename(&root, &away));
+    faults.call_after(second + 1, rename(&away, &root));
+
+    let result = prune(&repository);
+
+    assert!(matches!(result, Err(Error::Storage { .. })), "{result:?}");
+    let place = [&away, &root][usize::from(root.exists())];
+    assert!(path(place, TOMBSTONE).exists());
+}

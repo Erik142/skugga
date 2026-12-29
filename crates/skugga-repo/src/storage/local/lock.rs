@@ -108,6 +108,10 @@ impl LockHandle for NoLock {
         Err(ErrorKind::ReadOnlyFilesystem.into())
     }
 
+    fn check(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn modified(&self) -> io::Result<SystemTime> {
         Err(ErrorKind::ReadOnlyFilesystem.into())
     }
@@ -147,6 +151,11 @@ impl LockHandle for HeldLock {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&[0])?;
         super::flush::flush(file)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        // Reading would not do: on Windows, it can succeed after the server closed the file.
+        self.0.metadata().map(drop)
     }
 
     fn modified(&self) -> io::Result<SystemTime> {

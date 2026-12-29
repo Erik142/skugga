@@ -8,6 +8,10 @@
 mod damage;
 #[path = "fault_storage/handles.rs"]
 mod handles;
+#[path = "fault_storage/locks.rs"]
+mod locks;
+#[path = "fault_storage/moments.rs"]
+mod moments;
 #[path = "fault_storage/names.rs"]
 mod names;
 
@@ -26,7 +30,9 @@ use skugga_repo::storage::{
 
 pub use damage::Damage;
 use damage::{damage_file, kind_of_content, kind_of_name};
-use handles::{FaultLock, FaultReadFile, FaultTmpFile};
+use handles::{FaultReadFile, FaultTmpFile};
+use locks::{FaultLock, Locks};
+use moments::Action;
 use names::Change;
 
 /// Length of the magic bytes that tell what a file under `tmp/` is going to be.
@@ -36,6 +42,8 @@ const MAGIC_LEN: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Lock(LockName, LockMode),
+    /// A request that shows whether a lock is still held: the writer lock is written to, and the
+    /// readers lock is only asked for a property.
     Confirm,
     LockModified,
     CreateTmp(ObjectId),
@@ -89,7 +97,9 @@ struct State {
     log: Vec<Op>,
     reads: Vec<(ObjectName, u64, u64)>,
     stop_after: Option<usize>,
-    confirm_fails: bool,
+    /// What to do once this many operations were let through.
+    actions: Vec<(usize, Action)>,
+    locks: Locks,
     /// The kind of file there is limited room for, or `None` for all, and the bytes left.
     room: Option<(Option<ObjectKind>, u64)>,
     damage: Option<(ObjectKind, Damage)>,
@@ -123,25 +133,10 @@ impl Faults {
         self.state().reads.clone()
     }
 
-    /// Lets the first `operations` operations of this storage through and fails all later
-    /// ones, without effect on the files. This is a crash, or a storage that disappeared.
-    pub fn stop_after(&self, operations: usize) {
-        self.state().stop_after = Some(operations);
-    }
-
-    /// Ends the effect of [`Faults::stop_after`].
-    pub fn recover(&self) {
-        self.state().stop_after = None;
-    }
-
     /// From now on a flush of a published file does not make its name durable, which POSIX does
     /// not promise. Only [`Storage::sync_names`] does.
     pub fn names_need_directory_flush(&self) {
         self.state().needs_directory_flush = true;
-    }
-
-    pub fn fail_confirm(&self) {
-        self.state().confirm_fails = true;
     }
 
     /// Leaves room for `bytes` more bytes in files of one kind, counted together. A file's
@@ -211,16 +206,6 @@ impl Faults {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
-    }
-
-    /// Logs an operation, or fails it if the storage has stopped.
-    fn begin(&self, op: Op) -> io::Result<()> {
-        let mut state = self.state();
-        if state.stop_after.is_some_and(|n| state.log.len() >= n) {
-            return Err(io::Error::other("injected fault: storage stopped"));
-        }
-        state.log.push(op);
-        Ok(())
     }
 
     /// How many bytes of `buf` still fit into the file.
@@ -305,6 +290,14 @@ impl FaultStorage {
 }
 
 impl Storage for FaultStorage {
+    fn start_operation(&self) {
+        self.inner.start_operation();
+    }
+
+    fn lacks_durable_names(&self) -> bool {
+        self.inner.lacks_durable_names()
+    }
+
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         self.faults.begin(Op::CreateTmp(*id))?;
         let inner = self.inner.create_tmp(id)?;
@@ -387,7 +380,7 @@ impl Storage for FaultStorage {
         let held = self.inner.lock(name, mode)?;
         Ok(held.map(|inner| {
             let faults = self.faults();
-            Box::new(FaultLock { inner, faults }) as Box<dyn LockHandle>
+            Box::new(FaultLock::new(inner, name, faults)) as Box<dyn LockHandle>
         }))
     }
 }

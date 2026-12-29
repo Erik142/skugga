@@ -35,6 +35,14 @@ impl fmt::Debug for HookedStorage {
 }
 
 impl Storage for HookedStorage {
+    fn start_operation(&self) {
+        self.inner.start_operation();
+    }
+
+    fn lacks_durable_names(&self) -> bool {
+        self.inner.lacks_durable_names()
+    }
+
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
         self.inner.create_tmp(id)
     }

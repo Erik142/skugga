@@ -57,6 +57,10 @@ impl LockHandle for () {
         Ok(())
     }
 
+    fn check(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn modified(&self) -> io::Result<SystemTime> {
         Err(io::ErrorKind::Unsupported.into())
     }

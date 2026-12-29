@@ -4,6 +4,15 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[path = "../../../tests/common/denied.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+pub(super) mod denied;
+#[path = "../../../tests/common/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+pub(super) mod links;
+#[cfg(windows)]
+mod lost_share;
+
 const ID: ObjectId = ObjectId::from_bytes([0xab; 16]);
 const HEX: &str = "abababababababababababababababab";
 
@@ -122,22 +131,20 @@ fn clear_tmp_removes_files_of_any_name_but_no_directories() {
     assert!(dir.path().join("tmp/dir/file").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn clear_tmp_does_not_follow_links() {
-    use std::os::unix::fs::symlink;
     let (dir, storage) = storage();
     let outside = tempfile::tempdir().unwrap();
     put(&outside, "file");
     let tmp = dir.path().join("tmp");
 
-    symlink(outside.path(), &tmp).unwrap();
+    links::symlink(outside.path(), &tmp);
     let error = storage.clear_tmp().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::NotADirectory);
 
-    fs::remove_file(&tmp).unwrap();
+    links::remove_directory_link(&tmp);
     fs::create_dir(&tmp).unwrap();
-    symlink(outside.path(), tmp.join("link")).unwrap();
+    links::symlink(outside.path(), &tmp.join("link"));
     storage.clear_tmp().unwrap();
     assert_eq!(entries(&tmp).unwrap().len(), 0);
     assert!(outside.path().join("file").exists());
@@ -153,11 +160,13 @@ fn missing_repository_directory_is_an_error_and_never_recreated() {
     let lock = storage.lock(LockName::Writer, LockMode::Exclusive);
     let list = storage.list(ObjectKind::Manifest);
     let clear = storage.clear_tmp();
+    let manifests = storage.has_manifest_directory();
 
     assert_eq!(create.kind(), ErrorKind::NotFound);
     assert_eq!(lock.err().unwrap().kind(), ErrorKind::NotFound);
     assert_eq!(list.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(clear.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(manifests.unwrap_err().kind(), ErrorKind::NotFound);
     assert!(!root.exists());
 }
 
@@ -186,8 +195,6 @@ fn names_are_made_durable_in_each_directory_above_them_once() {
     storage.sync_names(&names[..1]).unwrap();
 }
 
-/// On Windows nothing is flushed yet.
-#[cfg(unix)]
 #[test]
 fn failure_to_make_names_durable_is_reported() {
     let (dir, storage) = storage();
@@ -260,6 +267,14 @@ fn only_an_absent_directory_lists_as_empty() {
 }
 
 #[test]
+fn directory_of_manifests_is_there_once_it_was_created() {
+    let (dir, storage) = storage();
+    assert!(!storage.has_manifest_directory().unwrap());
+    fs::create_dir(dir.path().join("manifests")).unwrap();
+    assert!(storage.has_manifest_directory().unwrap());
+}
+
+#[test]
 fn a_repository_far_below_a_file_is_not_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     put(&dir, "file");
@@ -273,7 +288,6 @@ fn a_repository_far_below_a_file_is_not_a_directory() {
 }
 
 /// Fails if a change drops or misroutes a flush, which nothing else would notice.
-#[cfg(unix)]
 #[test]
 fn every_step_that_promises_durability_flushes() {
     use super::flush::log;

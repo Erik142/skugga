@@ -10,6 +10,14 @@ publish.workspace = true
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = { version = "0.2.192", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

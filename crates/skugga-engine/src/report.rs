@@ -44,6 +44,9 @@ pub enum Warning {
     /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged
     /// blobs, so everything that was reused was read first.
     UnusableTombstone { file: ObjectName },
+    /// The storage of the repository does not offer to flush directories, so a power cut soon
+    /// after the backup can make it disappear.
+    NamesNotDurable,
 }
 
 /// What a finished restore did.

@@ -2,8 +2,22 @@
 
 use std::io::{self, Write};
 
+use skugga_repo::Repository;
+
 use crate::failure::{DAMAGED, Failure};
 use crate::text::{escape, with_causes};
+
+/// The text of the warning that [`warn_of_names`] gives.
+pub(crate) const NAMES_NOT_DURABLE: &str = "names not durable: the storage does not let \
+     directories be flushed, so a power cut can undo what was just done";
+
+/// Warns if a power cut can undo what a command did in the repository. To be called once, also
+/// after a failure, because something may have been done before it.
+pub(crate) fn warn_of_names(err: &mut dyn Write, repository: &Repository) {
+    if repository.lacks_durable_names() {
+        let _ = writeln!(err, "warning: {NAMES_NOT_DURABLE}");
+    }
+}
 
 /// Keeps the first failure to write and drops what follows, so that whoever prints still sees all
 /// there is to report.

@@ -1,6 +1,7 @@
 //! What is accepted as a target of a restore (image-restore FR-08 to FR-10, FR-17, FR-21).
-#![cfg(unix)]
 
+#[path = "support/after_change.rs"]
+mod after_change;
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod backup_content;
@@ -11,6 +12,9 @@ mod backup_run;
 mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
+#[path = "support/links.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod links;
 #[path = "support/listing.rs"]
 mod listing;
 #[path = "support/restored_image.rs"]
@@ -20,18 +24,29 @@ mod restored_image;
 #[allow(dead_code, reason = "shared with other tests")]
 mod stored_backup;
 
+#[cfg(unix)]
+use std::env;
 use std::fmt::Debug;
-use std::fs::{self, File, Permissions};
-use std::io;
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Duration;
-use std::{env, thread};
 
+use after_change::{Change, after_change, relative_listing};
+use links::symlink;
 use listing::listing;
 use restored_image::assert_same_image;
 use skugga_engine::Error;
@@ -61,25 +76,42 @@ fn overwrite_in_time(backup: &Arc<StoredBackup>, path: &Path) -> Result<RestoreR
         .unwrap_or_else(|error| panic!("{path:?}: {error}"))
 }
 
+/// A device, a FIFO, a socket and a directory below `directory`, and what keeps the socket open.
+#[cfg(unix)]
+fn not_regular(directory: &Path) -> (Vec<PathBuf>, UnixListener) {
+    let path = |name| directory.join(name);
+    let mkfifo = Command::new("mkfifo").arg(path("fifo")).status().unwrap();
+    assert!(mkfifo.success());
+    let listener = UnixListener::bind(path("socket")).unwrap();
+    fs::create_dir(path("directory")).unwrap();
+    let targets = vec![
+        "/dev/null".into(),
+        path("fifo"),
+        path("socket"),
+        path("directory"),
+    ];
+    (targets, listener)
+}
+
+/// A directory below `directory`. Windows has no FIFOs or socket files to open, and
+/// `device_paths.rs` has its devices.
+#[cfg(windows)]
+fn not_regular(directory: &Path) -> (Vec<PathBuf>, ()) {
+    let path = directory.join("directory");
+    fs::create_dir(&path).unwrap();
+    (vec![path], ())
+}
+
 /// Opening a FIFO for writing would wait for a reader, or fail with another error if told not
 /// to wait. So the refusal shows that such a path is not opened, nor is a device.
 #[test]
 fn refuses_target_that_is_not_a_regular_file() {
     let backup = Arc::new(StoredBackup::new());
     let directory = TempDir::new().unwrap();
-    let path = |name| directory.path().join(name);
-    let mkfifo = Command::new("mkfifo").arg(path("fifo")).status().unwrap();
-    assert!(mkfifo.success());
-    let _listener = UnixListener::bind(path("socket")).unwrap();
-    fs::create_dir(path("directory")).unwrap();
+    let (targets, _open) = not_regular(directory.path());
     let before = listing(directory.path());
 
-    for refused in [
-        "/dev/null".into(),
-        path("fifo"),
-        path("socket"),
-        path("directory"),
-    ] {
+    for refused in targets {
         assert_refused(&overwrite_in_time(&backup, &refused), refused);
     }
 
@@ -92,12 +124,27 @@ fn refuses_linked_target() {
     let directory = TempDir::new().unwrap();
     let path = |name| directory.path().join(name);
     fs::write(path("precious"), "precious").unwrap();
+    let device = if cfg!(windows) {
+        r"\\.\NUL"
+    } else {
+        "/dev/null"
+    };
     symlink("precious", path("to a file")).unwrap();
-    symlink("/dev/null", path("to a device")).unwrap();
+    symlink(device, path("to a device")).unwrap();
     symlink("absent", path("to nothing")).unwrap();
+    #[cfg(windows)]
+    {
+        fs::create_dir(path("directory")).unwrap();
+        links::junction(&path("directory"), &path("junction"));
+        links::junction(&path("absent"), &path("junction to nothing"));
+    }
     let before = listing(directory.path());
 
-    for link in ["to a file", "to a device", "to nothing"] {
+    let mut names = vec!["to a file", "to a device", "to nothing"];
+    if cfg!(windows) {
+        names.extend(["junction", "junction to nothing"]);
+    }
+    for link in names {
         assert_refused(&backup.restore(&path(link), Existing::Overwrite), link);
     }
 
@@ -160,8 +207,10 @@ fn refuses_target_with_several_hard_links() {
 }
 
 /// Tells the child process where to restore to.
+#[cfg(unix)]
 const CHILD_DIRECTORY: &str = "SKUGGA_TEST_CHILD_DIRECTORY";
 
+#[cfg(unix)]
 #[test]
 fn restored_file_is_private() {
     if let Some(directory) = env::var_os(CHILD_DIRECTORY) {
@@ -196,7 +245,6 @@ fn restored_file_is_private() {
 /// What the target became after it was checked, and before the restore began to write.
 #[test]
 fn target_that_changed_since_it_was_checked_is_refused() {
-    type Change = fn(&Path) -> io::Result<()>;
     let cases: [(&str, bool, Change); 8] = [
         ("file appeared", false, |path| fs::write(path, "precious")),
         ("link appeared", false, |path| {
@@ -232,11 +280,13 @@ fn target_that_changed_since_it_was_checked_is_refused() {
         }
         let mut target = backup.open(&path, Existing::Overwrite).unwrap();
         change(&path).unwrap();
-        let before = listing(directory.path());
 
         assert_refused(&backup.restore_to(&mut target), case);
 
-        assert_eq!(listing(directory.path()), before, "{case}");
+        // Windows lets nobody else read a file while it is locked.
+        drop(target);
+        let expected = after_change(exists, change);
+        assert_eq!(relative_listing(directory.path()), expected, "{case}");
     }
 }
 
@@ -248,14 +298,19 @@ fn path_that_does_not_name_a_file_is_refused() {
     fs::create_dir_all(path("directory/inner")).unwrap();
     fs::write(path("precious"), "precious").unwrap();
     symlink("precious", path("link")).unwrap();
-    symlink("directory/inner", path("linked directory")).unwrap();
+    let inner = Path::new("directory").join("inner");
+    symlink(inner, path("linked directory")).unwrap();
     let before = listing(directory.path());
 
-    for name in [
+    // Windows takes `name/..` out of a path by its text, so these two name `new` there.
+    let through_dots: &[_] = if cfg!(windows) {
+        &[]
+    } else {
+        &["missing/../new", "precious/../new"]
+    };
+    for &name in through_dots.iter().chain(&[
         "missing/new",
-        "missing/../new",
         "precious/new",
-        "precious/../new",
         "new/",
         "new/.",
         "precious/",
@@ -266,7 +321,7 @@ fn path_that_does_not_name_a_file_is_refused() {
         "directory/..",
         "linked directory/",
         "linked directory/..",
-    ] {
+    ]) {
         assert_refused(&backup.restore(&path(name), Existing::Overwrite), name);
     }
     for name in ["", ".", "..", "/", "/.."] {
@@ -278,6 +333,7 @@ fn path_that_does_not_name_a_file_is_refused() {
 }
 
 /// An open file keeps its own position and flags, such as to write only at the end.
+#[cfg(unix)]
 #[test]
 fn path_to_an_open_file_is_refused() {
     let backup = StoredBackup::new();
@@ -295,6 +351,7 @@ fn path_to_an_open_file_is_refused() {
 
 /// The name of a new file is only safe from a power failure once its directory was flushed. That
 /// needs the right to read it, which is found out before anything is created.
+#[cfg(unix)]
 #[test]
 fn new_target_needs_a_directory_that_can_be_flushed() {
     let backup = StoredBackup::new();

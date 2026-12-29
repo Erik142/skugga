@@ -138,10 +138,14 @@ impl Repository {
         expect_known(self.config().minor_version())?;
         // Taking the lock creates its file.
         self.expect_present()?;
-        self.storage()
+        let lock = self
+            .storage()
             .lock(LockName::Writer, LockMode::Exclusive)
             .map_err(|source| Error::storage(StorageOp::Lock, source))?
-            .ok_or(Error::Locked)
+            .ok_or(Error::Locked)?;
+        // Sessions, forget, prune and retiring damaged packs all come through here.
+        self.storage().start_operation();
+        Ok(lock)
     }
 }
 

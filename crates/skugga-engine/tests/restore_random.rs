@@ -1,5 +1,4 @@
 //! Round trips of random disks (image-restore FR-01, FR-02).
-#![cfg(unix)]
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]

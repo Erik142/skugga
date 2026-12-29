@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod ntfs;
+mod paths;
 mod signature;
 
 pub mod backup;
