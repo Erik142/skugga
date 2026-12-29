@@ -1799,7 +1799,7 @@ Push points (each needs the user's approval):
 
 ### Tasks
 
-#### T-63 — Spike: what the Windows runner offers          [ ] todo
+#### T-63 — Spike: what the Windows runner offers          [x] done
 - Type: spike (time box one day, one or two pushes)
 - Requirements: enabling FR-03 to FR-05, FR-07, FR-09, FR-11, FR-12, FR-19, FR-23; write-guard FR-11
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -1827,7 +1827,7 @@ Push points (each needs the user's approval):
 - Verification: the run log answers Q1 to Q9; answers recorded in this section under the task status log.
 - Gate: simulator (runner)
 
-#### T-64 — Windows calls in skugga-os          [ ] todo
+#### T-64 — Windows calls in skugga-os          [x] done
 - Type: enabling (enables FR-03, FR-16, FR-18 to FR-20, the harness ledger)
 - Requirements: NFR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1842,7 +1842,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; cross clippy if Q-B; RUNNER for `cargo test -p skugga-os` tests in `tests/windows.rs`
 - Gate: host + [R]
 
-#### T-65 — Durable names on Windows, and the warning          [ ] todo
+#### T-65 — Durable names on Windows, and the warning          [x] done
 - Type: slice
 - Requirements: FR-03, FR-04, FR-05, BR-02
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -1858,7 +1858,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test missing_flush`; `cargo test --locked -p skugga-repo --test directory_flush`; RUNNER for AC-05, AC-07, AC-08
 - Gate: host + [P] + [R]    Risk/notes: AC-05 also runs on the Mac, but counts only from Windows.
 
-#### T-66 — Wait out programs that block a rename or a deletion          [ ] todo
+#### T-66 — Wait out programs that block a rename or a deletion          [x] done
 - Type: slice
 - Requirements: FR-01, FR-02, BR-01, BR-04, BR-05, NFR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1876,7 +1876,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-repo retry`; RUNNER for AC-01 to AC-04
 - Gate: host + [R]    Risk/notes: what `std::fs::rename` answers on Windows comes from T-63 Q7.
 
-#### T-67 — VHDX test harness with ledger, and a full volume          [ ] todo
+#### T-67 — VHDX test harness with ledger, and a full volume          [x] done
 - Type: slice
 - Requirements: write-guard FR-11, FR-12; FR-13
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -1892,7 +1892,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; RUNNER for both criteria
 - Gate: host + [R]    Risk/notes: add `security-auditor` to the final review.
 
-#### T-68 — Locks and a vanishing share, NTFS and SMB          [ ] todo
+#### T-68 — Locks and a vanishing share, NTFS and SMB          [x] done
 - Type: slice
 - Requirements: FR-07, FR-08, FR-11, FR-12
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1908,7 +1908,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; RUNNER for AC-10, AC-11, AC-14, AC-15
 - Gate: [R]
 
-#### T-69 — Restore to an image file on Windows          [ ] todo
+#### T-69 — Restore to an image file on Windows          [x] done
 - Type: slice
 - Requirements: FR-16, FR-18, FR-20
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -1923,7 +1923,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-engine target_file`; RUNNER
 - Gate: host + [P] + [R]    Risk/notes: `LockFileEx` locks are mandatory; verification handles must only query. Identity of every repository file costs one open each, slow over SMB.
 
-#### T-70 — Refuse device and stream paths, and a source from the repository          [ ] todo
+#### T-70 — Refuse device and stream paths, and a source from the repository          [x] done
 - Type: slice
 - Requirements: FR-17, FR-19
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G2
@@ -1939,7 +1939,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-engine paths`; RUNNER for AC-22, AC-24
 - Gate: host + [R]
 
-#### T-71 — Notice a lost lock before deleting or restoring          [ ] todo
+#### T-71 — Notice a lost lock before deleting or restoring          [x] done
 - Type: slice
 - Requirements: FR-09, FR-22, FR-23, FR-24, BR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G2
@@ -1956,7 +1956,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-repo --test lost_lock`; RUNNER for AC-12, AC-26 to AC-28
 - Gate: host + [R]    Risk/notes: one write and flush per deletion makes a large prune slower over SMB.
 
-#### T-72 — Repository tests on Windows, linked directories          [ ] todo
+#### T-72 — Repository tests on Windows, linked directories          [x] done
 - Type: slice
 - Requirements: FR-06, NFR-01
 - Agent: implementer    Priority: P1    Size: M    Parallel group: G3
@@ -1969,7 +1969,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; RUNNER; `grep -rn 'cfg(unix)\|cfg(not(windows))' crates/skugga-repo crates/skugga-os` matches the list
 - Gate: host + [R]
 
-#### T-73 — Engine and CLI tests on Windows          [ ] todo
+#### T-73 — Engine and CLI tests on Windows          [x] done
 - Type: slice
 - Requirements: FR-16, NFR-01
 - Agent: implementer    Priority: P1    Size: M    Parallel group: G3
@@ -1984,7 +1984,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; RUNNER; the same `grep` for the two crates
 - Gate: host + [R]
 
-#### T-74 — Documents and closing checks          [ ] todo
+#### T-74 — Documents and closing checks          [x] done
 - Type: docs
 - Requirements: NFR-01 (list), NFR-02, NFR-03
 - Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
