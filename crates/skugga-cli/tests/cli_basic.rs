@@ -181,3 +181,15 @@ fn unusable_tombstone_is_a_warning_and_reused_chunks_were_read() {
     assert_ne!(backup.field("reused chunks"), "0");
     assert!(!backup.stdout.contains("were not read again"), "{backup:?}");
 }
+
+#[test]
+fn cli_prints_the_version() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_skugga"))
+        .arg("--version")
+        .output()
+        .unwrap();
+
+    let version = option_env!("SKUGGA_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, format!("skugga {version}\n").into_bytes());
+}
