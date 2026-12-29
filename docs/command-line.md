@@ -1,7 +1,7 @@
 # Command line
 
 `skugga <command> --help` shows the same. Results go to standard output; progress, warnings and errors go
-to standard error.
+to standard error. `skugga --version` prints the version.
 
 | Command | Purpose |
 |---|---|

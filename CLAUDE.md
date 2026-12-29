@@ -9,6 +9,12 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `<ty
 - A breaking change has `!` after the type or scope and a `BREAKING CHANGE:` footer.
 - A merge commit starts with `merge:` and says what it brings in.
 
+- The next release version comes from the types: `!` is major, `feat` is minor, anything else is patch.
+
+## CI and releases
+- CI runs on pull requests and on pushes to `main`.
+- A release is a manual run of the `build` workflow on `main`. Never tag by hand.
+
 ## Branch names
 - `bugfix/<name>` for a fix, `feature/<name>` for everything else.
 - `<name>` is lower case, words joined by `-`, and says what the branch does so that anyone understands it.
