@@ -1,0 +1,18 @@
+# Documentation site (mdBook). Build: `mdbook build`, preview: `mdbook serve --open`.
+[book]
+title = "skugga"
+description = "Experimental disk image backup: deduplicated, compressed, verifiable"
+language = "en"
+# Markdown files in docs/ that SUMMARY.md does not list are not published.
+src = "docs"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+default-theme = "rust"
+preferred-dark-theme = "coal"
+site-url = "/skugga/"
+git-repository-url = "https://github.com/Erik142/skugga"
+edit-url-template = "https://github.com/Erik142/skugga/edit/main/{path}"
