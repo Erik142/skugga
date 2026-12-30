@@ -18,8 +18,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::{fs, mem, slice, thread};
 
-use ledger::{Entry, Identity, Ledger};
+use ledger::Ledger;
 use programs::{Image, Request};
+use skugga_guard::ledger::{Entry, FileIdentity};
 use vhdx::Harness;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -169,7 +170,7 @@ fn failed_cleanup_stays_in_the_ledger() {
     disks.borrow_mut().detach_fails = true;
     fs::remove_file(&image).unwrap();
     fs::create_dir(&image).unwrap();
-    let identity = Identity::of(&image).unwrap().unwrap();
+    let identity = FileIdentity::of(&image).unwrap().unwrap();
     let path = image.clone();
     let mut ledger = Ledger::open(directory.path(), LIMIT).unwrap();
     ledger.remove(&path).unwrap();
@@ -263,7 +264,7 @@ fn image_lies_directly_in_the_directory_of_the_harness() {
 fn entry(directory: &Path, name: &str) -> Entry {
     let path = directory.join(name);
     fs::write(&path, "").unwrap();
-    let identity = Identity::of(&path).unwrap().unwrap();
+    let identity = FileIdentity::of(&path).unwrap().unwrap();
     Entry { path, identity }
 }
 

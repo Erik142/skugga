@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs, io, process, thread};
 
-use super::ledger::{self, Entry, Identity, Ledger};
+use skugga_guard::ledger::{Entry, FileIdentity};
+
+use super::ledger::{self, Ledger};
 use super::programs::{Diskpart, Image, Request};
 
 /// Another test with a disk takes a minute or more, because of the pauses of `diskpart`.
@@ -63,7 +65,7 @@ impl Harness {
             image,
         };
         (self.run)(Request::Create(&vhdx.image))?;
-        let identity = explain("the new image", Identity::of(vhdx.path()))?;
+        let identity = explain("the new image", FileIdentity::of(vhdx.path()))?;
         let entry = Entry {
             path: vhdx.path().to_owned(),
             identity: identity.ok_or("diskpart made no image")?,
@@ -79,7 +81,7 @@ impl Harness {
 
     fn remove_leftover(&self, entry: Entry) -> Result<(), String> {
         let image = Image::new(&self.directory, entry.path)?;
-        let identity = explain("an old image", Identity::of(image.path()))?;
+        let identity = explain("an old image", FileIdentity::of(image.path()))?;
         if identity == Some(entry.identity) {
             return self.remove(&image);
         }

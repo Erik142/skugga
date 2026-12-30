@@ -2121,7 +2121,7 @@ Push points (each needs the user's approval):
 
 ### Tasks
 
-#### T-75 — Spike: what Windows reports about a VHDX and about the machine          [ ] todo
+#### T-75 — Spike: what Windows reports about a VHDX and about the machine          [x] done
 - Type: spike (time box one day, at most two pushes)
 - Requirements: enabling FR-01, FR-02, BR-01, BR-02, BR-04, BR-09
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G1
@@ -2130,11 +2130,11 @@ Push points (each needs the user's approval):
 - Files owned: on branch `feature/probe-what-windows-reports-about-disks` only: `.github/workflows/probe.yml`, `spike/**`. On the feature branch: the answers in the status log of this section. Never merged.
 - Context: the spec marks bus type and backing file as [U] (Risks). Disks are opened with no access. The only changes are create (plain and differencing), attach and detach, by `vdisk file=`. Nothing is partitioned, formatted or written.
 - Questions, each answered by one printed line with the error code:
-  - [ ] Q1 For a blank attached VHDX and for each disk of the runner: bus type, serial number, size and sector size from two queries each, disk GUID, device number, and the access each query needs.
-  - [ ] Q2 `GetStorageDependencyInformation`: for a VHDX (entries, form of the backing path, whether its file identity can be read), for a differencing child (how the parent shows), for the other disks (which code means "not virtual").
-  - [ ] Q3 Disks of the Windows volume, of the EFI or system partition and of each page file, against what PowerShell reports.
-  - [ ] Q4 Is a new VHDX online and writable by its attributes; the SAN policy.
-  - [ ] Q5 Under `%ProgramData%`: can a folder and a file be given to Administrators so that others cannot write them.
+  - [x] Q1 For a blank attached VHDX and for each disk of the runner: bus type, serial number, size and sector size from two queries each, disk GUID, device number, and the access each query needs.
+  - [x] Q2 `GetStorageDependencyInformation`: for a VHDX (entries, form of the backing path, whether its file identity can be read), for a differencing child (how the parent shows), for the other disks (which code means "not virtual").
+  - [x] Q3 Disks of the Windows volume, of the EFI or system partition and of each page file, against what PowerShell reports.
+  - [x] Q4 Is a new VHDX online and writable by its attributes; the SAN policy.
+  - [x] Q5 Under `%ProgramData%`: can a folder and a file be given to Administrators so that others cannot write them.
 - Outcome if it fails:
   - Q1 or Q2 (no file-backed bus type, or no backing file): BR-01 cannot be met, the guard refuses everything. T-79 onwards BLOCKED, back to `requirements-engineer`; T-76 to T-78 go on.
   - Q2 (parent not visible): BR-01 item 2 BLOCKED unless the backing file itself answers it (`GetVirtualDiskInformation`, [U]).
@@ -2143,7 +2143,7 @@ Push points (each needs the user's approval):
 - Verification: the run log answers Q1 to Q5; answers recorded in the status log.
 - Gate: simulator (runner)
 
-#### T-76 — The pure deciding function and the ledger format          [ ] todo
+#### T-76 — The pure deciding function and the ledger format          [x] done
 - Type: slice (core, used by every later task)
 - Requirements: FR-01, FR-02, FR-03, FR-04, FR-09, FR-10, BR-01, BR-02, BR-03, BR-05, BR-09, NFR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -2152,12 +2152,12 @@ Push points (each needs the user's approval):
 - Files owned: root `Cargo.toml`, `Cargo.lock`, `crates/skugga-guard/**` (new), `crates/skugga-repo/Cargo.toml` (dev-dependency), `crates/skugga-repo/tests/common/{ledger,vhdx}.rs`, `tests/vhdx_harness.rs`     Must not touch: `repo/src/**`, `skugga-engine/**`, `skugga-os/**`
 - Context: facts about one disk (each answered or failed), ledger entries, protected places (each known or unknown) and the kind of build go in; a grant or the first failed condition comes out. The ledger's `render`, `parse`, `Entry` and file identity move from the harness into the crate; the format stays `skugga vhdx ledger 1`.
 - Acceptance criteria:
-  - [ ] AC-01 `each_condition_alone_refuses` [P]: only the identity that meets BR-01 is authorised, and each refusal names its condition.
-  - [ ] AC-02 `unknown_answers_refuse` [P]: each answer in turn missing or failed, and each case of BR-09, is refused.
-  - [ ] AC-03 `protected_disks_are_refused` [P]: a ledger disk that also holds Windows, an EFI partition in use, a page file, the repository or the source of a clone, and each of these unknown, is refused.
-  - [ ] AC-04 `physical_disk_rules` [P]: each item of BR-03 (built for it, marker, BR-02, typed serial or size and model, identity) broken alone refuses.
-  - [ ] AC-05 `this_program_cannot_write_physical_disks` [P]: the same good physical disk is refused as built here. No cargo feature, variable or setting changes it.
-  - [ ] The function does no input or output; the crate has `#![forbid(unsafe_code)]`; the harness tests pass with the moved format.
+  - [x] AC-01 `each_condition_alone_refuses` [P]: only the identity that meets BR-01 is authorised, and each refusal names its condition.
+  - [x] AC-02 `unknown_answers_refuse` [P]: each answer in turn missing or failed, and each case of BR-09, is refused.
+  - [x] AC-03 `protected_disks_are_refused` [P]: a ledger disk that also holds Windows, an EFI partition in use, a page file, the repository or the source of a clone, and each of these unknown, is refused.
+  - [x] AC-04 `physical_disk_rules` [P]: each item of BR-03 (built for it, marker, BR-02, typed serial or size and model, identity) broken alone refuses.
+  - [x] AC-05 `this_program_cannot_write_physical_disks` [P]: the same good physical disk is refused as built here. No cargo feature, variable or setting changes it.
+  - [x] The function does no input or output; the crate has `#![forbid(unsafe_code)]`; the harness tests pass with the moved format.
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; `cargo test --locked -p skugga-repo --test vhdx_harness`
 - Gate: host [P]
 
@@ -2342,3 +2342,10 @@ Push points (each needs the user's approval):
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-30: plan created, T-75 to T-84, all todo.
 - 2026-12-30: Gate B passed, user approved Q-F (commit per task, pushes P1 to P5 with fix pushes, runs by workflow_dispatch), Q-G and Q-H; Q-I and Q-J by their defaults.
+- 2026-12-30: T-75 done, probe run 52806725401 (Windows Server, DiskPart 10.0.26100; branch `feature/probe-what-windows-reports-about-disks`, not merged). Nothing blocks T-78 to T-80.
+  - Q1: without any access: bus type, serial, device number, size and sector size (`Geometry`, `PartitionInfo`, `AccessAlignment`), layout with disk GUID. `Length` and `Capacity` need `FILE_READ_DATA` (else error 5). A blank VHDX is bus 15, has no serial and no GUID. A missing disk: open fails with error 2.
+  - Q2: `GetStorageDependencyInformation` needs the flags DISK+HOST (DISK alone: error 87). Not virtual: error 0xC03A0015. A VHDX gives 1 entry, a differencing child 2 (child and parent). Backing paths have the volume GUID form and lead to the file.
+  - Q3: Windows, system partition (registry and kernel) and page files equal PowerShell (disk 0).
+  - Q4: new VHDX online and writable; SAN policy Online All.
+  - Q5: with owner and access list for Administrators and SYSTEM only, a token without Administrators is refused (11 of 11), also when set afterwards; without them it is not.
+- 2026-12-30: T-76 done, gate and CROSS green on the Mac. For T-78/T-79: compare ledger and backing paths in one form (Windows reports the volume GUID form, the harness writes drive letters); pass only the child of a differencing disk, with `has_parent`; make `decide` crate-private once `authorize` and `check` exist; a place that a search did not find is `NoAnswer`, never an empty list.
