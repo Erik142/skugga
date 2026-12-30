@@ -57,6 +57,8 @@ pub struct RestoreReport {
     pub written_bytes: u64,
     /// Partitions whose content the backup does not hold. They read as zeros.
     pub unstored: Vec<UnstoredPartition>,
+    /// Partitions of which parts could not be read when the backup was made. Those are zeros.
+    pub unreadable: Vec<UnreadablePartition>,
     pub duration: Duration,
 }
 
@@ -67,4 +69,15 @@ pub struct UnstoredPartition {
     pub number: u32,
     /// Untrusted text, which can contain control characters.
     pub name: String,
+}
+
+/// A partition of which a backup lacks parts, because the source could not be read there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadablePartition {
+    /// Its number in the partition table.
+    pub number: u32,
+    /// Untrusted text, which can contain control characters.
+    pub name: String,
+    /// Size of these parts together.
+    pub bytes: u64,
 }

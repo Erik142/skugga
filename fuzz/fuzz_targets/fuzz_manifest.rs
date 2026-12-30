@@ -12,7 +12,7 @@ use libfuzzer_sys::fuzz_target;
 use skugga_format::header::{HEADER_LEN, TRAILER_LEN, seal};
 use skugga_format::manifest::Manifest;
 
-const KNOWN_TAGS: [u16; 6] = [1, 2, 3, 4, 5, 6];
+const KNOWN_TAGS: [u16; 7] = [1, 2, 3, 4, 5, 6, 8];
 const DISK_TAG: u16 = 2;
 const RAW_EXTENT_TAG: u16 = 3;
 /// Of a section: tag, flags, reserved bytes and length.
@@ -82,6 +82,13 @@ fuzz_target!(|input: &[u8]| {
         return;
     };
     common::accepted(mode);
+    let content = manifest.content();
+    for unreadable in &content.unreadable {
+        let mut streams = content.streams.iter();
+        let stream = streams.find(|stream| stream.index == unreadable.stream_index);
+        let stream = stream.expect("ranges belong to a stream");
+        assert!((1..=stream.len).contains(&unreadable.total_len()));
+    }
     let encoded = manifest.encode();
     if common::check_encoding(&file, &KNOWN_TAGS, &encoded) {
         assert_eq!(parse(&encoded), Ok(manifest));

@@ -130,7 +130,7 @@ impl References<'_> {
 /// The part of a stream that one map describes.
 #[derive(Debug, Clone, Copy)]
 pub struct Region<'a> {
-    pub(crate) backup: ObjectId,
+    manifest: &'a Manifest,
     pub stream: &'a Stream,
     number: usize,
     pub map_id: &'a BlobId,
@@ -140,12 +140,11 @@ pub struct Region<'a> {
 impl<'a> Region<'a> {
     /// The regions of all streams of a manifest.
     pub fn all_of(manifest: &'a Manifest, chunk_size: ChunkSize) -> impl Iterator<Item = Self> {
-        let backup = manifest.backup_id();
         let streams = manifest.content().streams.iter();
         streams.flat_map(move |stream| {
             let map_ids = stream.map_ids.iter().enumerate();
             map_ids.map(move |(number, map_id)| Self {
-                backup,
+                manifest,
                 stream,
                 number,
                 map_id,
@@ -154,7 +153,12 @@ impl<'a> Region<'a> {
         })
     }
 
-    /// Takes the content of the blob [`map_id`](Self::map_id).
+    pub(crate) const fn backup(&self) -> ObjectId {
+        self.manifest.backup_id()
+    }
+
+    /// Takes the content of the blob [`map_id`](Self::map_id). Whether an unusable map is damaged
+    /// or from a newer version depends on the manifest, so backups that share it can differ.
     pub fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
         let shape = self
             .stream
@@ -163,8 +167,10 @@ impl<'a> Region<'a> {
                 detail: "the manifest is not from this repository",
             })?;
         // The bytes of the map match its id, so the backup refers to a wrong one.
-        let name = ObjectName::Manifest(self.backup);
-        RegionMap::parse(raw, &shape).map_err(|error| Error::format(name, error))
+        let name = ObjectName::Manifest(self.backup());
+        self.manifest
+            .parse_map(raw, &shape)
+            .map_err(|error| Error::format(name, error))
     }
 
     /// The chunks of the map of this region with their lengths. They follow each other from

@@ -51,6 +51,7 @@ fn main() {
     let manifests = files(&golden.join("manifests"));
     seed_sealed("manifest", &manifests);
     seed_manifest_tables(&manifests);
+    seed_unreadable_ranges(&manifests);
     seed_gpt();
     seed_ntfs();
 
@@ -102,6 +103,23 @@ fn seed_manifest_tables(paths: &[PathBuf]) {
         let content = &file[..file.len() - TRAILER_LEN];
         let name = format!("{}-tables", name(path));
         write("manifest", &name, FIX | FIX_TABLES, &[content]);
+    }
+}
+
+/// The golden manifests with the first 4 KiB of stream 0 as unreadable, which none of them has.
+fn seed_unreadable_ranges(paths: &[PathBuf]) {
+    let mut section = Vec::new();
+    // Tag 8, critical, with a body of 24 bytes: stream index, count, offset and length.
+    section.extend_from_slice(&[8, 0, 1, 0, 0, 0, 0, 0]);
+    section.extend_from_slice(&24_u64.to_le_bytes());
+    section.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+    section.extend_from_slice(&0_u64.to_le_bytes());
+    section.extend_from_slice(&4096_u64.to_le_bytes());
+    for path in paths {
+        let file = fs::read(path).expect("golden manifest");
+        let content = &file[..file.len() - TRAILER_LEN];
+        let name = format!("{}-unreadable", name(path));
+        write("manifest", &name, FIX, &[content, &section]);
     }
 }
 
