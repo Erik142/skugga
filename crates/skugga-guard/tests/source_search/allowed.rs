@@ -1,0 +1,34 @@
+//! The files that may name what BR-07 looks for, each with its one purpose.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// The only code that decides whether a disk may be written, and opens it. At most one file.
+    Guard,
+    /// Asks Windows, or handles the text of device paths. Requests no write access.
+    Read,
+    /// Changes the disks of the tests, under BR-06.
+    Harness,
+    /// Shows that something is refused. Requests no write access.
+    RefusalTest,
+}
+
+/// Paths are relative to the root of the repository, with `/`.
+pub const ALLOWED: &[(&str, Purpose)] = &[
+    // Refuses the device paths that a user types.
+    ("crates/skugga-engine/src/paths.rs", Purpose::Read),
+    (
+        "crates/skugga-engine/tests/device_paths.rs",
+        Purpose::RefusalTest,
+    ),
+    (
+        "crates/skugga-engine/tests/restore_target.rs",
+        Purpose::RefusalTest,
+    ),
+    // Queries, and the sparse flag of a file that the caller opened.
+    ("crates/skugga-os/src/windows.rs", Purpose::Read),
+    (
+        "crates/skugga-repo/tests/common/programs.rs",
+        Purpose::Harness,
+    ),
+    ("crates/skugga-repo/tests/common/vhdx.rs", Purpose::Harness),
+];
