@@ -2349,3 +2349,4 @@ Push points (each needs the user's approval):
   - Q4: new VHDX online and writable; SAN policy Online All.
   - Q5: with owner and access list for Administrators and SYSTEM only, a token without Administrators is refused (11 of 11), also when set afterwards; without them it is not.
 - 2026-12-30: T-76 done, gate and CROSS green on the Mac. For T-78/T-79: compare ledger and backing paths in one form (Windows reports the volume GUID form, the harness writes drive letters); pass only the child of a differencing disk, with `has_parent`; make `decide` crate-private once `authorize` and `check` exist; a place that a search did not find is `NoAnswer`, never an empty list.
+- 2026-12-30: T-77 done. T-78 (40584d8) and T-79 built, gate and CROSS green on the Mac, runner pending (P2). `authorize` takes no operation yet; T-82 adds it, and changes the AC-09 and AC-12 checks that expect `PlaceUnknown`.

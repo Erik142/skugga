@@ -49,6 +49,11 @@ impl Image {
 pub enum Request<'a> {
     /// Makes an image of 64 MiB, which is not attached.
     Create(&'a Image),
+    /// Makes an image that holds only the differences to another one. It is not attached.
+    CreateChild {
+        child: &'a Image,
+        parent: &'a Image,
+    },
     Attach(&'a Image),
     Detach(&'a Image),
     /// Lists the attached images of the computer with their paths.
@@ -64,6 +69,10 @@ impl Request<'_> {
                 vec![format!(
                     "create vdisk file=\"{path}\" maximum=64 type=expandable"
                 )]
+            }
+            Request::CreateChild { child, parent } => {
+                let (child, parent) = (child.0.display(), parent.0.display());
+                vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]
             }
             Request::Attach(image) => vec![select(image), "attach vdisk".to_owned()],
             Request::Detach(image) => vec![select(image), "detach vdisk".to_owned()],

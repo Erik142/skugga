@@ -5,6 +5,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::PathBuf;
 
 #[cfg(target_vendor = "apple")]
 mod apple;
@@ -17,9 +18,34 @@ mod windows;
 pub use file_id::FileId;
 #[cfg(windows)]
 pub use windows::{
-    Volume, allocated_size, change_time, create_admin_file, create_admin_folder, file_id,
+    Volume, allocated_size, change_time, create_admin_file, create_admin_folder, disk, file_id,
     link_count, program_data, rights, set_sparse, volume,
 };
+
+/// What a disk of Windows says about itself. `None` means that the disk has no such thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskDescription {
+    /// A `STORAGE_BUS_TYPE`.
+    pub bus_type: i32,
+    pub serial_number: Option<String>,
+    pub model: Option<String>,
+}
+
+/// In bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskGeometry {
+    pub size: u64,
+    pub sector_size: u32,
+}
+
+/// A file with content of a virtual disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackingImage {
+    pub path: PathBuf,
+    /// How many further files this one is based on. The one with the most belongs to the disk
+    /// itself, and the others are its parents.
+    pub ancestors: u32,
+}
 
 /// Who may do what with a file or folder of Windows. Users are the text of a SID (`S-1-...`).
 #[derive(Debug, Clone, PartialEq, Eq)]

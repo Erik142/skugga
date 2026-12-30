@@ -1,6 +1,7 @@
 //! What Windows tells about an open file. Every call here works on a handle that the caller
 //! opened; none opens anything itself.
 
+pub mod disk;
 mod folder;
 mod security;
 

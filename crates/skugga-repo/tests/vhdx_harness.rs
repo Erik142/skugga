@@ -1,6 +1,8 @@
 //! The harness for disk images: what it asks of `diskpart`, its ledger, and its cleanup after a
 //! failure (write-guard FR-11, FR-12).
 
+#[path = "vhdx_harness/images.rs"]
+mod images;
 #[path = "common/ledger.rs"]
 mod ledger;
 #[path = "common/links.rs"]
@@ -9,6 +11,7 @@ mod links;
 #[path = "common/programs.rs"]
 mod programs;
 #[path = "common/vhdx.rs"]
+#[allow(dead_code, reason = "shared with the tests of the guard")]
 mod vhdx;
 
 use std::cell::RefCell;
@@ -19,7 +22,7 @@ use std::time::Duration;
 use std::{fs, mem, slice, thread};
 
 use ledger::{Ledger, Making, PLAIN};
-use programs::{Image, Request};
+use programs::Request;
 use skugga_guard::MARKER;
 use skugga_guard::ledger::{Entry, FOLDERS, FileIdentity, NAME};
 use vhdx::Harness;
@@ -30,6 +33,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Disks {
     attached: Vec<PathBuf>,
+    /// In this order.
+    detached: Vec<PathBuf>,
     detach_fails: bool,
 }
 
@@ -37,6 +42,10 @@ impl Disks {
     fn run(&mut self, request: Request) -> Result<String, String> {
         match request {
             Request::Create(image) => fs::write(image.path(), "image").unwrap(),
+            Request::CreateChild { child, parent } => {
+                assert!(parent.path().exists(), "no parent");
+                fs::write(child.path(), "child").unwrap();
+            }
             Request::Attach(image) => {
                 let listed = is_listed(image.path());
                 assert!(listed, "attached before it was recorded");
@@ -53,7 +62,7 @@ impl Disks {
         let found = self.attached.iter().position(|path| path == image);
         match found {
             Some(index) if !self.detach_fails => {
-                self.attached.remove(index);
+                self.detached.push(self.attached.remove(index));
                 Ok(())
             }
             _ => Err("detach fails".to_owned()),
@@ -279,56 +288,6 @@ fn other_computers_are_refused() {
         start(&[actions, hosted]).unwrap();
         assert!(marker.is_file());
     }
-}
-
-#[test]
-fn scripts_name_a_disk_only_by_its_image() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("a.vhdx");
-    let image = Image::new(directory.path(), path.clone()).unwrap();
-    let file = format!("vdisk file=\"{}\"", path.display());
-    let select = format!("select {file}");
-    let create = format!("create {file} maximum=64 type=expandable");
-    let cases = [
-        (Request::Create(&image), vec![create]),
-        (
-            Request::Attach(&image),
-            vec![select.clone(), "attach vdisk".to_owned()],
-        ),
-        (
-            Request::Detach(&image),
-            vec![select, "detach vdisk".to_owned()],
-        ),
-        (Request::List, vec!["list vdisk".to_owned()]),
-    ];
-    for (request, expected) in cases {
-        assert_eq!(request.script(), expected);
-    }
-}
-
-#[test]
-fn image_lies_directly_in_the_directory_of_the_harness() {
-    let directory = Path::new("/images");
-    let new = |path: &str| Image::new(directory, PathBuf::from(path));
-    assert!(new("/images/a-1.vhdx").is_ok());
-    let refused = [
-        "a.vhdx",
-        "/a.vhdx",
-        "/other/a.vhdx",
-        "/images/below/a.vhdx",
-        "/images/../a.vhdx",
-        "/images/.vhdx",
-        "/images/a.vhd",
-        "/images/a.vhdx:stream",
-        "/images/a\"b.vhdx",
-        "/images/a\nselect disk 0.vhdx",
-        "/images/\u{e5}.vhdx",
-    ];
-    for path in refused {
-        assert!(new(path).is_err(), "{path:?}");
-    }
-    let quoted = Path::new("/ima\"ges");
-    assert!(Image::new(quoted, quoted.join("a.vhdx")).is_err());
 }
 
 fn entry(directory: &Path, name: &str) -> Entry {

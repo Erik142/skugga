@@ -4,12 +4,24 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(windows, test))]
+mod authorize;
+#[cfg(any(windows, test))]
+mod collect;
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(dead_code, reason = "only Windows has disks to decide about")
+)]
 mod decide;
 mod facts;
 pub mod ledger;
 mod refused;
+#[cfg(windows)]
+mod windows;
 
-pub use decide::{Grant, decide};
+#[cfg(windows)]
+pub use authorize::{Error, authorize};
+pub use decide::Grant;
 pub use facts::{
     Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
 };
