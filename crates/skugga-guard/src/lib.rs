@@ -14,3 +14,7 @@ pub use facts::{
     Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
 };
 pub use refused::{GuardRefused, Place, Query, Reason};
+
+/// The file in the first of [`ledger::FOLDERS`] that forbids writing to physical disks, whatever
+/// it contains.
+pub const MARKER: &str = "NO-PHYSICAL-WRITES";

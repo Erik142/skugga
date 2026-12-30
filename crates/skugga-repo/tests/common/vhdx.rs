@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs, io, process, thread};
 
-use skugga_guard::ledger::{Entry, FileIdentity};
+use skugga_guard::MARKER;
+use skugga_guard::ledger::{Entry, FOLDERS, FileIdentity};
 
-use super::ledger::{self, Ledger};
+use super::ledger::{self, Ledger, Making};
 use super::programs::{Diskpart, Image, Request};
 
 /// Another test with a disk takes a minute or more, because of the pauses of `diskpart`.
@@ -29,21 +30,41 @@ impl Harness {
     /// Fails on every computer other than a hosted runner.
     #[cfg(windows)]
     pub fn start() -> Result<Self, String> {
-        Self::for_computer(|name| std::env::var(name).ok())
+        let program_data = explain("the folder for all users", skugga_os::program_data())?;
+        let variable = |name: &str| std::env::var(name).ok();
+        Self::for_computer(&program_data, variable, ledger::FOR_ADMINISTRATORS)
     }
 
     /// Changes nothing if the computer is refused. `variable` reads an environment variable.
-    pub fn for_computer(variable: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let program_data = variable("ProgramData").ok_or("ProgramData is not set")?;
-        let directory = Path::new(&program_data).join("skugga").join("test-vhdx");
+    pub fn for_computer(
+        program_data: &Path,
+        variable: impl Fn(&str) -> Option<String>,
+        making: Making,
+    ) -> Result<Self, String> {
+        let [product, images] = FOLDERS.map(Path::new);
+        let product = program_data.join(product);
+        let directory = product.join(images);
         let diskpart = Diskpart::new(&directory, variable)?;
-        Self::new(&directory, Box::new(move |request| diskpart.run(request)))
+        explain("the folder of skugga", (making.folder)(&product))?;
+        let run = Box::new(move |request: Request| diskpart.run(request));
+        let harness = Self::new(&directory, making, run)?;
+        // After the start, which makes sure that no other harness does the same.
+        match (making.file)(&product.join(MARKER)) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                Err(format!("the marker: {error}"))
+            }
+            _ => Ok(harness),
+        }
     }
 
     /// Waits for other tests with a disk, and removes what a killed run left.
-    pub fn new(directory: &Path, run: Run) -> Result<Self, String> {
-        explain("the directory for images", fs::create_dir_all(directory))?;
-        let ledger = explain("the ledger", Ledger::open(directory, LEDGER_LIMIT))?;
+    pub fn new(directory: &Path, making: Making, run: Run) -> Result<Self, String> {
+        explain("the directory for images", (making.folder)(directory))?;
+        let ledger = explain("the ledger", Ledger::open(directory, making, LEDGER_LIMIT))?;
+        // Not before, because the holder of the ledger may be a test that changes the rights.
+        for folder in directory.ancestors().take(2) {
+            expect_protected(folder, making)?;
+        }
         let harness = Self {
             directory: directory.to_owned(),
             ledger: RefCell::new(ledger),
@@ -131,6 +152,14 @@ impl Drop for Vhdx<'_> {
             Err(error) if thread::panicking() => eprintln!("{error}"),
             Err(error) => panic!("{error}"),
         }
+    }
+}
+
+fn expect_protected(folder: &Path, making: Making) -> Result<(), String> {
+    if explain("the rights", (making.is_protected)(folder))? {
+        Ok(())
+    } else {
+        Err(format!("others can change {}", folder.display()))
     }
 }
 

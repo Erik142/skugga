@@ -16,7 +16,31 @@ mod windows;
 #[cfg(windows)]
 pub use file_id::FileId;
 #[cfg(windows)]
-pub use windows::{Volume, allocated_size, change_time, file_id, link_count, set_sparse, volume};
+pub use windows::{
+    Volume, allocated_size, change_time, create_admin_file, create_admin_folder, file_id,
+    link_count, program_data, rights, set_sparse, volume,
+};
+
+/// Who may do what with a file or folder of Windows. Users are the text of a SID (`S-1-...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rights {
+    /// Can always change the list.
+    pub owner: String,
+    /// `None` if there is no access list, which allows everything to everyone.
+    pub entries: Option<Vec<AccessEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessEntry {
+    /// `mask` is a Windows `ACCESS_MASK`. May apply only to what is made in a folder later.
+    Allow {
+        who: String,
+        mask: u32,
+    },
+    Deny,
+    /// A kind that is not understood. It may allow something.
+    Other,
+}
 
 /// Flushes a file or a directory to stable storage.
 ///

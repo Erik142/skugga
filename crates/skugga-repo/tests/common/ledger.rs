@@ -2,26 +2,53 @@
 //! before it is attached, so that the images of a killed run are found again.
 
 use std::fs::{self, File, TryLockError};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use skugga_guard::ledger::{Entry, parse, render};
+use skugga_guard::ledger::{Entry, NAME, parse, render};
 
-/// The name of the ledger in the directory of the harness.
-pub const NAME: &str = "ledger.txt";
+/// How the harness makes what others must not change.
+#[derive(Clone, Copy)]
+pub struct Making {
+    /// Also succeeds if the folder exists, whatever its rights are.
+    pub folder: fn(&Path) -> io::Result<()>,
+    /// Fails if the file exists.
+    pub file: fn(&Path) -> io::Result<File>,
+    /// Whether the rights of a folder are as if it was made here.
+    pub is_protected: fn(&Path) -> io::Result<bool>,
+}
+
+/// With the rights that the folder above passes on. Only for tests of the harness itself.
+pub const PLAIN: Making = Making {
+    folder: |path| fs::create_dir_all(path),
+    file: |path| File::create_new(path),
+    is_protected: |_| Ok(true),
+};
+
+/// For administrators only, so that the guard trusts it (write-guard BR-04).
+#[cfg(windows)]
+pub const FOR_ADMINISTRATORS: Making = Making {
+    folder: |path| match skugga_os::create_admin_folder(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    },
+    file: skugga_os::create_admin_file,
+    is_protected: skugga_guard::ledger::is_protected,
+};
 
 /// The right to change the ledger. Only one exists on the computer at any time.
 pub struct Ledger {
     directory: PathBuf,
+    making: Making,
     /// Windows and Unix release it when the process ends, also if it is killed.
     _lock: File,
 }
 
 impl Ledger {
     /// Waits for whoever has the ledger, but not longer than `limit`.
-    pub fn open(directory: &Path, limit: Duration) -> io::Result<Self> {
+    pub fn open(directory: &Path, making: Making, limit: Duration) -> io::Result<Self> {
         let mut options = File::options();
         // Not truncated, which Windows may refuse while another process has the lock.
         options.write(true).create(true).truncate(false);
@@ -29,6 +56,7 @@ impl Ledger {
         wait_for(&lock, limit)?;
         Ok(Self {
             directory: directory.to_owned(),
+            making,
             _lock: lock,
         })
     }
@@ -48,7 +76,13 @@ impl Ledger {
     /// Never leaves a half-written ledger, and replaces a link instead of following it.
     fn replace(&mut self, entries: &[Entry]) -> io::Result<()> {
         let new = self.directory.join("ledger.new");
-        fs::write(&new, render(entries))?;
+        // Left by a run that was killed.
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        // Closed before it is renamed.
+        (self.making.file)(&new)?.write_all(render(entries).as_bytes())?;
         fs::rename(&new, self.directory.join(NAME))
     }
 }
