@@ -2057,7 +2057,7 @@ started: 2026-12-28 | finished: 2026-12-28 | size: feature | difficulty: D3
 dispatches: about 20 (planner, spike, 11 implementers, docs-writer, 3 reviewers, follow-ups) | self-implemented tasks: 0
 gate reds (CI): P2, P3 (AC-15), P5, billing | escalations: none | review findings: 0 blockers / 3 majors / 11 minor-or-low
 
-## Plan: Refuse every disk that may not be written          spec: reqs/write-guard.md, reqs/windows-storage.md (AC-17, mount-point case of AC-09)   planned: 2026-12-30   status: planned
+## Plan: Refuse every disk that may not be written          spec: reqs/write-guard.md, reqs/windows-storage.md (AC-17, mount-point case of AC-09)   planned: 2026-12-30   status: approved
 
 Milestone 3, second part. Design: [architecture](docs/architecture.md) (sections 2, 9), [test plan](docs/test-plan.md) (section 2). Consumer, not planned here: [disk-restore](reqs/disk-restore.md). Engineer: `implementer` (T-84: `docs-writer`). Task ids continue. "WS AC-nn" is an AC of windows-storage; a bare AC is of write-guard.
 
@@ -2341,3 +2341,4 @@ Push points (each needs the user's approval):
 
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-30: plan created, T-75 to T-84, all todo.
+- 2026-12-30: Gate B passed, user approved Q-F (commit per task, pushes P1 to P5 with fix pushes, runs by workflow_dispatch), Q-G and Q-H; Q-I and Q-J by their defaults.
