@@ -5,7 +5,7 @@
 **Disk image backup, written in Rust, with Windows 11 as the first target.**<br>
 Deduplicated, compressed and verifiable.
 
-[![CI](https://github.com/Erik142/skugga/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Erik142/skugga/actions/workflows/ci.yml)
+[![CI](https://github.com/Erik142/skugga/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/Erik142/skugga/actions/workflows/build.yml)
 [![Docs](https://github.com/Erik142/skugga/actions/workflows/docs.yml/badge.svg?branch=main)](https://erik142.github.io/skugga/)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -20,7 +20,7 @@ Deduplicated, compressed and verifiable.
 > [!CAUTION]
 > **skugga is not stable and not ready for everyday use. Do not trust it with data you cannot lose.**
 > It cannot back up a real disk yet: it works on disk image files only. The repository format may still
-> change, so a later version may not read what you store today. Nothing is encrypted. There is no release.
+> change, so a later version may not read what you store today. Nothing is encrypted. There is no stable release.
 
 ## What works today
 

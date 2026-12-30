@@ -1,6 +1,8 @@
 # Installation
 
-There are no prebuilt binaries and no package. Build from source.
+Experimental pre-releases on the [releases page](https://github.com/Erik142/skugga/releases), if there are
+any yet, have binaries for Windows (x86_64), Linux and macOS (x86_64 and arm64), with a `SHA256SUMS` file.
+The binaries are not code signed. There is no package. Otherwise build from source.
 
 ## Requirements
 

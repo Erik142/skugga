@@ -1,7 +1,8 @@
 # Project status
 
 **skugga is experimental. It is in no way stable enough for everyday use.** Keep another backup of
-anything that matters. There is no release, and the version is 0.1.0.
+anything that matters. There is no stable release; [releases](https://github.com/Erik142/skugga/releases) are
+experimental pre-releases.
 
 ## Milestones
 

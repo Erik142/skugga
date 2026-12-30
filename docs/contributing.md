@@ -31,6 +31,22 @@ breaking change with `!`.
 
 No test, tool or change may write to a physical disk. Tests use files and virtual disks.
 
+## Releases
+
+The workflow `build.yml` runs the checks and builds the binaries.
+
+- On a pull request and on a push to `main` it keeps the binaries as artifacts of the run.
+- Started by hand on `main`, it creates the tag `vX.Y.Z` and a GitHub pre-release with the binaries and
+  `SHA256SUMS`.
+
+The version comes from the commit messages since the last release:
+
+| Commits since the last release | Next version |
+|---|---|
+| `!` after the type, or a `BREAKING CHANGE:` footer | major |
+| `feat:` | minor |
+| anything else, such as `fix:`, `docs:` or `ci:` | patch |
+
 ## License
 
 Contributions are dual licensed under MIT and Apache 2.0, as the project is.

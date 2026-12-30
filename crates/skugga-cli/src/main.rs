@@ -23,9 +23,15 @@ use clap::{Parser, Subcommand};
 use skugga_format::config::ChunkSize;
 use skugga_format::gpt::SectorSize;
 
+/// The release workflow sets the variable; other builds have the version of the package.
+const VERSION: &str = match option_env!("SKUGGA_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Backs up disk images into a repository and restores them.
 #[derive(Debug, Parser)]
-#[command(name = "skugga", bin_name = "skugga")]
+#[command(name = "skugga", bin_name = "skugga", version = VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
