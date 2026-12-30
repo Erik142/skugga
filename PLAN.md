@@ -2176,7 +2176,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-guard --test source_search`
 - Gate: host [P]
 
-#### T-78 — Ledger and marker where only administrators can write          [ ] todo
+#### T-78 — Ledger and marker where only administrators can write          [x] done
 - Type: slice
 - Requirements: BR-04, BR-05, FR-11, FR-12
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2185,15 +2185,15 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{folder,security}.rs,tests/security.rs}`, `crates/skugga-guard/src/{lib.rs,ledger.rs,ledger/**}`, `crates/skugga-repo/tests/common/{ledger,vhdx}.rs`, `tests/vhdx_harness.rs`, `Cargo.lock`, the allowed list
 - Context: the guard reads `%ProgramData%\skugga\test-vhdx\ledger.txt`, found by the known-folder call, and trusts it only as a regular file that administrators alone can write (S22, S23). The harness creates the folders and each new ledger with that owner and access list, and the marker `%ProgramData%\skugga\NO-PHYSICAL-WRITES` on runners. Closes the open security item of T-67.
 - Acceptance criteria:
-  - [ ] [P] The verdict over owner and access list passes Administrators and SYSTEM only; another owner, or a write, delete, change-permission or take-ownership grant to anyone else, fails.
-  - [ ] [P] A missing, damaged or linked ledger, and one with a second hard link, is empty.
-  - [ ] [R] `ledger_that_others_can_write_is_empty`: a grant to Users on the file, or on its folder, makes it empty; with the rights restored it is read again.
-  - [ ] [R] Folders and ledger belong to Administrators, the marker exists, and `harness_cleans_up_after_a_failure` (AC-13) passes.
-  - [ ] The guard reads no environment variable.
+  - [x] [P] The verdict over owner and access list passes Administrators and SYSTEM only; another owner, or a write, delete, change-permission or take-ownership grant to anyone else, fails.
+  - [x] [P] A missing, damaged or linked ledger, and one with a second hard link, is empty.
+  - [x] [R] `ledger_that_others_can_write_is_empty`: a grant to Users on the file, or on its folder, makes it empty; with the rights restored it is read again.
+  - [x] [R] Folders and ledger belong to Administrators, the marker exists, and `harness_cleans_up_after_a_failure` (AC-13) passes.
+  - [x] The guard reads no environment variable.
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard ledger`; RUNNER
 - Gate: host + [R]
 
-#### T-79 — The guard examines a disk and refuses it          [ ] todo
+#### T-79 — The guard examines a disk and refuses it          [x] done
 - Type: slice
 - Requirements: FR-01, FR-02, FR-04, FR-06, FR-07, BR-01, BR-09, NFR-02
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2202,13 +2202,13 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/disk.rs}`, `crates/skugga-guard/src/{lib,authorize,collect,windows}.rs` and their tests, `tests/refusals.rs`, `crates/skugga-repo/tests/common/{programs,vhdx}.rs`, `tests/vhdx_harness.rs`, the allowed list (`windows.rs` is the *guard* file)
 - Context: `authorize(number, operation)` opens the disk without write access, collects the facts and asks the function. The places of BR-02 are reported unknown until T-80 and T-82, so nothing can be authorised yet, and each test asserts the condition named. The harness gains an image without ledger entry, a differencing child and a replaced backing file; cleanup covers them, also after a panic. Split if it does not fit one context.
 - Acceptance criteria:
-  - [ ] AC-06 `refuses_every_disk_of_the_machine` [R]: `GuardRefused` for each; attributes and first and last MiB unchanged; each decision within 5 s.
-  - [ ] AC-07 `refuses_vhdx_that_is_not_in_the_ledger` [R]: refused for the ledger; content unchanged.
-  - [ ] AC-09 `refuses_replaced_backing_file` [R]: detached, deleted and made again under the same path without the ledger.
-  - [ ] AC-10 `refuses_differencing_disk` [R]: parent in the ledger; refused for the parent.
-  - [ ] AC-12 `ledger_must_be_a_real_file` [R]: missing, damaged and a link to a valid one, each refused; the real ledger is restored also after a failure of the test.
-  - [ ] [P] with fake queries: a disk that does not exist is `InvalidArgument`; refused access is `Target` naming administrator rights; a query that fails or takes over 5 s is `GuardRefused` naming it.
-  - [ ] [R] disk number 9999 is `InvalidArgument`.
+  - [x] AC-06 `refuses_every_disk_of_the_machine` [R]: `GuardRefused` for each; attributes and first and last MiB unchanged; each decision within 5 s.
+  - [x] AC-07 `refuses_vhdx_that_is_not_in_the_ledger` [R]: refused for the ledger; content unchanged.
+  - [x] AC-09 `refuses_replaced_backing_file` [R]: detached, deleted and made again under the same path without the ledger.
+  - [x] AC-10 `refuses_differencing_disk` [R]: parent in the ledger; refused for the parent.
+  - [x] AC-12 `ledger_must_be_a_real_file` [R]: missing, damaged and a link to a valid one, each refused; the real ledger is restored also after a failure of the test.
+  - [x] [P] with fake queries: a disk that does not exist is `InvalidArgument`; refused access is `Target` naming administrator rights; a query that fails or takes over 5 s is `GuardRefused` naming it.
+  - [x] [R] disk number 9999 is `InvalidArgument`.
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER for AC-06, AC-07, AC-09, AC-10, AC-12
 - Gate: host + [P] + [R]
 
@@ -2350,3 +2350,4 @@ Push points (each needs the user's approval):
   - Q5: with owner and access list for Administrators and SYSTEM only, a token without Administrators is refused (11 of 11), also when set afterwards; without them it is not.
 - 2026-12-30: T-76 done, gate and CROSS green on the Mac. For T-78/T-79: compare ledger and backing paths in one form (Windows reports the volume GUID form, the harness writes drive letters); pass only the child of a differencing disk, with `has_parent`; make `decide` crate-private once `authorize` and `check` exist; a place that a search did not find is `NoAnswer`, never an empty list.
 - 2026-12-30: T-77 done. T-78 (40584d8) and T-79 built, gate and CROSS green on the Mac, runner pending (P2). `authorize` takes no operation yet; T-82 adds it, and changes the AC-09 and AC-12 checks that expect `PlaceUnknown`.
+- 2026-12-31: P2 run 52825062906 green on all jobs, first try; its Windows log shows AC-06, 07, 09, 10, 12, disk 9999, AC-13 and the T-78 rights tests with `ok`. T-78 and T-79 done.
