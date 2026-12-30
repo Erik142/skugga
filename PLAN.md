@@ -2161,7 +2161,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; `cargo test --locked -p skugga-repo --test vhdx_harness`
 - Gate: host [P]
 
-#### T-77 — Source search for writes outside the guard          [ ] todo
+#### T-77 — Source search for writes outside the guard          [x] done
 - Type: security
 - Requirements: FR-05, FR-13, BR-07
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -2170,9 +2170,9 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-guard/tests/source_search.rs`, `tests/source_search/{rules,allowed}.rs`, `crates/skugga-engine/tests/{restore_target,restore_open_file}.rs`
 - Context: a test reads every file that git knows except `*.md` and checks BR-07 against a list of files, each with one purpose. It runs with `cargo test` in the gate job of all three systems, so CI fails on a violation without a workflow change.
 - Acceptance criteria:
-  - [ ] AC-14 `source_search_finds_violations` [P]: nothing is reported in the tree; in a sample tree made at test time, one violation of each kind is reported with file and line: each API name, each device-path text (raw and escaped), each request for write access in a *read* and a *refusal test* file, each program name and `Command::new("format")` outside *harness*, a second *guard* file.
-  - [ ] A listed file that does not exist is reported.
-  - [ ] The existing hits are listed or moved as in S19; no test is dropped.
+  - [x] AC-14 `source_search_finds_violations` [P]: nothing is reported in the tree; in a sample tree made at test time, one violation of each kind is reported with file and line: each API name, each device-path text (raw and escaped), each request for write access in a *read* and a *refusal test* file, each program name and `Command::new("format")` outside *harness*, a second *guard* file.
+  - [x] A listed file that does not exist is reported.
+  - [x] The existing hits are listed or moved as in S19; no test is dropped.
 - Verification: GATE; `cargo test --locked -p skugga-guard --test source_search`
 - Gate: host [P]
 
