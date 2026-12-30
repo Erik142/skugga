@@ -1,0 +1,57 @@
+# Throwaway: answers Q1 to Q5 of T-75 in PLAN.md on a GitHub Windows runner. Never merged.
+name: Probe
+
+on:
+  push:
+    branches: [feature/probe-what-windows-reports-about-disks]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PROBE: spike/target/debug/disk-probe.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -V
+      # Before anything runs diskpart: its scripts select a disk only by the path of its image.
+      - run: cargo test --locked --manifest-path spike/Cargo.toml
+        timeout-minutes: 10
+      - id: build
+        run: cargo build --locked --manifest-path spike/Cargo.toml
+        timeout-minutes: 5
+      # Each step is a process of its own, so that one that crashes or hangs does not stop the
+      # others.
+      - name: Ask about the disks of the machine and the places of Windows (Q1 to Q4)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        run: '"$PROBE" machine'
+      - name: Ask about virtual disks (Q1, Q2, Q4)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$PROBE" images'
+      - name: Ask about access rights (Q5)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: '"$PROBE" rights'
+      - name: Detach and delete what the probe made
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$PROBE" cleanup'

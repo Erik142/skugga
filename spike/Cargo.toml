@@ -1,0 +1,33 @@
+# Throwaway: answers Q1 to Q5 of T-75 in PLAN.md on a GitHub Windows runner. Never merged.
+[package]
+name = "disk-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The version of the workspace above.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", default-features = false, features = [
+    "Wdk_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Vhd",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[lints.clippy]
+cognitive_complexity = "warn"
+excessive_nesting = "warn"
+too_many_lines = "warn"
+
+# Keeps this package out of the workspace above.
+[workspace]
