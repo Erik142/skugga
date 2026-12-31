@@ -14,8 +14,10 @@ vhdx = { max-threads = 1 }
 [[profile.ci.overrides]]
 filter = "binary(/^(vhdx_harness|full_volume|guard_repository|harness_changes|linked_directories|refusals|system_places|writes)$/)"
 test-group = "vhdx"
+# They start first, because the others can run beside them.
+priority = 60
 
-# The longest test starts first.
+# The longest of the others starts first.
 [[profile.ci.overrides]]
 filter = "binary(=maintenance_memory)"
 priority = 50
