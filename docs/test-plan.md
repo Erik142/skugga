@@ -11,7 +11,7 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | T1 | Mac, `cargo test` | Format, repository, pipeline, GPT and NTFS parsing, raw-image backup and restore (M2), guard policy (M3), with fakes and image files. Every change |
 | T2 | Mac, cargo-fuzz (nightly) | Parsers |
 | T3 | Local arm64 Linux VM on the Mac (to be made) and CI (x86_64) | Portable core on Linux |
-| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system; on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
+| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 4 nextest shards); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
 | T4 | Windows 11 x86_64 VM under KVM on the rented host, over SSH | From M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker; with Samba and a firewall on the host, SMB tests and fault injection |
 | T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
@@ -31,7 +31,12 @@ A loopback share (`\\localhost\...`) says nothing about a real network, a NAS or
 
 ## 2. VM harness
 
-**On the runner.** The VHDX harness and the share helper (`crates/skugga-repo/tests/common`) refuse to run anywhere but on a GitHub-hosted runner. The harness creates, attaches and detaches images and records them in its ledger; it does not partition or format them.
+**On the runner.** The VHDX harness and the share helper (`crates/skugga-repo/tests/common`) refuse to run anywhere but on a GitHub-hosted runner.
+
+- **Changes.** The harness creates, attaches and detaches images, and partitions, formats (NTFS), mounts and assigns or removes drive letters. A change takes only objects made from an image that the same test attached, and right before it the write guard's `check` has to accept the disk. All programs that can change disks are started by one module (`programs.rs`). This rule (write-guard BR-06) holds for every setup script, also in a VM.
+- **Ledger.** `%ProgramData%\skugga\test-vhdx\ledger.txt`, in folders and a file that only Administrators and SYSTEM can change. Images lie in the same folder, and each is recorded before it is attached; only tests of the guard leave the entry out. One harness at a time holds the ledger.
+- **Marker.** The harness creates `%ProgramData%\skugga\NO-PHYSICAL-WRITES` on the runner.
+- **Cleanup.** Images are detached, deleted and removed from the ledger when the test ends, also after a panic. The next start removes what a killed run left in the ledger. An unrecorded image of a killed run stays.
 
 **Rented host.** The harness controls an x86_64 Linux machine with KVM, rented for a test run. No script for it exists yet.
 - Renting it, with provider and cost, needs the user's approval each time.
@@ -162,18 +167,38 @@ Some tests that run on Windows leave out cases there: special files (FIFO, socke
 
 ## 10. Milestone 3 part 1: criteria not verified
 
-Criteria of [windows-storage.md](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) that have not run as written:
+Criteria of [windows-storage.md](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) that have not run as written. AC-17 and the mount-point case of AC-09 ran on a runner (run 52970973444) and are no longer pending.
 
 | Criterion | Environment | State |
 |---|---|---|
 | AC-06 `power_cut_keeps_earlier_backups` | [VM] | PENDING, NOT VERIFIED |
-| AC-09, mount-point case | [R] | PENDING; moved to the write-guard plan, which formats volumes |
 | AC-12 `closed_session_prevents_commit` | [VM+S] | PENDING. On loopback the lock stays with the client's handle, so the second writer cannot take it first; the test runs the rest: the first commit fails |
 | AC-13 `locks_exclude_other_systems` (the format freeze needs it) | [VM+S] | PENDING, NOT VERIFIED |
 | AC-16 `interrupted_network_creates_no_partial_backup` | [VM+S] | PENDING, NOT VERIFIED |
-| AC-17 `full_volume_is_reported` | [R] | PENDING; moved to the write-guard plan |
 | AC-18 `full_quota_is_reported` | [VM+S] | PENDING, NOT VERIFIED |
 | AC-19 `cancel_interrupts_a_blocked_call` | [VM+S] | PENDING, NOT BUILT (FR-14) |
 | AC-20 `tombstone_age_uses_the_server_clock` | [VM+S] | PENDING, NOT VERIFIED; the code exists |
 | AC-28 `restore_goes_on_after_a_lost_lock` | [VM+S] | PENDING as written, for the reason of AC-12; the test runs the rest: the restore goes on and the image is right |
 | AC-29 `interrupted_lock_is_never_held_twice` | [VM+S] | PENDING, NOT VERIFIED |
+
+## 11. Milestone 3 part 2: write guard, not verified
+
+The [R] criteria of [write-guard.md](https://github.com/Erik142/skugga/blob/main/reqs/write-guard.md) passed on a Windows Server runner (run 53008800097).
+
+| Item | State |
+|---|---|
+| Every [R] criterion on Windows 11 [VM] | PENDING, NOT VERIFIED (no rented host) |
+| Marker and BR-06 setup scripts in a development VM | PENDING; no script exists |
+| Refusal without administrator rights | NOT VERIFIED (fake only; the runner is administrator) |
+| Real Storage Spaces and dynamic disks | NOT VERIFIED |
+| DFS and other routes that lead back to this computer | NOT VERIFIED; another share name is not recognised |
+| Disk swapped between the last check and the write | PENDING (disk-restore AC-13) |
+| Exit code 1 of `GuardRefused` | NOT VERIFIED; no command calls the guard yet |
+
+Known gaps, found in review and not fixed (low):
+
+- A share of this computer under the same name whose repository has another id than the open one counts as elsewhere (`find_here` in `repository.rs`).
+- The source search does not report `fs::write(` or `File::create` in files that are listed as not writing.
+- The source search does not know `New-Volume`, `Reset-PhysicalDisk`, the `*-StoragePool` and `*-VirtualDisk` cmdlets, the CIM method `Format`, a plain `format D:`, `NtDeviceIoControlFile`, `NtFsControlFile`, `NtWriteFile`, `SetVolumeMountPoint` or `\\?\STORAGE#`.
+- Each lookup of a share leaks the answer of `NetShareGetInfo`: freeing it needs a `windows-sys` feature that is not approved.
+

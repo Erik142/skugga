@@ -2243,7 +2243,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; `cargo test --locked -p skugga-repo --test vhdx_harness`; RUNNER for AC-18, `full_volume_is_reported`, `linked_directories_are_refused_on_windows`, `harness_cleans_up_after_a_failure`
 - Gate: host + [R]    Risk/notes: first run of partition and format (A60).
 
-#### T-82 — Protect the disks of the repository          [ ] todo
+#### T-82 — Protect the disks of the repository          [x] done
 - Type: slice
 - Requirements: FR-03, BR-02 (repository, source), BR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2252,13 +2252,13 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{volume,share}.rs}`, `crates/skugga-guard/src/{lib,repository,places,authorize,windows}.rs`, `repository/tests.rs`, `crates/skugga-repo/tests/guard_repository.rs`, `tests/common/{disks,share}.rs`, the allowed list
 - Context: the operation that `authorize` takes cannot be built without a repository. From the path: links, mount points and mapped drives resolved; the volume to all its disks; VHDX to the disks of its backing file; a UNC path to this computer's share of the same name if the same repository id lies there.
 - Acceptance criteria:
-  - [ ] AC-15 `repository_on_the_target_is_refused` [R]: drive letter, volume GUID path, mount point on another volume, junction, mapped drive, loopback share, administrative share, and a repository in a second VHDX whose file lies on the first; each time the refusal names the repository and the content is unchanged.
-  - [ ] AC-16 `repository_elsewhere_does_not_protect_the_target` [R]: by path, through a loopback share, and the case of S18; each time the target is authorised.
-  - [ ] [P] with a fake system: same id below a share of the same name counts, also an administrative one; another id does not; a folder that cannot be examined counts; a path that cannot be resolved protects every disk; a source disk of a clone is protected.
+  - [x] AC-15 `repository_on_the_target_is_refused` [R]: drive letter, volume GUID path, mount point on another volume, junction, mapped drive, loopback share, administrative share, and a repository in a second VHDX whose file lies on the first; each time the refusal names the repository and the content is unchanged.
+  - [x] AC-16 `repository_elsewhere_does_not_protect_the_target` [R]: by path, through a loopback share, and the case of S18; each time the target is authorised.
+  - [x] [P] with a fake system: same id below a share of the same name counts, also an administrative one; another id does not; a folder that cannot be examined counts; a path that cannot be resolved protects every disk; a source disk of a clone is protected.
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard repository`; RUNNER for AC-15, AC-16
 - Gate: host + [P] + [R]    Risk/notes: a DFS path back to this computer is not recognised (spec risk). That a new drive letter gets an administrative share is [U].
 
-#### T-83 — Write through an authorised disk, after a last look at its identity          [ ] todo
+#### T-83 — Write through an authorised disk, after a last look at its identity          [x] done
 - Type: slice
 - Requirements: FR-01, FR-05, FR-06, FR-07, FR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2267,15 +2267,15 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-guard/src/{lib,authorize,windows}.rs`, `authorize/tests.rs`, `tests/writes.rs`, `crates/skugga-os/src/{lib.rs,windows/disk.rs}` (offline), the allowed list
 - Context: the authorised disk has a private constructor, cannot be copied and gives no handle out. After the decision passed, the guard opens the write handle, decides again on it, and writes through that handle only. Right before going offline and right before the first write it compares the identity again.
 - Acceptance criteria:
-  - [ ] AC-11 `changed_identity_stops_before_the_first_write` [P]: size, serial number or backing file changes, before the disk is taken offline and after: `GuardRefused`, 0 writes recorded (S17).
-  - [ ] AC-08 `writes_to_a_ledger_vhdx` [R]: one sector reads back, all others are unchanged.
-  - [ ] [R] `detached_disk_is_not_written`: detached after it was authorised gives `GuardRefused`.
-  - [ ] [R] `authorised_disk_can_be_taken_offline`, on a harness disk.
-  - [ ] [P] A refused disk is never opened for writing, locked, taken offline or changed (recorded by the fake).
+  - [x] AC-11 `changed_identity_stops_before_the_first_write` [P]: size, serial number or backing file changes, before the disk is taken offline and after: `GuardRefused`, 0 writes recorded (S17).
+  - [x] AC-08 `writes_to_a_ledger_vhdx` [R]: one sector reads back, all others are unchanged.
+  - [x] [R] `detached_disk_is_not_written`: detached after it was authorised gives `GuardRefused`.
+  - [x] [R] `authorised_disk_can_be_taken_offline`, on a harness disk.
+  - [x] [P] A refused disk is never opened for writing, locked, taken offline or changed (recorded by the fake).
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER for AC-08, AC-11 and the two others; then the security review
 - Gate: host + [P] + [R]
 
-#### T-84 — Documents and closing checks          [ ] todo
+#### T-84 — Documents and closing checks          [x] done
 - Type: docs
 - Requirements: NFR-01, the spec's "Required document changes"
 - Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
@@ -2283,11 +2283,11 @@ Push points (each needs the user's approval):
 - Depends on: T-83, its security review, Q-I
 - Files owned: `docs/{architecture,test-plan,status,security}.md`
 - Acceptance criteria:
-  - [ ] Architecture section 9: source and repository protected in every build; the ledger holds file identities; differencing disks refused; `physical-writes` moves to M6 (Q12). Section 2: `skugga-guard` and where `unsafe` is.
-  - [ ] Test plan section 2: ledger, place and cleanup of the harness; runners get the marker; BR-06 holds for all setup scripts. Section 10: WS AC-17 and the mount-point case of WS AC-09 are no longer pending only if a run showed them, with its number.
-  - [ ] The contract change to image-restore NFR-02 is recorded (Q-I).
-  - [ ] The pending items below are listed; [U] is resolved only where a run showed it.
-  - [ ] CI log: each job under 90 minutes; search: `unsafe` only in `skugga-os` (the test allocator as noted before).
+  - [x] Architecture section 9: source and repository protected in every build; the ledger holds file identities; differencing disks refused; `physical-writes` moves to M6 (Q12). Section 2: `skugga-guard` and where `unsafe` is.
+  - [x] Test plan section 2: ledger, place and cleanup of the harness; runners get the marker; BR-06 holds for all setup scripts. Section 10: WS AC-17 and the mount-point case of WS AC-09 are no longer pending only if a run showed them, with its number.
+  - [x] The contract change to image-restore NFR-02 is recorded (Q-I).
+  - [x] The pending items below are listed; [U] is resolved only where a run showed it.
+  - [x] CI log: each check under 10 minutes (replaces 90, run 53008800097: slowest 427 s); search: `unsafe` only in `skugga-os` (the test allocator as noted before).
 - Verification: GATE; the CI run of P5
 - Gate: host + [R]    Risk/notes: then final `qa-verifier` and `code-reviewer`.
 
@@ -2353,6 +2353,16 @@ Push points (each needs the user's approval):
 - 2026-12-31: P2 run 52825062906 green on all jobs, first try; its Windows log shows AC-06, 07, 09, 10, 12, disk 9999, AC-13 and the T-78 rights tests with `ok`. T-78 and T-79 done.
 - 2026-12-31: P3 run 52964909824 failed only in the mount-point test (it expected one pack; fixed in a5f0f4c). In run 52970973444 every test job is green, with AC-17, AC-18, WS AC-17 and WS AC-09 `ok`; the macOS arm64 build got no hosted runner and was rerun. T-80 and T-81 done.
 - 2026-12-31: T-80 built, gate and CROSS green on the Mac, runner pending (P3). Open for the security review: a ledger VHDX used as a Storage Spaces pool member may not be recognised (not tested); `volume.rs` repeats the `DeviceIoControl` helper of `disk.rs`. For T-82: resolve a repository path before taking it as lying on the volume its name starts with.
+- 2026-12-31: T-82 and T-83 built; reviews on f90b543: code review 2 blockers and 6 minor, security 5 medium and 5 low, QA failed on AC-15 only. All blockers and mediums fixed (69c8d03, d769b8c, 12222e9); security re-check: no critical, high or medium finding.
+- 2026-12-31: red runs: 52987883205 (AC-15, nested image: `diskpart` did not match it through the mount folder; fixed in 69c8d03) and 53002264572 (two fake tests assumed `/`; fixed in f366768).
+- 2026-12-31: run 53008800097 on f366768 green on all jobs, with AC-06 to AC-10 and AC-12 to AC-18 `ok`; Windows shards 253 to 427 s. T-82 and T-83 done.
+- 2026-12-31: T-84 done: documents updated; NOT VERIFIED items and open low findings in test plan section 11. reqs/ unchanged (Q-I). The document commit has no CI run yet, and nothing is merged. Open for the user: whether BR-07 should name the further purposes and matches of the source search.
+
+### Metrics (write-guard)
+started: 2026-12-30 | finished: 2026-12-31 | size: feature | difficulty: D3
+dispatches: task-planner 1, implementer about 11, qa-verifier 1, code-reviewer 1, security-auditor 2, docs-writer 1
+escalations: none | review findings: 2 blockers / 5 medium
+
 
 
 ## Format rules before the freeze (format-freeze FR-14 to FR-17)

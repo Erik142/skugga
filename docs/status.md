@@ -10,7 +10,7 @@ experimental pre-releases.
 |---|---|---|
 | 1 | Repository: format, crash-safe storing and reading | Done |
 | 2 | Engine and CLI on raw disk image files: backup, restore, verify, forget, prune | Done |
-| 3 | Windows: durability and locks on Windows and SMB, write guard, VSS backup, disk restore, format freeze | In progress. Only the first part, keeping a repository safe on Windows and over SMB, is done, with [open checks](test-plan.md) |
+| 3 | Windows: durability and locks on Windows and SMB, write guard, VSS backup, disk restore, format freeze | In progress. Done, with [open checks](test-plan.md): keeping a repository safe on Windows and over SMB, and the disk write guard, which no command uses yet |
 | 4 | Full GPT system disk with boot test | Not started |
 | 5 | Direct and repeat clone | Not started |
 | 6 | WinPE restore medium | Not started |
@@ -33,6 +33,7 @@ experimental pre-releases.
 ## Not verified
 
 - Windows 11.
+- The write guard without administrator rights, and with real storage pools or dynamic disks ([list](test-plan.md)).
 - A real NAS, Samba, or one repository shared between Windows and macOS or Linux.
 - Interrupted network connections and power loss.
 - Real hardware: 4K-sector disks, failing sectors, real TPM and firmware.
