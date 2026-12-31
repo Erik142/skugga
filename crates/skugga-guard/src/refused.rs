@@ -25,6 +25,8 @@ pub enum Reason {
     DifferencingDisk,
     #[error("its backing file is not in the ledger of the test disks")]
     NotInLedger,
+    #[error("it is a part of a storage pool or of a dynamic disk")]
+    PoolMember,
     #[error("it holds {0}")]
     Protected(Place),
     #[error("the disk with {place} is not known: {why}")]
@@ -54,6 +56,8 @@ pub enum Query {
     Model,
     #[error("the disk GUID")]
     DiskGuid,
+    #[error("the partition table")]
+    Partitions,
     #[error("the backing file")]
     BackingFile,
     #[error("the identity of the backing file")]

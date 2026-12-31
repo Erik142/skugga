@@ -1,3 +1,4 @@
+use skugga_os::PartitionType;
 use tempfile::TempDir;
 
 use super::*;
@@ -40,8 +41,11 @@ impl Disk for Fake {
         Ok(20)
     }
 
-    fn guid(&self) -> io::Result<Option<[u8; 16]>> {
-        Ok(Some(GUID))
+    fn layout(&self) -> io::Result<DiskLayout> {
+        Ok(DiskLayout {
+            guid: Some(GUID),
+            partitions: vec![PartitionType::Mbr(7)],
+        })
     }
 
     fn backing_images(&self) -> io::Result<Vec<BackingImage>> {
@@ -90,6 +94,7 @@ fn every_answer_becomes_the_fact_of_its_query() {
     assert_eq!(disk.serial_number, Ok(Some(SERIAL.to_owned())));
     assert_eq!(disk.model, Ok(None));
     assert_eq!(disk.disk_guid, Ok(Some(GUID)));
+    assert_eq!(disk.partitions, Ok(vec![PartitionType::Mbr(7)]));
     assert!(disk.backing_files.is_ok_and(|files| files.is_empty()));
     assert_eq!(ledger, []);
 
@@ -141,7 +146,10 @@ fn only_the_file_of_a_differencing_disk_itself_counts() {
 fn backing_file_that_cannot_be_examined_has_no_identity() {
     let gone = folder().path().join("gone.vhdx");
     let files = backing_files(vec![image(gone.clone(), 0)]);
-    assert_eq!(files, [(gone, Err(NoAnswer::Failed), Ok(false))]);
+    let [(path, Err(NoAnswer::Failed(_)), Ok(false))] = &files[..] else {
+        panic!("{files:?}");
+    };
+    assert_eq!(*path, gone);
 }
 
 /// Whether the image of the disk counts as one of a ledger with this path and the identity that
@@ -203,4 +211,38 @@ fn ledger_entry_whose_folder_is_gone_is_left_out() {
         ..Fake::default()
     };
     assert_eq!(facts(disk).ledger, [entry(here)]);
+}
+
+fn asked<T: Send + 'static>(
+    deadline: &Deadline,
+    query: fn() -> io::Result<T>,
+) -> (Answer<T>, String) {
+    let answer = deadline.query(&Arc::new(()), move |()| query());
+    let text = answer.as_ref().err().map(ToString::to_string);
+    (answer, text.unwrap_or_default())
+}
+
+#[test]
+fn failed_query_keeps_its_error_code() {
+    let ask = |query| asked::<()>(&Deadline::start(), query);
+    let (failed, text) = ask(|| Err(io::Error::from_raw_os_error(5)));
+    assert_eq!(failed, Err(NoAnswer::Failed(Some(5))));
+    assert_eq!(text, "the query failed with error 5");
+    // The kind was changed on the way.
+    let (failed, _) = ask(|| {
+        let refused = io::Error::from_raw_os_error(53);
+        Err(io::Error::new(io::ErrorKind::HostUnreachable, refused))
+    });
+    assert_eq!(failed, Err(NoAnswer::Failed(Some(53))));
+    let (failed, text) = ask(|| Err(io::Error::other("no code")));
+    assert_eq!(failed, Err(NoAnswer::Failed(None)));
+    assert_eq!(text, "the query failed");
+}
+
+#[test]
+fn query_without_time_says_so() {
+    let over = Deadline(Instant::now());
+    let (late, text) = asked(&over, || Ok(()));
+    assert_eq!(late, Err(NoAnswer::TimedOut));
+    assert_eq!(text, "the query timed out");
 }

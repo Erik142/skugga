@@ -21,6 +21,9 @@ pub enum Error {
     Target { disk: u32, source: io::Error },
     #[error(transparent)]
     GuardRefused(#[from] GuardRefused),
+    /// The disk had passed, and was not changed.
+    #[error("opening disk {disk} for writing failed")]
+    OpenForWriting { disk: u32, source: io::Error },
     #[error("taking disk {disk} offline failed")]
     Offline { disk: u32, source: io::Error },
     /// `offset` is where the write started. A part of it may be on the disk.
@@ -124,7 +127,8 @@ pub fn authorize(disk: u32, operation: &Operation) -> Result<AuthorisedDisk, Err
 #[cfg(windows)]
 pub fn check(disk: u32) -> Result<(), Error> {
     let decision = Decision::new(disk, ThisComputer, None);
-    decision.examine(move || OpenDisk::new(disk)).map(drop)
+    let opened = decision.open(move || OpenDisk::new(disk))?;
+    decision.examine(opened).map(drop)
 }
 
 /// The way to one decision, which must be made in time.
@@ -153,8 +157,8 @@ impl<'a, C: Computer + Clone> Decision<'a, C> {
         open: impl FnOnce() -> io::Result<D> + Send + 'static,
         open_for_writing: impl FnOnce() -> io::Result<W> + Send + 'static,
     ) -> Result<AuthorisedDisk, Error> {
-        let (_, examined) = self.examine(open)?;
-        let (disk, grant) = self.examine(open_for_writing)?;
+        let (_, examined) = self.examine(self.open(open)?)?;
+        let (disk, grant) = self.examine(self.open_for_writing(open_for_writing)?)?;
         // Another disk can have got the number meanwhile.
         if grant != examined {
             return Err(self.refuse(Reason::IdentityChanged));
@@ -166,11 +170,8 @@ impl<'a, C: Computer + Clone> Decision<'a, C> {
         })
     }
 
-    fn examine<D: Disk>(
-        &self,
-        open: impl FnOnce() -> io::Result<D> + Send + 'static,
-    ) -> Result<(Arc<D>, Grant), Error> {
-        let disk = Arc::new(self.open(open)?);
+    fn examine<D: Disk>(&self, disk: D) -> Result<(Arc<D>, Grant), Error> {
+        let disk = Arc::new(disk);
         let mut facts = collect(&disk, self.disk, &self.deadline);
         // Last, so that a query about the disk that used up the time is named first.
         facts.places = find(self.computer.clone(), self.operation, &self.deadline);
@@ -181,26 +182,44 @@ impl<'a, C: Computer + Clone> Decision<'a, C> {
         &self,
         open: impl FnOnce() -> io::Result<D> + Send + 'static,
     ) -> Result<D, Error> {
+        // It is not known which disk has the number.
+        let refuse = |why| {
+            let query = Query::DiskNumber;
+            self.refuse(Reason::Unanswered { query, why })
+        };
+        let opened = self.deadline.ask(open).map_err(refuse)?;
+        opened.map_err(|source| {
+            let known = known_failure(self.disk, source);
+            known.unwrap_or_else(|source| refuse(NoAnswer::from(&source)))
+        })
+    }
+
+    fn open_for_writing<W: WritableDisk>(
+        &self,
+        open: impl FnOnce() -> io::Result<W> + Send + 'static,
+    ) -> Result<W, Error> {
         let disk = self.disk;
-        match self.deadline.ask(open) {
-            Some(Ok(opened)) => Ok(opened),
-            Some(Err(error)) if error.kind() == ErrorKind::NotFound => {
-                Err(Error::InvalidArgument { disk })
-            }
-            Some(Err(source)) if source.kind() == ErrorKind::PermissionDenied => {
-                Err(Error::Target { disk, source })
-            }
-            // It is not known which disk has the number.
-            Some(Err(_)) | None => {
-                let (query, why) = (Query::DiskNumber, NoAnswer::Failed);
-                Err(self.refuse(Reason::Unanswered { query, why }))
-            }
-        }
+        let no_answer = |why| Err(io::Error::other(why));
+        let opened = self.deadline.ask(open).unwrap_or_else(no_answer);
+        opened.map_err(|source| {
+            let known = known_failure(disk, source);
+            known.unwrap_or_else(|source| Error::OpenForWriting { disk, source })
+        })
     }
 
     fn refuse(&self, reason: Reason) -> Error {
         let disk = self.disk;
         GuardRefused { disk, reason }.into()
+    }
+}
+
+/// What a failure to open the disk says about it, in whatever way it was opened. Returns any other
+/// failure as it is.
+fn known_failure(disk: u32, source: io::Error) -> Result<Error, io::Error> {
+    match source.kind() {
+        ErrorKind::NotFound => Ok(Error::InvalidArgument { disk }),
+        ErrorKind::PermissionDenied => Ok(Error::Target { disk, source }),
+        _ => Err(source),
     }
 }
 

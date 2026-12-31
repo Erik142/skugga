@@ -101,3 +101,37 @@ fn program_data_does_not_come_from_the_environment() {
         folder.to_str().unwrap()
     );
 }
+
+/// Windows may expand the path of the folder with the variable of the system drive. The answer is
+/// then an error, and never a folder on another drive.
+#[test]
+fn program_data_is_never_on_another_drive_than_windows() {
+    const ANSWER: &str = "SKUGGA_TEST_DRIVE_ANSWER";
+    const UNAVAILABLE: &str = "unavailable";
+    let folder = skugga_os::program_data();
+    if let Some(answer) = env::var_os(ANSWER) {
+        let folder = folder.map(|it| it.to_str().unwrap().to_owned());
+        fs::write(answer, folder.unwrap_or(UNAVAILABLE.to_owned())).unwrap();
+        return;
+    }
+    let folder = folder.unwrap();
+
+    let other = tempfile::tempdir().unwrap();
+    let answer = other.path().join("answer");
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "program_data_is_never_on_another_drive_than_windows",
+        ])
+        .env("SystemDrive", "Q:")
+        .env(ANSWER, &answer)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let answer = fs::read_to_string(answer).unwrap();
+    println!("{answer}");
+    assert!(
+        answer == UNAVAILABLE || answer == folder.to_str().unwrap(),
+        "{answer}"
+    );
+}

@@ -1,5 +1,5 @@
-//! What a disk says about itself, which can be asked on a handle without any access. Only
-//! [`take_offline`] changes something.
+//! What a disk says about itself, which can be asked on a handle without any access. Nothing here
+//! changes one.
 
 use std::fs::File;
 use std::io;
@@ -15,21 +15,20 @@ use windows_sys::Win32::Storage::Vhd::{
     GetStorageDependencyInformation, STORAGE_DEPENDENCY_INFO, STORAGE_DEPENDENCY_INFO_TYPE_2,
     STORAGE_DEPENDENCY_INFO_VERSION_2,
 };
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DISK_ATTRIBUTE_OFFLINE, DISK_GEOMETRY, DISK_GEOMETRY_EX, DRIVE_LAYOUT_INFORMATION_EX,
-    GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+    DISK_GEOMETRY, DISK_GEOMETRY_EX, DRIVE_LAYOUT_INFORMATION_EX, GET_DISK_ATTRIBUTES,
+    IOCTL_DISK_GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
     IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_PARTITION_INFO_EX,
-    IOCTL_DISK_SET_DISK_ATTRIBUTES, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
-    PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, PARTITION_STYLE_RAW,
-    SET_DISK_ATTRIBUTES, STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR, STORAGE_DEVICE_DESCRIPTOR,
-    STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_ID, StorageAccessAlignmentProperty,
-    StorageDeviceProperty,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX,
+    PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, PARTITION_STYLE_RAW,
+    STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
+    STORAGE_PROPERTY_ID, StorageAccessAlignmentProperty, StorageDeviceProperty,
 };
 use windows_sys::core::PCWSTR;
 
-use super::{check, copy_text};
-use crate::{BackingImage, DiskDescription, DiskGeometry};
+use super::control::{Answer, request};
+use super::copy_text;
+use crate::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, PartitionType};
 
 /// The number in the name of the disk. Fails for a partition, and for what is no disk.
 pub fn number(disk: &File) -> io::Result<u32> {
@@ -76,18 +75,49 @@ pub fn sector_size(disk: &File) -> io::Result<u32> {
     ))
 }
 
-/// The disk GUID as it is in memory. Only a disk with a GPT has one.
-pub fn guid(disk: &File) -> io::Result<Option<[u8; 16]>> {
-    let answer = request(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[])?;
+/// What the partition table says.
+pub fn layout(disk: &File) -> io::Result<DiskLayout> {
+    read_layout(&request(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[])?)
+}
+
+fn read_layout(answer: &Answer) -> io::Result<DiskLayout> {
     let style = answer.u32(offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionStyle))?;
+    let count = answer.u32(offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionCount))?;
+    // The type is the first field of this part, for both kinds of table.
+    let first = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry)
+        + offset_of!(PARTITION_INFORMATION_EX, Anonymous);
+    let count = usize::try_from(count).map_err(io::Error::other)?;
+    let types = (0..count).map(|index| first + index * size_of::<PARTITION_INFORMATION_EX>());
     match style.cast_signed() {
-        // The GUID is the first field of this part.
-        PARTITION_STYLE_GPT => answer
-            .bytes(offset_of!(DRIVE_LAYOUT_INFORMATION_EX, Anonymous))
-            .map(Some),
-        PARTITION_STYLE_MBR | PARTITION_STYLE_RAW => Ok(None),
+        PARTITION_STYLE_GPT => {
+            let kind = |at| {
+                answer
+                    .bytes(at)
+                    .map(|it| PartitionType::Gpt(in_text_order(it)))
+            };
+            Ok(DiskLayout {
+                // The GUID of the disk is the first field of this part.
+                guid: Some(answer.bytes(offset_of!(DRIVE_LAYOUT_INFORMATION_EX, Anonymous))?),
+                partitions: types.map(kind).collect::<io::Result<_>>()?,
+            })
+        }
+        PARTITION_STYLE_MBR => {
+            let kind = |at| answer.bytes(at).map(|[kind]| PartitionType::Mbr(kind));
+            Ok(DiskLayout {
+                guid: None,
+                partitions: types.map(kind).collect::<io::Result<_>>()?,
+            })
+        }
+        PARTITION_STYLE_RAW => Ok(DiskLayout::default()),
         _ => Err(io::Error::other("unknown partition style")),
     }
+}
+
+/// The number whose digits are those of the GUID as text. In memory, the first three groups are
+/// little-endian numbers.
+const fn in_text_order(guid: [u8; 16]) -> u128 {
+    let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = guid;
+    u128::from_be_bytes([d, c, b, a, f, e, h, g, i, j, k, l, m, n, o, p])
 }
 
 /// The `DISK_ATTRIBUTE_*` flags, such as offline and read-only.
@@ -96,35 +126,6 @@ pub fn attributes(disk: &File) -> io::Result<u64> {
     let at = offset_of!(GET_DISK_ATTRIBUTES, Attributes);
     answer.bytes(at).map(u64::from_ne_bytes)
 }
-
-/// Dismounts the volumes of the disk, and keeps Windows from using them until the disk is brought
-/// online, also after a restart. Needs a handle that can read and write.
-pub fn take_offline(disk: &File) -> io::Result<()> {
-    request(disk, IOCTL_DISK_SET_DISK_ATTRIBUTES, &offline_request()?)?;
-    if attributes(disk)? & DISK_ATTRIBUTE_OFFLINE == 0 {
-        return Err(io::Error::other("the disk is still online"));
-    }
-    Ok(())
-}
-
-/// A `SET_DISK_ATTRIBUTES` that changes nothing but the offline flag.
-fn offline_request() -> io::Result<[u32; SET_ATTRIBUTES_WORDS]> {
-    let size = u32::try_from(size_of::<SET_DISK_ATTRIBUTES>()).map_err(io::Error::other)?;
-    let offline = u32::try_from(DISK_ATTRIBUTE_OFFLINE).map_err(io::Error::other)?;
-    let mut request = [0; SET_ATTRIBUTES_WORDS];
-    for (at, value) in [
-        (offset_of!(SET_DISK_ATTRIBUTES, Version), size),
-        (offset_of!(SET_DISK_ATTRIBUTES, Persist), 1),
-        // The lower half of each.
-        (offset_of!(SET_DISK_ATTRIBUTES, Attributes), offline),
-        (offset_of!(SET_DISK_ATTRIBUTES, AttributesMask), offline),
-    ] {
-        request[at / size_of::<u32>()] = value;
-    }
-    Ok(request)
-}
-
-const SET_ATTRIBUTES_WORDS: usize = size_of::<SET_DISK_ATTRIBUTES>() / size_of::<u32>();
 
 /// The files that hold the content of a virtual disk. There are none if it is no virtual disk.
 pub fn backing_images(disk: &File) -> io::Result<Vec<BackingImage>> {
@@ -206,74 +207,6 @@ fn property(disk: &File, id: STORAGE_PROPERTY_ID) -> io::Result<Answer> {
     )
 }
 
-/// Private, so that only the requests of this file can be sent.
-fn request(disk: &File, code: u32, input: &[u32]) -> io::Result<Answer> {
-    // Aligned for every structure that is asked for, and large enough for a GPT of usual size.
-    let mut buffer = vec![0_u64; 4096];
-    let mut returned = 0;
-    let input_start = if input.is_empty() {
-        ptr::null()
-    } else {
-        input.as_ptr()
-    };
-    // SAFETY: the handle is open for as long as `disk` is borrowed, and is not used
-    // asynchronously, so the call has ended when it returns. Both sizes are those of the buffers
-    // in bytes, and an input that is missing has size 0. `returned` is writable and must be given
-    // because there is no `OVERLAPPED`.
-    check(unsafe {
-        DeviceIoControl(
-            disk.as_raw_handle(),
-            code,
-            input_start.cast(),
-            u32::try_from(size_of_val(input)).map_err(io::Error::other)?,
-            buffer.as_mut_ptr().cast(),
-            u32::try_from(size_of_val(buffer.as_slice())).map_err(io::Error::other)?,
-            &raw mut returned,
-            ptr::null_mut(),
-        )
-    })?;
-    let returned = usize::try_from(returned).map_err(io::Error::other)?;
-    let bytes = buffer.iter().flat_map(|word| word.to_ne_bytes());
-    Ok(Answer(bytes.take(returned).collect()))
-}
-
-/// The bytes that a query returned. What lies beyond them is an error and not a zero.
-struct Answer(Vec<u8>);
-
-impl Answer {
-    fn bytes<const N: usize>(&self, at: usize) -> io::Result<[u8; N]> {
-        let rest = self.0.get(at..).and_then(<[u8]>::first_chunk);
-        rest.copied().ok_or_else(too_short)
-    }
-
-    fn u32(&self, at: usize) -> io::Result<u32> {
-        self.bytes(at).map(u32::from_ne_bytes)
-    }
-
-    /// A position or size, which Windows keeps as a signed number.
-    fn length(&self, at: usize) -> io::Result<u64> {
-        let length = self.bytes(at).map(i64::from_ne_bytes)?;
-        u64::try_from(length).map_err(io::Error::other)
-    }
-
-    /// The text at the position that is stored at `field`. Position 0 means that there is none.
-    fn text(&self, field: usize) -> io::Result<Option<String>> {
-        let at = usize::try_from(self.u32(field)?).map_err(io::Error::other)?;
-        if at == 0 {
-            return Ok(None);
-        }
-        let rest = self.0.get(at..).ok_or_else(too_short)?;
-        let end = rest.iter().position(|&byte| byte == 0);
-        let text = &rest[..end.ok_or_else(too_short)?];
-        // One character for each byte, so that two different texts never look the same.
-        Ok(Some(text.iter().copied().map(char::from).collect()))
-    }
-}
-
-fn too_short() -> io::Error {
-    io::Error::other("the answer is too short")
-}
-
 fn read_description(answer: &Answer) -> io::Result<DiskDescription> {
     let bus_type = answer.u32(offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType))?;
     Ok(DiskDescription {
@@ -326,22 +259,60 @@ mod tests {
     }
 
     #[test]
-    fn offline_request_changes_only_the_offline_flag() {
-        // Version, persist, attributes, mask of attributes, reserved.
-        let expected = [40, 1, 1, 0, 1, 0, 0, 0, 0, 0];
-        assert_eq!(offline_request().unwrap(), expected);
-    }
-
-    #[test]
     fn answer_that_was_cut_off_is_an_error() {
         let bytes = sample();
         for end in 0..bytes.len() {
             let answer = Answer(bytes[..end].to_vec());
             assert!(read_description(&answer).is_err(), "{end}");
         }
-        let mut negative = Answer(vec![0xFF; 8]);
-        assert!(negative.length(0).is_err());
-        negative.0.pop();
-        assert!(negative.length(0).is_err());
+    }
+
+    /// A partition table with two entries of these types.
+    fn table(style: i32, types: [&[u8]; 2]) -> Vec<u8> {
+        let first = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
+        let entry = size_of::<PARTITION_INFORMATION_EX>();
+        let mut bytes = vec![0; first + 2 * entry];
+        bytes[..4].copy_from_slice(&style.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&2_u32.to_ne_bytes());
+        bytes[8..24].fill(7);
+        for (index, kind) in types.into_iter().enumerate() {
+            let at = first + index * entry + offset_of!(PARTITION_INFORMATION_EX, Anonymous);
+            bytes[at..at + kind.len()].copy_from_slice(kind);
+        }
+        bytes
+    }
+
+    #[test]
+    fn layout_has_the_type_of_every_partition() {
+        // E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D, as it is in memory.
+        let pool = [
+            0x8F, 0xAF, 0x5C, 0xE7, 0x80, 0xF6, 0xEE, 0x4C, 0xAF, 0xA3, 0xB0, 0x01, 0xE5, 0x6E,
+            0xFC, 0x2D,
+        ];
+        let gpt = Answer(table(PARTITION_STYLE_GPT, [&[1; 16], &pool]));
+        let expected = DiskLayout {
+            guid: Some([7; 16]),
+            partitions: vec![
+                PartitionType::Gpt(0x01010101_0101_0101_0101_010101010101),
+                PartitionType::Gpt(0xE75CAF8F_F680_4CEE_AFA3_B001E56EFC2D),
+            ],
+        };
+        assert_eq!(read_layout(&gpt).unwrap(), expected);
+
+        let mbr = Answer(table(PARTITION_STYLE_MBR, [&[7], &[0x42]]));
+        let expected = DiskLayout {
+            guid: None,
+            partitions: vec![PartitionType::Mbr(7), PartitionType::Mbr(0x42)],
+        };
+        assert_eq!(read_layout(&mbr).unwrap(), expected);
+
+        // Says that it has two partitions, but was cut off before the end of the last type.
+        let last = gpt.0.len() - size_of::<PARTITION_INFORMATION_EX>()
+            + offset_of!(PARTITION_INFORMATION_EX, Anonymous);
+        let is_error =
+            |answer: &Answer, end| read_layout(&Answer(answer.0[..end].to_vec())).is_err();
+        assert!((0..last + 16).all(|end| is_error(&gpt, end)));
+        assert!((0..=last).all(|end| is_error(&mbr, end)));
+        assert!(!is_error(&gpt, last + 16) && !is_error(&mbr, last + 1));
     }
 }

@@ -6,7 +6,7 @@ use crate::facts::{Answer, NoAnswer};
 const WINDOWS: &str = r"C:\Windows";
 const BOOT: &str = r"\Device\HarddiskVolume1";
 const PAGE_FILE: &str = r"D:\pagefile.sys";
-const FAILED: Answer<Vec<u32>> = Err(NoAnswer::Failed);
+const FAILED: Answer<Vec<u32>> = Err(NoAnswer::Failed(None));
 
 /// A computer whose Windows is on disk 0, its boot partition on disk 1 and its page file on
 /// disk 2, unless a test changes it. What it does not know is an error.
@@ -18,6 +18,8 @@ struct Fake {
     volumes: Vec<(VolumeName, Vec<u32>)>,
     /// The files of the virtual disks. A disk without an entry is a physical one.
     images: Vec<(u32, Vec<&'static str>)>,
+    /// The disk of a storage pool.
+    pool: Option<u32>,
     /// A disk that says nothing about its files.
     silent: Option<u32>,
     /// Each disk is a virtual one inside the disk with the next number.
@@ -36,6 +38,7 @@ impl Fake {
                 (below(PAGE_FILE), vec![2]),
             ],
             images: Vec::new(),
+            pool: None,
             silent: None,
             is_endless: false,
         }
@@ -98,6 +101,11 @@ impl Computer for Fake {
         Ok(disks.clone())
     }
 
+    fn bus_type(&self, disk: u32) -> io::Result<BusType> {
+        let is_pool = self.pool == Some(disk);
+        Ok(BusType(if is_pool { 16 } else { 17 }))
+    }
+
     fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>> {
         if self.silent == Some(disk) {
             return Err(ErrorKind::Other.into());
@@ -156,42 +164,49 @@ fn volume_over_several_disks_protects_all_of_them() {
 }
 
 /// The disks of the repository and of the source, for a repository on the volume of the page file.
-fn found_for(fake: Fake, sources: &[u32]) -> [Answer<Vec<u32>>; 2] {
+fn found_for(fake: Fake, source: Option<u32>) -> [Answer<Vec<u32>>; 2] {
+    const ID: [u8; 16] = [4; 16];
     let repository = RepositoryPlace {
         path: PAGE_FILE.into(),
-        id: [0; 16],
-        read_id: |_| Err(ErrorKind::Other.into()),
+        id: ID,
+        read_id: |folder| Ok((folder == Path::new(PAGE_FILE)).then_some(ID)),
     };
-    let operation = Operation::new(repository);
-    let operation = sources
-        .iter()
-        .fold(operation, |it, &disk| it.with_source(disk));
+    let operation = match source {
+        None => Operation::restore(repository),
+        Some(disk) => Operation::clone(repository, disk),
+    };
     let places = find(fake, Some(&operation), &Deadline::start());
     [places.repository, places.source]
 }
 
 #[test]
 fn repository_and_source_are_on_disks_of_their_own() {
-    let found = found_for(Fake::new(), &[]);
+    let found = found_for(Fake::new(), None);
     assert_eq!(found, [Ok(vec![2]), Ok(Vec::new())]);
 
     // Source 4 is a virtual disk in a file on disk 6.
     let mut fake = Fake::new();
     fake.keep_in(4, r"\\?\Volume{a}\a.vhdx", &[6]);
-    assert_eq!(found_for(fake, &[4, 5]), [Ok(vec![2]), Ok(vec![4, 5, 6])]);
+    assert_eq!(found_for(fake, Some(4)), [Ok(vec![2]), Ok(vec![4, 6])]);
 
     let mut fake = Fake::new();
     fake.silent = Some(5);
-    assert_eq!(found_for(fake, &[5]), [Ok(vec![2]), FAILED]);
+    assert_eq!(found_for(fake, Some(5)), [Ok(vec![2]), FAILED]);
     let mut fake = Fake::new();
     fake.silent = Some(2);
-    assert_eq!(found_for(fake, &[5]), [FAILED, Ok(vec![5])]);
+    assert_eq!(found_for(fake, Some(5)), [FAILED, Ok(vec![5])]);
+    let mut fake = Fake::new();
+    fake.pool = Some(5);
+    assert_eq!(found_for(fake, Some(5)), [Ok(vec![2]), FAILED]);
+    let mut fake = Fake::new();
+    fake.pool = Some(2);
+    assert_eq!(found_for(fake, Some(5)), [FAILED, Ok(vec![5])]);
 }
 
 /// What goes wrong, and whether it is with Windows, the boot partition and the page files.
 type Trouble = (&'static str, fn(&mut Fake), [bool; 3]);
 
-const TROUBLES: [Trouble; 10] = [
+const TROUBLES: [Trouble; 12] = [
     ("no folder", |it| it.windows = None, [true, false, false]),
     ("no partition", |it| it.boot = None, [false, true, false]),
     ("no files", |it| it.page_files = None, [false, false, true]),
@@ -214,6 +229,19 @@ const TROUBLES: [Trouble; 10] = [
         "a silent disk",
         |it| it.silent = Some(1),
         [false, true, false],
+    ),
+    (
+        "a disk of a storage pool",
+        |it| it.pool = Some(2),
+        [false, false, true],
+    ),
+    (
+        "a backing file on a disk of a storage pool",
+        |it| {
+            it.keep_in(0, r"\\?\Volume{a}\a.vhdx", &[3]);
+            it.pool = Some(3);
+        },
+        [true, false, false],
     ),
     (
         "a backing file on an unknown volume",

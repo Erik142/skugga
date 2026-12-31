@@ -10,7 +10,12 @@ use disks::{
     physical_disk, physical_disk_without_serial_number, physical_identity, typed,
 };
 
-const NO_ANSWERS: [NoAnswer; 2] = [NoAnswer::Failed, NoAnswer::Missing];
+const NO_ANSWERS: [NoAnswer; 4] = [
+    NoAnswer::Failed(None),
+    NoAnswer::Failed(Some(5)),
+    NoAnswer::TimedOut,
+    NoAnswer::Missing,
+];
 
 type Change = fn(&mut Facts);
 type Fail = fn(&mut Facts, NoAnswer);
@@ -91,7 +96,7 @@ fn each_condition_alone_refuses() {
 }
 
 /// Each answer in turn.
-const QUERIES: [(Query, Fail); 12] = [
+const QUERIES: [(Query, Fail); 13] = [
     (Query::DiskNumber, |it, why| it.disk.number = Err(why)),
     (Query::BusType, |it, why| it.disk.bus_type = Err(why)),
     (Query::Size, |it, why| it.disk.sizes[0] = Err(why)),
@@ -107,6 +112,7 @@ const QUERIES: [(Query, Fail); 12] = [
     }),
     (Query::Model, |it, why| it.disk.model = Err(why)),
     (Query::DiskGuid, |it, why| it.disk.disk_guid = Err(why)),
+    (Query::Partitions, |it, why| it.disk.partitions = Err(why)),
     (Query::BackingFile, |it, why| {
         it.disk.backing_files = Err(why);
     }),
@@ -151,6 +157,41 @@ fn unknown_answers_refuse() {
 #[test]
 fn protected_disks_are_refused() {
     check_places(Build::VirtualDisksOnly, &ledger_disk());
+}
+
+/// A volume of the pool can hold what is protected, although Windows names another disk for it.
+#[test]
+fn member_of_a_pool_is_refused() {
+    let guids = [
+        // Storage Spaces.
+        0xE75CAF8F_F680_4CEE_AFA3_B001E56EFC2D,
+        0xE7ADDCB4_DC34_4539_9A76_EBBD07BE6F7E,
+        // Metadata and data of a dynamic disk.
+        0x5808C8AA_7E8F_42E0_85D2_E1E90434CFB3,
+        0xAF9B60A0_1431_4F62_BC68_3311714A69AD,
+    ]
+    .map(PartitionType::Gpt);
+    let members = [0x42, 0xE7, 0xD7].map(PartitionType::Mbr);
+    for member in guids.into_iter().chain(members) {
+        for (build, good) in [
+            (Build::VirtualDisksOnly, ledger_disk()),
+            (Build::PhysicalDisks, physical_disk()),
+        ] {
+            let change = |it: &mut Facts| it.disk.partitions.as_mut().unwrap().push(member);
+            check_refused(build, &good, change, Reason::PoolMember);
+        }
+    }
+
+    // A usual disk with a GPT: reserved, EFI, basic data and unused.
+    let mut good = ledger_disk();
+    let usual = [
+        0xE3C9E316_0B5C_4DB8_817D_F92DF00215AE,
+        0xC12A7328_F81F_11D2_BA4B_00A0C93EC93B,
+        0xEBD0A0A2_B9E5_4433_87C0_68B6B72699C7,
+        0,
+    ];
+    good.disk.partitions = Ok(usual.map(PartitionType::Gpt).to_vec());
+    assert!(decide(&good).is_ok());
 }
 
 /// The user confirmed a disk that differs in one part of its identity.
@@ -290,6 +331,8 @@ fn first_failed_condition_is_named() {
         assert_eq!(refused.reason, reason);
     };
     expect(|_| {}, Reason::Protected(Place::Windows));
+    let member: Change = |it| it.disk.partitions = Ok(vec![PartitionType::Mbr(0x42)]);
+    expect(member, Reason::PoolMember);
     expect(|it| it.ledger.clear(), Reason::NotInLedger);
     let parent: Change = |it| backing(it)[0].has_parent = Ok(true);
     expect(parent, Reason::DifferencingDisk);
@@ -298,8 +341,8 @@ fn first_failed_condition_is_named() {
     let size = Query::Size;
     let sizes: Change = |it| it.disk.sizes[1] = Ok(1);
     expect(sizes, Reason::Disagreement { query: size });
-    let failed: Change = |it| it.disk.disk_guid = Err(NoAnswer::Failed);
-    expect(failed, unanswered(Query::DiskGuid, NoAnswer::Failed));
+    let failed: Change = |it| it.disk.disk_guid = Err(NoAnswer::TimedOut);
+    expect(failed, unanswered(Query::DiskGuid, NoAnswer::TimedOut));
 }
 
 #[test]

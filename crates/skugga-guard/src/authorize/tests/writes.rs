@@ -3,6 +3,8 @@
 use std::fs;
 use std::sync::Arc;
 
+use skugga_os::PartitionType;
+
 use super::*;
 
 const SECTOR: [u8; 512] = [0xA5; 512];
@@ -56,6 +58,19 @@ fn changed_identity_stops_before_the_first_write() {
         let expected = [Done::OpenedForWriting, Done::TakenOffline];
         assert_eq!(done(&disk), expected, "{what}, after");
     }
+}
+
+#[test]
+fn disk_that_joins_a_pool_is_not_changed() {
+    let images = Images::new();
+    let disk = images.disk(&[]);
+    let mut authorised = authorise(&disk);
+    disk.state().partitions.push(PartitionType::Mbr(0x42));
+    let error = authorised.take_offline().unwrap_err();
+    assert_eq!(reason_of(error), Reason::PoolMember);
+    let error = authorised.write_at(0, &SECTOR).unwrap_err();
+    assert_eq!(reason_of(error), Reason::PoolMember);
+    assert_eq!(done(&disk), [Done::OpenedForWriting]);
 }
 
 #[test]
@@ -185,6 +200,10 @@ fn refused_disk_is_never_opened_for_writing() {
     let unlisted = images.disk(&[]);
     unlisted.state().ledger.clear();
     assert_untouched(&unlisted, FakeComputer::new(&[]), "not in the ledger");
+    let member = images.disk(&[]);
+    let pool = PartitionType::Gpt(0xE75CAF8F_F680_4CEE_AFA3_B001E56EFC2D);
+    member.state().partitions.push(pool);
+    assert_untouched(&member, FakeComputer::new(&[]), "a member of a pool");
     let child = images.disk(&[]);
     child.state().images[0].ancestors = 1;
     assert_untouched(&child, FakeComputer::new(&[]), "a differencing disk");

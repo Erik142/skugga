@@ -87,7 +87,7 @@ type Doubt = fn(&mut State);
 
 /// What can be wrong with a disk that is formatted and has a letter, and what the error says.
 const DOUBTS: [(&str, Doubt); 7] = [
-    ("no", |state| state.answers = vec![Err("no".to_owned())]),
+    ("denied", |state| state.answers = vec![Err("denied".into())]),
     ("one disk was expected", |state| state.disks.clear()),
     ("is disk 0", |state| state.disks[0].1 = 0),
     ("is on [0]", |state| state.volumes[1].1 = vec![0]),

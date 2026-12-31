@@ -2,11 +2,12 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use skugga_os::{BackingImage, DiskDescription, DiskGeometry};
+use skugga_os::{BackingImage, DiskDescription, DiskGeometry, DiskLayout};
 
 use crate::facts::{Answer, BackingFile, BusType, DiskFacts, Facts, NoAnswer, Places};
 use crate::ledger::{Entry, FileIdentity};
@@ -23,7 +24,7 @@ pub(crate) trait Disk: Send + Sync + 'static {
     fn size(&self) -> io::Result<u64>;
     /// The sector size from another query than [`Self::geometry`].
     fn sector_size(&self) -> io::Result<u32>;
-    fn guid(&self) -> io::Result<Option<[u8; 16]>>;
+    fn layout(&self) -> io::Result<DiskLayout>;
     /// Empty if it is no virtual disk.
     fn backing_images(&self) -> io::Result<Vec<BackingImage>>;
     /// The ledger of the computer that has the disk.
@@ -38,21 +39,25 @@ impl Deadline {
         Self(Instant::now() + LIMIT)
     }
 
-    /// Returns `None` if the answer does not come in time. The question then keeps its thread,
-    /// because nothing can stop a call into a driver, and later questions are not asked.
+    /// Fails if the answer does not come in time. The question then keeps its thread, because
+    /// nothing can stop a call into a driver, and later questions are not asked.
     pub(crate) fn ask<T: Send + 'static>(
         &self,
         question: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Answer<T> {
         let left = self.0.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return None;
+            return Err(NoAnswer::TimedOut);
         }
         let (sender, receiver) = mpsc::channel();
         // Sending fails only if nobody waits for the answer any more.
         let answer = move || drop(sender.send(question()));
-        thread::Builder::new().spawn(answer).ok()?;
-        receiver.recv_timeout(left).ok()
+        let started = thread::Builder::new().spawn(answer);
+        started.map_err(|error| NoAnswer::from(&error))?;
+        receiver.recv_timeout(left).map_err(|error| match error {
+            RecvTimeoutError::Timeout => NoAnswer::TimedOut,
+            RecvTimeoutError::Disconnected => NoAnswer::Failed(None),
+        })
     }
 
     /// `asked` is what the query is about.
@@ -62,10 +67,8 @@ impl Deadline {
         query: impl FnOnce(&A) -> io::Result<T> + Send + 'static,
     ) -> Answer<T> {
         let asked = Arc::clone(asked);
-        match self.ask(move || query(&asked)) {
-            Some(Ok(answer)) => Ok(answer),
-            Some(Err(_)) | None => Err(NoAnswer::Failed),
-        }
+        let answer = self.ask(move || query(&asked))?;
+        answer.map_err(|error| NoAnswer::from(&error))
     }
 }
 
@@ -81,10 +84,11 @@ pub(crate) fn collect<D: Disk + ?Sized>(
     let geometry = deadline.query(disk, D::geometry);
     let size = deadline.query(disk, D::size);
     let sector_size = deadline.query(disk, D::sector_size);
-    let disk_guid = deadline.query(disk, D::guid);
+    let layout = deadline.query(disk, D::layout);
     let backing_files = backing_files(disk, deadline);
     let ledger = deadline.query(disk, |disk| Ok(in_one_form(disk.ledger())));
     let described = description.as_ref().map_err(|why| *why);
+    let layout = layout.as_ref().map_err(|why| *why);
     Facts {
         disk: DiskFacts {
             requested,
@@ -94,7 +98,8 @@ pub(crate) fn collect<D: Disk + ?Sized>(
             sector_sizes: [geometry.map(|it| it.sector_size), sector_size],
             serial_number: described.map(|it| it.serial_number.clone()),
             model: described.map(|it| it.model.clone()),
-            disk_guid,
+            disk_guid: layout.map(|it| it.guid),
+            partitions: layout.map(|it| it.partitions.clone()),
             backing_files,
         },
         // A ledger that cannot be read in time allows nothing.

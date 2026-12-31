@@ -1,6 +1,7 @@
 use skugga_os::BackingImage;
 
 use super::*;
+use crate::facts::BusType;
 use crate::places::VolumeName;
 
 const ID: [u8; 16] = [1; 16];
@@ -36,6 +37,10 @@ impl Computer for Fake {
         };
         let number = name.strip_prefix(r"\\?\Volume{").unwrap();
         Ok(vec![number.trim_end_matches('}').parse().unwrap()])
+    }
+
+    fn bus_type(&self, _: u32) -> io::Result<BusType> {
+        Ok(BusType(17))
     }
 
     fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>> {
@@ -108,17 +113,50 @@ fn local_repository_is_on_the_disks_that_its_path_leads_to() {
     let mut fake = Fake {
         // A mount point or a junction on another volume, and a mapped drive.
         links: vec![
-            (r"C:\link\repo", r"\\?\Volume{3}\repo"),
-            (r"D:\repo", r"\\?\Volume{4}\repo"),
+            (r"C:\link\repo", r"\\?\Volume{3}\same"),
+            (r"D:\repo", r"\\?\Volume{4}\same"),
         ],
         ..Fake::default()
     };
     assert_eq!(disks(&fake, r"C:\link\repo"), Some(vec![3]));
     assert_eq!(disks(&fake, r"D:\repo"), Some(vec![4]));
-    assert_eq!(disks(&fake, r"\\?\Volume{5}\repo"), Some(vec![5]));
+    assert_eq!(disks(&fake, r"\\?\Volume{5}\same"), Some(vec![5]));
 
     fake.images = vec![(3, r"\\?\Volume{8}\a.vhdx"), (8, r"\\?\Volume{9}\b.vhdx")];
     assert_eq!(disks(&fake, r"C:\link\repo"), Some(vec![3, 8, 9]));
+}
+
+/// The path may lead to another folder by now than when the repository was opened.
+#[test]
+fn local_folder_without_the_open_repository_is_unknown() {
+    let fake = Fake::default();
+    for folder in ["other", "none", "locked"] {
+        let path = format!(r"\\?\Volume{{5}}\{folder}");
+        assert_eq!(disks(&fake, &path), None, "{path}");
+    }
+}
+
+/// Those are other file systems behind a path like that of a share. They have no shares, so that
+/// this computer has none of the name says nothing.
+#[test]
+fn server_that_is_not_reached_by_smb_is_unknown() {
+    let mut fake = with_shares();
+    for server in [
+        "host@SSL",
+        "host@8080",
+        "host@SSL@8443",
+        "wsl.localhost",
+        "WSL.LocalHost",
+        "wsl.localhost.",
+        "wsl$",
+    ] {
+        for share in ["data", "elsewhere"] {
+            let path = format!(r"\\?\UNC\{server}\{share}\same");
+            fake.links.push(("X:", path.leak()));
+            assert_eq!(disks(&fake, "X:"), None, "{server}, {share}");
+            fake.links.pop();
+        }
+    }
 }
 
 #[test]
@@ -188,6 +226,8 @@ fn server_that_does_not_answer_is_judged_by_the_path_alone() {
         (r"\\gone\data\\same", None),
         (r"\\gone", None),
         (r"\\gone\", None),
+        (r"\\gone@SSL\data\same", None),
+        (r"\\gone@SSL\elsewhere\same", None),
         (r"\\?\gone\same", None),
         (r"\\.\gone\same", None),
     ] {

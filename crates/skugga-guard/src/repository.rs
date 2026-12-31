@@ -13,31 +13,37 @@ pub struct RepositoryPlace {
     /// The id of the repository that is open.
     pub id: [u8; 16],
     /// Reads the id of the repository in a folder. `None` says that there is none, so whatever
-    /// else keeps it from being read must be an error.
+    /// else keeps it from being read must be an error. If [`Self::path`] is on this computer and has
+    /// another id than [`Self::id`], the place of the repository is unknown.
     pub read_id: fn(&Path) -> io::Result<Option<[u8; 16]>>,
 }
 
 impl RepositoryPlace {
     /// Empty if it is on another computer.
     pub(crate) fn disks<C: Computer>(&self, computer: &C) -> io::Result<Vec<u32>> {
-        self.disks_of(computer, &self.path, LEVELS)
+        let name = resolve(computer, &self.path)?;
+        let is_local = OnServer::parse(&name).is_none();
+        if is_local && (self.read_id)(Path::new(&name))? != Some(self.id) {
+            return Err(io::Error::other("not the folder of the open repository"));
+        }
+        self.disks_of(computer, &name, LEVELS)
     }
 
-    /// `levels` is how many shares may still lead to each other.
+    /// `name` is resolved. The caller has compared the id of a folder of this computer. `levels` is
+    /// how many shares may still lead to each other.
     fn disks_of<C: Computer>(
         &self,
         computer: &C,
-        folder: &Path,
+        name: &str,
         levels: usize,
     ) -> io::Result<Vec<u32>> {
         let too_many = || io::Error::other("too many shares that lead to each other");
         let levels = levels.checked_sub(1).ok_or_else(too_many)?;
-        let name = resolve(computer, folder)?;
-        let Some(place) = OnServer::parse(&name) else {
-            return disks_below(computer, &[name]);
+        let Some(place) = OnServer::parse(name) else {
+            return disks_below(computer, &[name.to_owned()]);
         };
         match self.find_here(computer, &place)? {
-            Some(folder) => self.disks_of(computer, &folder, levels),
+            Some(folder) => self.disks_of(computer, &resolve(computer, &folder)?, levels),
             None => Ok(Vec::new()),
         }
     }
@@ -82,7 +88,9 @@ struct OnServer<'a> {
 }
 
 impl<'a> OnServer<'a> {
-    /// Returns `None` for every other path, and for one that Windows would have to simplify first.
+    /// Returns `None` for every other path, for one that Windows would have to simplify first, and
+    /// for a server that is not reached by SMB. The last two name no volume either, so nothing finds
+    /// their disks.
     fn parse(path: &'a str) -> Option<Self> {
         let path = path
             .strip_prefix(r"\\?\UNC\")
@@ -91,10 +99,21 @@ impl<'a> OnServer<'a> {
         if !path.trim_end_matches('\\').split('\\').all(is_name) {
             return None;
         }
-        let (_, path) = path.split_once('\\')?;
+        let (server, path) = path.split_once('\\')?;
+        if !may_be_smb(server) {
+            return None;
+        }
         let (share, below) = path.split_once('\\').unwrap_or((path, ""));
         (!share.is_empty()).then_some(Self { share, below })
     }
+}
+
+/// Whether this can be the name of a computer. `host@SSL` and `host@8080` are servers for WebDAV,
+/// and `wsl$` and `wsl.localhost` are the Linux systems of this computer.
+fn may_be_smb(server: &str) -> bool {
+    let is_plain = |it: char| it.is_ascii_alphanumeric() || matches!(it, '.' | '-' | '_');
+    let name = server.trim_end_matches('.');
+    server.chars().all(is_plain) && !name.eq_ignore_ascii_case("wsl.localhost")
 }
 
 #[cfg(test)]

@@ -1,19 +1,24 @@
 //! What the tests of the guard read from a disk by themselves. Nothing here writes.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::OpenOptionsExt;
 
 use skugga_guard::{Operation, RepositoryPlace};
 
 const MIB: u64 = 1 << 20;
 
-/// A restore of a repository on a disk that the runner had before the test.
+/// A restore of a repository on a disk that the runner had before the test. The folder for
+/// temporary files stands for the repository, and is the only one with its id.
 pub fn restore() -> Operation {
-    Operation::new(RepositoryPlace {
+    const ID: [u8; 16] = [4; 16];
+    Operation::restore(RepositoryPlace {
         path: std::env::temp_dir(),
-        id: [0; 16],
-        read_id: |_| Err(io::ErrorKind::Unsupported.into()),
+        id: ID,
+        read_id: |folder| {
+            let is_same = fs::canonicalize(folder)? == fs::canonicalize(std::env::temp_dir())?;
+            Ok(is_same.then_some(ID))
+        },
     })
 }
 

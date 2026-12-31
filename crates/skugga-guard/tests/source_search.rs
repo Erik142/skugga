@@ -11,7 +11,10 @@ use std::path::Path;
 use std::process::Command;
 
 use allowed::{ALLOWED, Purpose};
-use rules::{APIS, DEVICE_PATHS, Finding, MISSING, PROGRAMS, SECOND_GUARD, WRITE_REQUESTS, search};
+use rules::{
+    ACCESS_MODE, APIS, CMDLETS, CONTROL_CODES, DEVICE_PATHS, DRIVE_PATH, FORMAT_COMMANDS, Finding,
+    MISSING, OFFLINE, PROGRAMS, SECOND_GUARD, START, VERBATIM, WRITE_REQUESTS, search,
+};
 use tempfile::TempDir;
 
 /// Puts each file into a new git repository, searches it and returns what was found.
@@ -51,6 +54,13 @@ impl Sample {
         self.expected.extend(findings);
     }
 
+    /// The same line in a file of each purpose.
+    fn add_for(&mut self, purposes: &[Purpose], line: &str, what: &[&'static str]) {
+        for purpose in purposes {
+            self.add(("rs", Some(*purpose)), line, what);
+        }
+    }
+
     fn assert_reported(mut self) {
         let allowed: Vec<_> = self
             .allowed
@@ -68,66 +78,184 @@ fn add_names_and_paths(sample: &mut Sample) {
         sample.add(("rs", None), &format!("    {api}(path);"), &[api]);
         sample.add(("rs", None), &format!("use windows::{api}W;"), &[api]);
     }
-    for (raw, what) in DEVICE_PATHS {
-        sample.add(("rs", None), &format!("open(r\"{raw}X\")"), &[what]);
-        // As it stands in a string with escapes.
+    for code in CONTROL_CODES {
+        let line = format!("request(file, {code}ANY, &[])");
+        sample.add(("rs", None), &line, &[code]);
+        sample.add(("rs", Some(Purpose::Script)), &line, &[code]);
+        sample.add(("rs", Some(Purpose::Read)), &line, &[]);
+    }
+    let paths = DEVICE_PATHS.map(|(raw, what)| (format!("{raw}X"), what));
+    let drives = ["C:", "d:\\"].map(|drive| (format!("{VERBATIM}{drive}"), DRIVE_PATH));
+    for (raw, what) in paths.into_iter().chain(drives) {
+        // As it stands in a string with escapes, and with the slashes that Windows takes too.
         let escaped = raw.replace('\\', "\\\\");
-        sample.add(("rs", None), &format!("open(\"{escaped}X\")"), &[what]);
+        let slashes = raw.replace('\\', "/");
+        for path in [format!("r\"{raw}\""), escaped, slashes] {
+            sample.add(("rs", None), &format!("open({path})"), &[what]);
+        }
+    }
+    // A folder of a drive or a server, as Windows names it, and an address.
+    for text in [format!("{VERBATIM}UNC"), "https://x/?/c:".to_owned()] {
+        sample.add(("rs", None), &format!("open(r\"{text}\")"), &[]);
     }
 }
 
 fn add_write_requests(sample: &mut Sample) {
-    for request in WRITE_REQUESTS {
-        for purpose in [Purpose::Read, Purpose::RefusalTest] {
-            sample.add(("rs", Some(purpose)), &format!("x.{request};"), &[request]);
-        }
-        // Only those two purposes promise not to write.
-        sample.add(("rs", None), &format!("x.{request};"), &[]);
-        sample.add(
-            ("rs", Some(Purpose::Harness)),
-            &format!("x.{request};"),
-            &[],
-        );
+    let mut lines: Vec<_> = WRITE_REQUESTS
+        .iter()
+        .map(|&request| (format!("x({request});"), vec![request]))
+        .collect();
+    let [.., allow, call, _] = WRITE_REQUESTS;
+    lines.push((format!("options.{allow};"), vec![allow, call]));
+    for access in ["1 | 2", "FILE_READ_DATA | ALL", "access", "", "0 | 2"] {
+        let line = format!("options.{ACCESS_MODE}{access}).open(path)");
+        lines.push((line, vec![ACCESS_MODE]));
+    }
+    lines.push((format!("options.{ACCESS_MODE}"), vec![ACCESS_MODE]));
+    let second = format!("a.{ACCESS_MODE}0); b.{ACCESS_MODE}2);");
+    lines.push((second, vec![ACCESS_MODE]));
+
+    let promises = [
+        Purpose::Read,
+        Purpose::RefusalTest,
+        Purpose::Offline,
+        Purpose::Script,
+    ];
+    for (line, what) in &lines {
+        sample.add_for(&promises, line, what);
+        // The others do not promise not to write.
+        sample.add(("rs", None), line, &[]);
+        sample.add(("rs", Some(Purpose::Harness)), line, &[]);
+    }
+    for access in ["0", "FILE_READ_DATA"] {
+        let line = format!("options.{ACCESS_MODE}{access}).open(path)");
+        sample.add(("rs", Some(Purpose::Read)), &line, &[]);
     }
 }
 
+fn add_offline(sample: &mut Sample) {
+    let [take, set] = OFFLINE;
+    let code = format!("{}DISK_{set}", CONTROL_CODES[0]);
+    for (line, what) in [
+        (format!("disk::{take}(&file)?;"), take),
+        (format!("use skugga_os::offline::{take};"), take),
+        (format!("size_of::<{set}>()"), set),
+        (format!("request(disk, {code}, &input)"), set),
+    ] {
+        let others = [Purpose::Read, Purpose::RefusalTest, Purpose::Harness];
+        sample.add_for(&others, &line, &[what]);
+        sample.add(("rs", Some(Purpose::Offline)), &line, &[]);
+    }
+    let call = format!("{take}(&file)");
+    sample.add(("rs", None), &call, &[take]);
+    // There is one such file at most.
+    sample.add(("rs", Some(Purpose::Guard)), &call, &[]);
+    // Of a disk that the guard authorised.
+    for line in [
+        format!("disk.{take}().unwrap();"),
+        format!("fn {take}(&self) -> io::Result<()>;"),
+        format!("pub fn {take}(&mut self) {{"),
+    ] {
+        sample.add(("rs", None), &line, &[]);
+    }
+}
+
+/// The purposes of a file that names programs without a report.
+const HARNESS: [Purpose; 2] = [Purpose::Harness, Purpose::Script];
+
 fn add_programs(sample: &mut Sample) {
     for program in PROGRAMS {
-        for line in [
+        let command = [
             format!("run(\"{program}\")"),
             format!("run(\"{program} /x\")"),
             format!("run(r\"C:\\Windows\\{program}.exe\")"),
             format!("join(\"{}.EXE\")", program.to_uppercase()),
-        ] {
-            sample.add(("rs", None), &line, &[program]);
-            sample.add(("rs", Some(Purpose::Read)), &line, &[program]);
-            sample.add(("rs", Some(Purpose::Harness)), &line, &[]);
+        ];
+        // Not where a command starts, which is found only by the whole word.
+        let inside = [
+            format!("run(\"cmd /c {program} /x\")"),
+            format!("run(\"sudo {program}\")"),
+            format!("run(\"Start-Process {program} -Wait\")"),
+            format!("Err(\"not closed: {program} is underway\")"),
+            format!("let x = {program}.run();"),
+        ];
+        for line in &command {
+            sample.add(("rs", Some(Purpose::Mention)), line, &[program]);
         }
-        sample.add(("yml", None), &format!("  run: {program} /x"), &[program]);
+        for line in command.iter().chain(&inside) {
+            sample.add(("rs", None), line, &[program]);
+            sample.add(("rs", Some(Purpose::Read)), line, &[program]);
+            sample.add_for(&HARNESS, line, &[]);
+        }
+        for line in [
+            format!("  run: {program} /x"),
+            format!("  run: cmd /c {program} /x"),
+            format!("        sudo {program}"),
+        ] {
+            sample.add(("yml", None), &line, &[program]);
+        }
         sample.add(("cmd", None), &format!("cd x && {program} /x"), &[program]);
         sample.add(("ps1", None), &format!("{program} -x"), &[program]);
     }
-    let format = rules::FORMAT_COMMAND;
-    sample.add(("rs", None), &format!("{format};"), &[format]);
-    sample.add(("rs", Some(Purpose::Harness)), &format!("{format};"), &[]);
+}
+
+fn add_other_commands(sample: &mut Sample) {
+    for format in FORMAT_COMMANDS {
+        let line = format!("system.{format};");
+        sample.add(("rs", None), &line, &[format]);
+        sample.add(("rs", Some(Purpose::Mention)), &line, &[format]);
+        sample.add(("rs", Some(Purpose::Harness)), &line, &[]);
+    }
+    for cmdlet in CMDLETS {
+        // Any verb, and any case.
+        let verb = if cmdlet.starts_with('-') {
+            "Remove"
+        } else {
+            ""
+        };
+        let command = format!("{verb}{cmdlet}");
+        for line in [
+            format!("\"$disk | {command} -Confirm:$false\""),
+            format!("  run: {}", command.to_lowercase()),
+            format!("{command}AccessPath"),
+        ] {
+            sample.add(("rs", None), &line, &[cmdlet]);
+            sample.add(("yml", Some(Purpose::Mention)), &line, &[cmdlet]);
+            sample.add(("rs", Some(Purpose::Read)), &line, &[cmdlet]);
+            sample.add_for(&HARNESS, &line, &[]);
+        }
+    }
+    // The text of a script is started in another file.
+    let start = format!("{START}(program)");
+    sample.add(("rs", Some(Purpose::Script)), &start, &[START]);
+    sample.add(("rs", Some(Purpose::Harness)), &start, &[]);
 }
 
 /// Mentions that are not a use.
 fn add_mentions(sample: &mut Sample) {
-    let [check, part] = [PROGRAMS[4], PROGRAMS[0]];
+    let [check, part] = [PROGRAMS[5], PROGRAMS[0]];
     for line in [
         format!("//! one that {check} has changed"),
-        format!("// \"{check} /f\""),
-        format!("Err(\"not closed: {check} is marked as underway\")"),
-        format!("(\"{check}, both\", \"{check} underway\")"),
-        format!("\"{check} is marked\""),
-        format!("join(\"{part}.log\"); let {part} = {part}.run();"),
+        format!("    // \"{check} /f\""),
+        format!("/// {}", CMDLETS[0]),
+        format!("my_{part}(); {part}s(); {part}2"),
+        format!("x {} y {}", CMDLETS[4], CMDLETS[5]),
     ] {
         sample.add(("rs", None), &line, &[]);
     }
-    sample.add(("md", None), &format!("{}(x) `{part} /s`", APIS[0]), &[]);
+    for line in [
+        format!("Err(\"not closed: {check} is marked as underway\")"),
+        format!("(\"{check}, both\", \"{check} underway\")"),
+        format!("\"{check} is marked\""),
+        format!("        shell: {}", PROGRAMS[8]),
+    ] {
+        sample.add(("rs", Some(Purpose::Mention)), &line, &[]);
+    }
+    let api = format!("{}(x)", APIS[0]);
+    sample.add(("rs", Some(Purpose::Mention)), &api, &[APIS[0]]);
+    sample.add(("md", None), &format!("{api} `{part} /s`"), &[]);
     sample.add(("rs", None), &format!("{}MappingW(x)", APIS[0]), &[]);
-    sample.add(("rs", Some(Purpose::Read)), &format!("{}(x)", APIS[3]), &[]);
+    sample.add(("rs", Some(Purpose::Read)), &format!("{}(x)", APIS[4]), &[]);
 }
 
 /// Write-guard AC-14.
@@ -139,7 +267,9 @@ fn source_search_finds_violations() {
     let mut sample = Sample::default();
     add_names_and_paths(&mut sample);
     add_write_requests(&mut sample);
+    add_offline(&mut sample);
     add_programs(&mut sample);
+    add_other_commands(&mut sample);
     add_mentions(&mut sample);
     sample.assert_reported();
 }

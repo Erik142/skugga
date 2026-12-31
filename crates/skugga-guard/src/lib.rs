@@ -13,6 +13,10 @@ mod collect;
     allow(dead_code, reason = "only Windows has disks to decide about")
 )]
 mod decide;
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(dead_code, reason = "only Windows has disks to decide about")
+)]
 mod facts;
 pub mod ledger;
 #[cfg(any(windows, test))]
@@ -25,9 +29,7 @@ mod windows;
 
 #[cfg(windows)]
 pub use authorize::{AuthorisedDisk, Error, authorize, check};
-pub use facts::{
-    Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
-};
+pub use facts::{Answer, BusType, Identity, NoAnswer, Places};
 #[cfg(windows)]
 pub use places::{Operation, system_places};
 pub use refused::{GuardRefused, Place, Query, Reason};

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(any(windows, test))]
+mod drive;
+#[cfg(any(windows, test))]
 mod file_id;
 #[cfg(windows)]
 mod windows;
@@ -19,7 +21,7 @@ pub use file_id::FileId;
 #[cfg(windows)]
 pub use windows::{
     Volume, allocated_size, change_time, create_admin_file, create_admin_folder, disk, file_id,
-    final_path, link_count, page_files, program_data, rights, set_sparse, shared_folder,
+    final_path, link_count, offline, page_files, program_data, rights, set_sparse, shared_folder,
     system_partition, volume, volume_disks, volume_path, windows_folder,
 };
 
@@ -37,6 +39,22 @@ pub struct DiskDescription {
 pub struct DiskGeometry {
     pub size: u64,
     pub sector_size: u32,
+}
+
+/// The partition table of a disk. A disk without one has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiskLayout {
+    /// The disk GUID as it is in memory. Only a disk with a GPT has one.
+    pub guid: Option<[u8; 16]>,
+    /// Also those of unused entries.
+    pub partitions: Vec<PartitionType>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionType {
+    /// The GUID as a number with the same digits as its text.
+    Gpt(u128),
+    Mbr(u8),
 }
 
 /// A file with content of a virtual disk.

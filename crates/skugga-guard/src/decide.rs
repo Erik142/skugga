@@ -1,5 +1,7 @@
 //! The decision. It does no input or output, so that every rule is tested on every system.
 
+use skugga_os::PartitionType;
+
 use crate::facts::{
     Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
 };
@@ -28,8 +30,9 @@ impl Grant {
     /// Refuses the disk unless new answers about it are complete, and give the same identity.
     pub fn expect_same(&self, disk: &DiskFacts) -> Result<(), GuardRefused> {
         let reason = match Known::from_answers(disk) {
-            Ok(known) if known.identity == self.identity => return Ok(()),
-            Ok(_) => Reason::IdentityChanged,
+            Ok(known) if known.identity != self.identity => Reason::IdentityChanged,
+            Ok(known) if known.is_pool_member => Reason::PoolMember,
+            Ok(_) => return Ok(()),
             Err(reason) => reason,
         };
         let disk = self.disk;
@@ -83,7 +86,22 @@ struct Known {
     model: Option<String>,
     /// Whether any of the backing files has a parent.
     has_parent: bool,
+    /// Whether a partition belongs to a storage pool or to a dynamic disk. A volume on one can lie
+    /// on this disk too, and Windows does not name it as a disk of a volume in a pool.
+    is_pool_member: bool,
 }
+
+/// The partitions of Storage Spaces, of the Logical Disk Manager, which makes dynamic disks, and
+/// the types that stand for both in an MBR.
+const POOL_PARTITIONS: [PartitionType; 7] = [
+    PartitionType::Gpt(0xE75CAF8F_F680_4CEE_AFA3_B001E56EFC2D),
+    PartitionType::Gpt(0xE7ADDCB4_DC34_4539_9A76_EBBD07BE6F7E),
+    PartitionType::Gpt(0x5808C8AA_7E8F_42E0_85D2_E1E90434CFB3),
+    PartitionType::Gpt(0xAF9B60A0_1431_4F62_BC68_3311714A69AD),
+    PartitionType::Mbr(0xE7),
+    PartitionType::Mbr(0xD7),
+    PartitionType::Mbr(0x42),
+];
 
 impl Known {
     fn from_answers(disk: &DiskFacts) -> Result<Self, Reason> {
@@ -97,6 +115,7 @@ impl Known {
         let serial_number = answer(&disk.serial_number, Query::SerialNumber)?;
         let model = answer(&disk.model, Query::Model)?;
         let disk_guid = answer(&disk.disk_guid, Query::DiskGuid)?;
+        let partitions = answer(&disk.partitions, Query::Partitions)?;
         let (backing_files, has_parent) = known_backing_files(disk)?;
 
         agree(&number, &disk.requested, Query::DiskNumber)?;
@@ -115,6 +134,7 @@ impl Known {
             },
             model,
             has_parent,
+            is_pool_member: partitions.iter().any(|it| POOL_PARTITIONS.contains(it)),
         })
     }
 }
@@ -167,7 +187,7 @@ fn check_virtual_disk(known: &Known, facts: &Facts) -> Result<(), Reason> {
     if !facts.ledger.contains(backing_file) {
         return Err(Reason::NotInLedger);
     }
-    check_places(facts)
+    check_places(known, facts)
 }
 
 /// BR-03, after what the program was built for.
@@ -175,7 +195,7 @@ fn check_physical_disk(known: &Known, facts: &Facts) -> Result<(), Reason> {
     if answer(&facts.marker, Query::Marker)? {
         return Err(Reason::Marker);
     }
-    check_places(facts)?;
+    check_places(known, facts)?;
     let Some(Confirmed { typed, identity }) = &facts.confirmed else {
         return Err(Reason::NotConfirmed);
     };
@@ -189,7 +209,11 @@ fn check_physical_disk(known: &Known, facts: &Facts) -> Result<(), Reason> {
 }
 
 /// BR-02.
-fn check_places(facts: &Facts) -> Result<(), Reason> {
+fn check_places(known: &Known, facts: &Facts) -> Result<(), Reason> {
+    // Whatever is on the pool may be protected.
+    if known.is_pool_member {
+        return Err(Reason::PoolMember);
+    }
     let Places {
         windows,
         boot,

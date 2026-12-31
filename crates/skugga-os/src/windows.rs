@@ -1,8 +1,10 @@
 //! What Windows tells about an open file. Every call here works on a handle that the caller
 //! opened; none opens anything itself.
 
+mod control;
 pub mod disk;
 mod folder;
+pub mod offline;
 mod places;
 mod security;
 mod share;
@@ -116,13 +118,17 @@ pub fn volume(file: &File) -> io::Result<Volume> {
     Ok(Volume::OtherLocal)
 }
 
-/// Only a network file system answers this query.
 fn is_remote(file: &File) -> io::Result<bool> {
+    Ok(remote_protocol(file)?.is_some())
+}
+
+/// The `WNNC_NET_*` number of a network file system. Only one answers this query.
+fn remote_protocol(file: &File) -> io::Result<Option<u32>> {
     // SAFETY: `FileRemoteProtocolInfo` fills in a `FILE_REMOTE_PROTOCOL_INFO`, which consists of
     // integers and unions of them.
     match unsafe { query::<FILE_REMOTE_PROTOCOL_INFO>(file, FileRemoteProtocolInfo) } {
-        Ok(_) => Ok(true),
-        Err(error) if is_unknown_query(&error) => Ok(false),
+        Ok(info) => Ok(Some(info.Protocol)),
+        Err(error) if is_unknown_query(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }

@@ -49,7 +49,7 @@ fn new_repository(path: &Path) -> Id {
 fn request(disk: u32, path: &Path, id: Id) -> Result<AuthorisedDisk, Error> {
     let path = path.to_owned();
     let place = RepositoryPlace { path, id, read_id };
-    authorize(disk, &Operation::new(place))
+    authorize(disk, &Operation::restore(place))
 }
 
 fn assert_refused(disk: u32, path: &Path, id: Id) {

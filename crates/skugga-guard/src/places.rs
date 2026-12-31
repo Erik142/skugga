@@ -9,7 +9,7 @@ use std::sync::Arc;
 use skugga_os::BackingImage;
 
 use crate::collect::Deadline;
-use crate::facts::Places;
+use crate::facts::{BusType, Places};
 use crate::repository::RepositoryPlace;
 
 /// How many disks may lie inside each other. Windows itself allows fewer, so only a wrong answer
@@ -20,22 +20,24 @@ pub(crate) const LEVELS: usize = 8;
 #[derive(Debug, Clone)]
 pub struct Operation {
     repository: RepositoryPlace,
-    sources: Vec<u32>,
+    source: Option<u32>,
 }
 
 impl Operation {
-    pub const fn new(repository: RepositoryPlace) -> Self {
+    /// Reads only the repository.
+    pub const fn restore(repository: RepositoryPlace) -> Self {
         Self {
             repository,
-            sources: Vec::new(),
+            source: None,
         }
     }
 
-    /// Adds a disk that is read, which a clone does. A restore reads only the repository.
-    #[must_use]
-    pub fn with_source(mut self, disk: u32) -> Self {
-        self.sources.push(disk);
-        self
+    /// Also reads the disk with the number `source`.
+    pub const fn clone(repository: RepositoryPlace, source: u32) -> Self {
+        Self {
+            repository,
+            source: Some(source),
+        }
     }
 }
 
@@ -50,11 +52,12 @@ pub(crate) trait Computer: Send + Sync + 'static {
     fn page_files(&self) -> io::Result<Vec<String>>;
     /// The numbers of the disks that hold a part of the volume.
     fn disks_of(&self, volume: &VolumeName) -> io::Result<Vec<u32>>;
+    fn bus_type(&self, disk: u32) -> io::Result<BusType>;
     /// The files with the content of a disk. Empty if it is no virtual disk.
     fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>>;
     /// Where a folder really is, with every link, mount point and mapped drive resolved: a path
-    /// that starts with its volume, or with `\\?\UNC\` and a server. Fails with
-    /// [`io::ErrorKind::HostUnreachable`] if there is no such server or share.
+    /// that starts with its volume, or with `\\?\UNC\` and a server that is reached by SMB. Fails
+    /// with [`io::ErrorKind::HostUnreachable`] if there is no such server or share.
     fn final_path(&self, folder: &Path) -> io::Result<String>;
     /// The folder that this computer shares under this name. `None` if it has no such share.
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>>;
@@ -99,13 +102,10 @@ pub(crate) fn find<C: Computer>(
         source: Ok(Vec::new()),
     };
     if let Some(operation) = operation.cloned() {
-        let Operation {
-            repository,
-            sources,
-        } = operation;
-        let sources = BTreeSet::from_iter(sources);
+        let Operation { repository, source } = operation;
+        let source = BTreeSet::from_iter(source);
         places.repository = deadline.query(&computer, move |it| repository.disks(it));
-        places.source = deadline.query(&computer, move |it| with_outer_disks(it, sources));
+        places.source = deadline.query(&computer, move |it| with_outer_disks(it, source));
     }
     places
 }
@@ -143,10 +143,14 @@ fn disks_with<C: Computer>(computer: &C, files: &[String]) -> io::Result<BTreeSe
     Ok(found)
 }
 
-/// The files with the content of the virtual ones of these disks.
+/// The files with the content of the virtual ones of these disks. Fails for a disk of a storage
+/// pool, because Windows does not say here which disks the pool is made of.
 fn files_of<C: Computer>(computer: &C, disks: &BTreeSet<u32>) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for disk in disks {
+        if computer.bus_type(*disk)? == BusType::STORAGE_SPACES {
+            return Err(io::Error::other("a disk of a storage pool"));
+        }
         for image in computer.backing_images(*disk)? {
             let path = image.path.into_os_string().into_string();
             files.push(path.map_err(|_| io::ErrorKind::InvalidData)?);

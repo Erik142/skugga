@@ -7,30 +7,52 @@ use std::process::Command;
 
 use crate::allowed::Purpose;
 
-pub const APIS: [&str; 6] = [
+pub const APIS: [&str; 8] = [
     concat!("Create", "File"),
     concat!("Create", "File2"),
     concat!("NtCreate", "File"),
+    concat!("NtOpen", "File"),
     concat!("DeviceIo", "Control"),
     concat!("CreateVirtual", "Disk"),
+    concat!("OpenVirtual", "Disk"),
     concat!("AttachVirtual", "Disk"),
 ];
 
+/// How the name of every control code starts. One function sends them all, so whoever uses it is
+/// found by the code.
+pub const CONTROL_CODES: [&str; 2] = [concat!("IOCTL", "_"), concat!("FSCTL", "_")];
+
 /// The text as it stands in a raw string, and what is reported for it. It is also looked for with
-/// each backslash escaped.
-pub const DEVICE_PATHS: [(&str, &str); 4] = [
+/// each backslash escaped, and with slashes instead.
+pub const DEVICE_PATHS: [(&str, &str); 5] = [
     (concat!(r"\\", r".\"), "device path"),
     (concat!(r"\\", r"?\Volume"), "volume path"),
+    (concat!(r"\\", r"?\Harddisk"), "partition path"),
     (concat!("GLOBAL", "ROOT"), "object manager path"),
     (concat!("Physical", "Drive"), "disk name"),
 ];
 
-pub const WRITE_REQUESTS: [&str; 5] = [
+/// Reported for this start of a path with a drive letter and a colon after it.
+pub const DRIVE_PATH: &str = "drive path";
+pub const VERBATIM: &str = concat!(r"\\", r"?\");
+
+pub const WRITE_REQUESTS: [&str; 6] = [
     concat!("GENERIC_", "WRITE"),
     concat!("GENERIC_", "ALL"),
     concat!("FILE_WRITE", "_DATA"),
     concat!("write", "(true)"),
+    concat!(".write", "("),
     concat!("append", "(true)"),
+];
+
+/// What a file that only reads may ask for with this call, as it stands between the parentheses.
+pub const ACCESS_MODE: &str = concat!("access", "_mode(");
+const HARMLESS_ACCESS: [&str; 2] = ["0", "FILE_READ_DATA"];
+
+/// What takes a disk offline: the function, and what it sends to Windows.
+pub const OFFLINE: [&str; 2] = [
+    concat!("take", "_offline"),
+    concat!("SET_DISK", "_ATTRIBUTES"),
 ];
 
 /// The programs of BR-06.
@@ -46,9 +68,26 @@ pub const PROGRAMS: [&str; 9] = [
     concat!("pw", "sh"),
 ];
 
-pub const FORMAT_COMMAND: &str = concat!("Command::new(\"", "format\")");
+/// The word alone has too many meanings.
+pub const FORMAT_COMMANDS: [&str; 2] = [
+    concat!("Command::new(\"", "format\")"),
+    concat!("join(\"", "format\")"),
+];
 
-/// A program name before one of these words is the subject of a message, not a command line.
+/// Commands of PowerShell that change a disk. One that starts with a dash has any verb before it.
+pub const CMDLETS: [&str; 6] = [
+    concat!("Clear", "-Disk"),
+    concat!("Initialize", "-Disk"),
+    concat!("Set", "-Disk"),
+    concat!("Format", "-Volume"),
+    concat!("-Parti", "tion"),
+    concat!("-Disk", "Image"),
+];
+
+pub const START: &str = concat!("Command", "::new");
+
+/// In a file that only mentions programs, a name before one of these words is the subject of a
+/// message, not a command line.
 const STATEMENT_WORDS: [&str; 2] = ["is", "underway"];
 
 pub const SECOND_GUARD: &str = "second guard file";
@@ -121,50 +160,132 @@ fn check_list(files: &[String], allowed: &[(&str, Purpose)]) -> Vec<Finding> {
 }
 
 fn check_line(file: &str, purpose: Option<Purpose>, line: &str) -> Vec<&'static str> {
+    use Purpose::{Guard, Harness, Mention, Offline, Read, RefusalTest, Script};
+
     let mut found = Vec::new();
-    if purpose.is_none() {
+    if matches!(purpose, None | Some(Mention | Script)) {
         found.extend(APIS.into_iter().filter(|api| names_api(line, api)));
-        let lower = line.to_ascii_lowercase();
-        let paths = DEVICE_PATHS.into_iter();
-        let paths = paths.filter(|(text, _)| names_path(&lower, text));
-        found.extend(paths.map(|(_, what)| what));
+        let codes = CONTROL_CODES.into_iter();
+        found.extend(codes.filter(|code| line.contains(code)));
     }
-    if matches!(purpose, Some(Purpose::Read | Purpose::RefusalTest)) {
-        let requests = WRITE_REQUESTS.into_iter();
-        found.extend(requests.filter(|request| line.contains(request)));
+    if matches!(purpose, None | Some(Mention)) {
+        found.extend(device_paths(line));
     }
-    if purpose != Some(Purpose::Harness) {
-        let comment = file.ends_with(".rs") && line.trim_start().starts_with("//");
-        let programs = PROGRAMS.into_iter();
-        found.extend(programs.filter(|program| !comment && runs_program(line, program)));
-        found.extend(line.contains(FORMAT_COMMAND).then_some(FORMAT_COMMAND));
+    if matches!(purpose, Some(Read | RefusalTest | Offline | Script)) {
+        found.extend(write_requests(line));
+    }
+    if !matches!(purpose, Some(Guard | Offline)) {
+        let names = OFFLINE.into_iter();
+        found.extend(names.filter(|name| takes_offline(line, name)));
+    }
+    if purpose == Some(Script) && line.contains(START) {
+        found.push(START);
+    }
+    let is_comment = file.ends_with(".rs") && line.trim_start().starts_with("//");
+    if !matches!(purpose, Some(Harness | Script)) && !is_comment {
+        found.extend(commands(line, purpose == Some(Mention)));
     }
     found
 }
 
-/// Whether `line` has `api` as a whole name, also in its `A` or `W` form.
-fn names_api(line: &str, api: &str) -> bool {
-    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    line.match_indices(api).any(|(at, _)| {
-        let rest = &line[at + api.len()..];
-        let rest = rest.strip_prefix(['A', 'W']).unwrap_or(rest);
-        !line[..at].ends_with(is_name) && !rest.starts_with(is_name)
+fn device_paths(line: &str) -> Vec<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let paths = DEVICE_PATHS.into_iter();
+    let mut found: Vec<_> = paths
+        .filter(|(text, _)| after_path(&lower, text).next().is_some())
+        .map(|(_, what)| what)
+        .collect();
+    let has_letter = |rest: &str| matches!(rest.as_bytes(), [b'a'..=b'z', b':', ..]);
+    if after_path(&lower, VERBATIM).any(has_letter) {
+        found.push(DRIVE_PATH);
+    }
+    found
+}
+
+fn write_requests(line: &str) -> Vec<&'static str> {
+    let requests = WRITE_REQUESTS.into_iter();
+    let mut found: Vec<_> = requests.filter(|request| line.contains(request)).collect();
+    // One whose end is on another line is reported too.
+    let is_harmless = |argument: &str| {
+        let argument = argument
+            .split_once(')')
+            .map(|(argument, _)| argument.trim());
+        argument.is_some_and(|argument| HARMLESS_ACCESS.contains(&argument))
+    };
+    if !line.split(ACCESS_MODE).skip(1).all(is_harmless) {
+        found.push(ACCESS_MODE);
+    }
+    found
+}
+
+/// The programs and commands that `line` names. If it only mentions programs, one is reported only
+/// where a command line can start.
+fn commands(line: &str, only_mentions: bool) -> Vec<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let is_named = |program: &&str| match only_mentions {
+        true => runs_program(&lower, program),
+        false => has_word(&lower, program),
+    };
+    let mut found: Vec<_> = PROGRAMS.into_iter().filter(is_named).collect();
+    found.extend(FORMAT_COMMANDS.into_iter().filter(|it| line.contains(it)));
+    let cmdlets = CMDLETS.into_iter();
+    found.extend(cmdlets.filter(|cmdlet| names_cmdlet(&lower, &cmdlet.to_ascii_lowercase())));
+    found
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn has_word(line: &str, word: &str) -> bool {
+    line.match_indices(word).any(|(at, _)| {
+        !line[..at].ends_with(is_word) && !line[at + word.len()..].starts_with(is_word)
     })
 }
 
-/// Whether the lower-case `line` has `text`, raw or escaped. Windows does not distinguish case.
-fn names_path(line: &str, text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    line.contains(&text) || line.contains(&text.replace('\\', "\\\\"))
+/// Whether the lower-case `line` has the command. More can follow its name, as in the command for
+/// the access path of a partition.
+fn names_cmdlet(line: &str, cmdlet: &str) -> bool {
+    let has_verb = |before: &str| before.ends_with(|c: char| c.is_ascii_alphabetic());
+    line.match_indices(cmdlet)
+        .any(|(at, _)| has_verb(&line[..at]) == cmdlet.starts_with('-'))
 }
 
-/// Whether `line` has text that is the name of `program` or starts with it as a command, or a path
-/// that ends in it.
+/// Whether `line` has `name`, except as a method. Only a disk that the guard authorised has a
+/// method of this name.
+fn takes_offline(line: &str, name: &str) -> bool {
+    line.match_indices(name).any(|(at, _)| {
+        let rest = &line[at + name.len()..];
+        let is_method = rest.starts_with("(&self") || rest.starts_with("(&mut self");
+        !line[..at].ends_with('.') && !is_method
+    })
+}
+
+/// Whether `line` has `api` as a whole name, also in its `A` or `W` form.
+fn names_api(line: &str, api: &str) -> bool {
+    line.match_indices(api).any(|(at, _)| {
+        let rest = &line[at + api.len()..];
+        let rest = rest.strip_prefix(['A', 'W']).unwrap_or(rest);
+        !line[..at].ends_with(is_word) && !rest.starts_with(is_word)
+    })
+}
+
+/// What follows `text` in the lower-case `line`, wherever it is: raw, escaped or with slashes.
+/// Windows does not distinguish case.
+fn after_path<'a>(line: &'a str, text: &str) -> impl Iterator<Item = &'a str> {
+    let text = text.to_ascii_lowercase();
+    let forms = [text.replace('\\', "\\\\"), text.replace('\\', "/"), text];
+    forms.into_iter().flat_map(move |form| {
+        let ends = line.match_indices(&form).map(|(at, _)| at + form.len());
+        ends.map(|end| &line[end..]).collect::<Vec<_>>()
+    })
+}
+
+/// Whether the lower-case `line` has text that is the name of `program` or starts with it as a
+/// command, or a path that ends in it.
 fn runs_program(line: &str, program: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower
-        .match_indices(program)
-        .any(|(at, _)| starts_command(&lower[..at]) && ends_name(&lower[at + program.len()..]))
+    line.match_indices(program)
+        .any(|(at, _)| starts_command(&line[..at]) && ends_name(&line[at + program.len()..]))
 }
 
 /// Whether a command or the last part of a path can start after `before`: in quotes, in a path, or

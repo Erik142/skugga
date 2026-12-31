@@ -54,7 +54,12 @@ fn system_places_equal_those_of_windows() {
     assert_eq!(known(places.windows), windows);
     assert_eq!(known(places.boot), boot);
     let page_files = numbers(&ask(Query::PageFileDisks), "");
-    assert_eq!(known(places.page_files), page_files);
+    let found = known(places.page_files);
+    println!("page files: guard {found:?}, Windows {page_files:?}");
+    // The runner has one. Two empty answers would show nothing.
+    assert!(!page_files.is_empty(), "Windows reports no page file");
+    assert!(!found.is_empty(), "the guard finds no page file");
+    assert_eq!(found, page_files);
 }
 
 #[test]

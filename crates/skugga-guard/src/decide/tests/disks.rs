@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use skugga_os::PartitionType;
+
 use crate::facts::{BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, Places, Typed};
 use crate::ledger::{Entry, FileIdentity};
 
@@ -36,6 +38,8 @@ pub fn ledger_disk() -> Facts {
             serial_number: Ok(None),
             model: Ok(Some("Virtual Disk".to_owned())),
             disk_guid: Ok(None),
+            // For NTFS.
+            partitions: Ok(vec![PartitionType::Mbr(7), PartitionType::Mbr(0)]),
             backing_files: Ok(vec![backing_file(entry("/images/a.vhdx", 1))]),
         },
         ledger: vec![entry("/images/b.vhdx", 2), entry("/images/a.vhdx", 1)],

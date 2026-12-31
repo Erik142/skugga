@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,8 @@ const LIMIT: Duration = Duration::from_secs(5);
 fn decide_without_others(disk: &Fake, computer: FakeComputer) -> Result<Grant, Error> {
     let disk = disk.clone();
     let decision = Decision::new(NUMBER, computer, None);
-    decision
-        .examine(move || disk.open())
-        .map(|(_, grant)| grant)
+    let opened = decision.open(move || disk.open())?;
+    decision.examine(opened).map(|(_, grant)| grant)
 }
 
 fn decide_for(
@@ -32,12 +32,20 @@ fn decide_for(
     decision.authorise(move || first.open(), move || second.open_for_writing())
 }
 
-fn restore() -> Operation {
-    Operation::new(RepositoryPlace {
+const REPOSITORY: &str = r"E:\repository";
+
+/// The repository is the only one of the fake computer.
+fn repository() -> RepositoryPlace {
+    const ID: [u8; 16] = [4; 16];
+    RepositoryPlace {
         path: "repository".into(),
-        id: [0; 16],
-        read_id: |_| Ok(None),
-    })
+        id: ID,
+        read_id: |folder| Ok((folder == Path::new(REPOSITORY)).then_some(ID)),
+    }
+}
+
+fn restore() -> Operation {
+    Operation::restore(repository())
 }
 
 fn request(disk: &Fake) -> Error {
@@ -61,13 +69,23 @@ fn reason_of(error: Error) -> Reason {
 }
 
 const fn failed(query: Query) -> Reason {
-    let why = NoAnswer::Failed;
+    let why = NoAnswer::Failed(None);
     Reason::Unanswered { query, why }
 }
 
 const fn unknown(place: Place) -> Reason {
-    let why = NoAnswer::Failed;
+    let why = NoAnswer::Failed(None);
     Reason::PlaceUnknown { place, why }
+}
+
+/// The same refusal, for a question that was not answered in time.
+fn timed_out(reason: Reason) -> Reason {
+    let why = NoAnswer::TimedOut;
+    match reason {
+        Reason::Unanswered { query, .. } => Reason::Unanswered { query, why },
+        Reason::PlaceUnknown { place, .. } => Reason::PlaceUnknown { place, why },
+        other => panic!("{other:?}"),
+    }
 }
 
 /// What is refused if this question has no answer.
@@ -78,7 +96,7 @@ const REFUSALS: [(Ask, Reason); 12] = [
     (Ask::Geometry, failed(Query::Size)),
     (Ask::Size, failed(Query::Size)),
     (Ask::SectorSize, failed(Query::SectorSize)),
-    (Ask::Guid, failed(Query::DiskGuid)),
+    (Ask::Layout, failed(Query::DiskGuid)),
     (Ask::BackingImages, failed(Query::BackingFile)),
     (Ask::Windows, unknown(Place::Windows)),
     (Ask::Boot, unknown(Place::Boot)),
@@ -114,12 +132,12 @@ fn disk_with_the_repository_or_the_source_is_protected() {
         decide_for(&images.disk(&[]), computer, &operation)
     };
     assert_eq!(decide(3, restore()).unwrap().number(), NUMBER);
-    let other_source = restore().with_source(NUMBER + 1);
-    assert_eq!(decide(3, other_source).unwrap().number(), NUMBER);
+    let clone = |source| Operation::clone(repository(), source);
+    assert_eq!(decide(3, clone(NUMBER + 1)).unwrap().number(), NUMBER);
 
     let error = decide(NUMBER, restore()).unwrap_err();
     assert_eq!(reason_of(error), Reason::Protected(Place::Repository));
-    let error = decide(3, restore().with_source(NUMBER)).unwrap_err();
+    let error = decide(3, clone(NUMBER)).unwrap_err();
     assert_eq!(reason_of(error), Reason::Protected(Place::Source));
 }
 
@@ -138,6 +156,24 @@ fn refused_access_names_administrator_rights() {
     let is_expected = matches!(error, Error::Target { disk: NUMBER, .. });
     assert!(is_expected, "{error:?}");
     assert!(error.to_string().contains("administrator rights"));
+}
+
+/// Another program can have the disk open for itself, for example.
+#[test]
+fn disk_that_cannot_be_opened_for_writing_has_an_error_of_its_own() {
+    let images = Images::new();
+    let request = |trouble| request(&images.disk(&[(Ask::OpenForWriting, trouble)]));
+
+    for trouble in [Trouble::Fails(ErrorKind::Other), Trouble::Takes(LIMIT * 4)] {
+        let error = request(trouble);
+        let is_expected = matches!(error, Error::OpenForWriting { disk: NUMBER, .. });
+        assert!(is_expected, "{trouble:?}: {error:?}");
+    }
+    // These say the same as before the decision.
+    let error = request(Trouble::Fails(ErrorKind::PermissionDenied));
+    assert!(matches!(error, Error::Target { .. }), "{error:?}");
+    let error = request(Trouble::Fails(ErrorKind::NotFound));
+    assert!(matches!(error, Error::InvalidArgument { .. }), "{error:?}");
 }
 
 #[test]
@@ -161,12 +197,12 @@ fn query_that_takes_too_long_is_named_in_time() {
     // Neither of these is too long alone.
     let half = Trouble::Takes(LIMIT * 3 / 5);
     let mut cases = REFUSALS
-        .map(|(ask, reason)| (vec![(ask, long)], reason))
+        .map(|(ask, reason)| (vec![(ask, long)], timed_out(reason)))
         .to_vec();
     cases.push((vec![(Ask::Ledger, long)], Reason::NotInLedger));
     cases.push((
         vec![(Ask::Number, half), (Ask::Size, half)],
-        failed(Query::Size),
+        timed_out(failed(Query::Size)),
     ));
 
     // At the same time, because each takes as long as the limit.

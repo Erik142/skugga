@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use skugga_os::{BackingImage, DiskDescription, DiskGeometry};
+use skugga_os::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, PartitionType};
 use tempfile::TempDir;
 
 use super::super::WritableDisk;
 use crate::collect::Disk;
+use crate::facts::BusType;
 use crate::ledger::{Entry, FileIdentity};
 use crate::places::{Computer, VolumeName};
 
@@ -21,12 +22,13 @@ pub const NUMBER: u32 = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     Open,
+    OpenForWriting,
     Number,
     Description,
     Geometry,
     Size,
     SectorSize,
-    Guid,
+    Layout,
     BackingImages,
     Ledger,
     Windows,
@@ -58,6 +60,7 @@ pub struct State {
     pub size: u64,
     pub serial_number: Option<String>,
     pub guid: Option<[u8; 16]>,
+    pub partitions: Vec<PartitionType>,
     pub images: Vec<BackingImage>,
     pub ledger: Vec<Entry>,
     pub done: Vec<Done>,
@@ -79,6 +82,7 @@ impl Fake {
     }
 
     pub fn open_for_writing(self) -> io::Result<Self> {
+        self.answer(Ask::OpenForWriting, ())?;
         self.state().done.push(Done::OpenedForWriting);
         Ok(self)
     }
@@ -133,9 +137,11 @@ impl Disk for Fake {
         self.answer(Ask::SectorSize, 512)
     }
 
-    fn guid(&self) -> io::Result<Option<[u8; 16]>> {
+    fn layout(&self) -> io::Result<DiskLayout> {
         let guid = self.state().guid;
-        self.answer(Ask::Guid, guid)
+        let partitions = self.state().partitions.clone();
+        let layout = DiskLayout { guid, partitions };
+        self.answer(Ask::Layout, layout)
     }
 
     fn backing_images(&self) -> io::Result<Vec<BackingImage>> {
@@ -209,6 +215,10 @@ impl Computer for FakeComputer {
         Ok(vec![place.unwrap().2])
     }
 
+    fn bus_type(&self, _: u32) -> io::Result<BusType> {
+        Ok(BusType(17))
+    }
+
     fn backing_images(&self, _: u32) -> io::Result<Vec<BackingImage>> {
         Ok(Vec::new())
     }
@@ -247,6 +257,7 @@ impl Images {
             size: 1 << 26,
             serial_number: None,
             guid: None,
+            partitions: Vec::new(),
             images: vec![BackingImage {
                 path: path.clone(),
                 ancestors: 0,

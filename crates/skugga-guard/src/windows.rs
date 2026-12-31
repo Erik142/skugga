@@ -5,10 +5,11 @@ use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
-use skugga_os::{BackingImage, DiskDescription, DiskGeometry, disk};
+use skugga_os::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, disk, offline};
 
 use crate::authorize::WritableDisk;
 use crate::collect::Disk;
+use crate::facts::BusType;
 use crate::ledger::{self, Entry};
 use crate::places::{Computer, VolumeName};
 
@@ -50,7 +51,9 @@ fn tell_missing_server(error: io::Error) -> io::Error {
     const ERROR_BAD_NETPATH: i32 = 53;
     const ERROR_BAD_NET_NAME: i32 = 67;
     match error.raw_os_error() {
-        Some(ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME) => ErrorKind::HostUnreachable.into(),
+        Some(ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME) => {
+            io::Error::new(ErrorKind::HostUnreachable, error)
+        }
         _ => error,
     }
 }
@@ -76,8 +79,8 @@ impl Disk for OpenDisk {
         disk::sector_size(&self.0)
     }
 
-    fn guid(&self) -> io::Result<Option<[u8; 16]>> {
-        disk::guid(&self.0)
+    fn layout(&self) -> io::Result<DiskLayout> {
+        disk::layout(&self.0)
     }
 
     fn backing_images(&self) -> io::Result<Vec<BackingImage>> {
@@ -91,7 +94,7 @@ impl Disk for OpenDisk {
 
 impl WritableDisk for OpenDisk {
     fn take_offline(&self) -> io::Result<()> {
-        disk::take_offline(&self.0)
+        offline::take_offline(&self.0)
     }
 
     fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
@@ -123,6 +126,11 @@ impl Computer for ThisComputer {
             VolumeName::Below(path) => open(&skugga_os::volume_path(path)?),
         };
         skugga_os::volume_disks(&volume?)
+    }
+
+    fn bus_type(&self, disk: u32) -> io::Result<BusType> {
+        let description = disk::description(&OpenDisk::new(disk)?.0)?;
+        Ok(BusType(description.bus_type))
     }
 
     fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>> {
