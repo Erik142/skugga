@@ -228,9 +228,9 @@ fn a_running_volume_says_which_clusters_it_uses() {
 #[test]
 fn the_computer_has_a_name_and_an_administrator() {
     let name = skugga_os::computer_name().unwrap();
-    // This is the older name, which has at most 15 characters, all in upper case.
+    // This is the older name, which has at most 15 characters. Its case is not fixed.
     let short = std::env::var("COMPUTERNAME").unwrap();
     println!("{name}, {short}");
-    assert!(name.to_uppercase().starts_with(&short), "{name}, {short}");
+    assert!(name.to_uppercase().starts_with(&short.to_uppercase()), "{name}, {short}");
     assert!(skugga_os::is_administrator().unwrap());
 }

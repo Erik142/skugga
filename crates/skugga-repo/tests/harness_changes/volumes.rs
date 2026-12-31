@@ -50,7 +50,7 @@ fn check_volumes(image: &Vhdx, sector_size: u32, volumes: &[NewVolume]) {
     let physical = skugga_os::disk::physical_sector_size(&handle).unwrap();
     let layout = skugga_os::disk::layout(&handle).unwrap();
     println!("disk {number}: {geometry:?}, physical {physical}, {layout:?}");
-    assert_eq!((geometry.sector_size, physical), (sector_size, 4096));
+    assert_eq!((geometry.sector_size, physical), (sector_size, sector_size));
     assert!(layout.guid.is_some(), "no GPT");
 
     let roots = disk.roots();

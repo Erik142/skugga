@@ -14,12 +14,9 @@ use windows_sys::Win32::Storage::Vhd::{
     VIRTUAL_STORAGE_TYPE, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
 
-/// Of the physical sectors, as most disks of today have them.
-const PHYSICAL: u32 = 4096;
-
 /// Makes an empty VHDX file for a disk of `size` bytes. The file grows with what is written to the
-/// disk. `sector_size` is that of the logical sectors, 512 or 4096. Fails if something has this
-/// path. The file gets the rights that its folder passes on.
+/// disk. `sector_size` is that of the logical and of the physical sectors, 512 or 4096: Windows
+/// formats no cluster that is smaller than a physical sector. Fails if something has this path. The file gets the rights that its folder passes on.
 pub fn create_image(path: &Path, size: u64, sector_size: u32) -> io::Result<()> {
     if path.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -71,7 +68,7 @@ fn parameters(size: u64, sector_size: u32) -> CREATE_VIRTUAL_DISK_PARAMETERS {
             Version2: CREATE_VIRTUAL_DISK_PARAMETERS_0_1 {
                 MaximumSize: size,
                 SectorSizeInBytes: sector_size,
-                PhysicalSectorSizeInBytes: PHYSICAL,
+                PhysicalSectorSizeInBytes: sector_size,
                 ..Default::default()
             },
         },
