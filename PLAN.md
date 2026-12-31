@@ -2526,7 +2526,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_skeleton`
 - Gate: host [P]
 
-#### T-86 — Decide each partition before the snapshot          [ ] todo
+#### T-86 — Decide each partition before the snapshot          [x] done
 - Type: slice
 - Requirements: FR-03, FR-04, FR-20, BR-01, BR-05, input `--exclude`
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track A
