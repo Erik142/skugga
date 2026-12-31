@@ -132,14 +132,17 @@ impl BlockSource for FailingAt {
 /// Has the content of another image after a number of reads, and then says that it changed.
 pub struct Replaced {
     images: [MemorySource; 2],
-    reads_left: AtomicUsize,
+    /// How many reads get the first image.
+    unchanged_reads: usize,
+    reads: AtomicUsize,
 }
 
 impl Replaced {
     pub fn new(images: [Vec<u8>; 2], reads: usize) -> Self {
         Self {
             images: images.map(MemorySource::new),
-            reads_left: AtomicUsize::new(reads),
+            unchanged_reads: reads,
+            reads: AtomicUsize::new(0),
         }
     }
 }
@@ -150,14 +153,13 @@ impl BlockSource for Replaced {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let count_down = |left: usize| left.checked_sub(1);
-        let order = Ordering::SeqCst;
-        let is_left = self.reads_left.fetch_update(order, order, count_down);
-        self.images[usize::from(is_left.is_err())].read_at(offset, buf)
+        let earlier_reads = self.reads.fetch_add(1, Ordering::SeqCst);
+        let is_replaced = earlier_reads >= self.unchanged_reads;
+        self.images[usize::from(is_replaced)].read_at(offset, buf)
     }
 
     fn check_unchanged(&self) -> io::Result<()> {
-        if self.reads_left.load(Ordering::SeqCst) == 0 {
+        if self.reads.load(Ordering::SeqCst) >= self.unchanged_reads {
             return Err(io::Error::other("changed"));
         }
         Ok(())
