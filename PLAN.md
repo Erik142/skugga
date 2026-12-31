@@ -2511,7 +2511,7 @@ Push points (Q-L):
 
 ### Tasks
 
-#### T-85 — Portable walking skeleton: back up one data volume of a fake disk          [ ] todo
+#### T-85 — Portable walking skeleton: back up one data volume of a fake disk          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-15, FR-22, FR-23; seam of the spec
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -2600,7 +2600,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-format`; `cargo +nightly fuzz run fuzz_manifest -- -max_total_time=1800`
 - Gate: host [P]
 
-#### T-91 — C++ shim for VSS and the BitLocker state          [ ] todo
+#### T-91 — C++ shim for VSS and the BitLocker state          [ ] built, runner pending
 - Type: enabling (T-92, T-96)
 - Requirements: FR-08, FR-09, FR-11, FR-20
 - Agent: cpp-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -2882,3 +2882,4 @@ Push points (Q-L):
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2026-12-31: plan created, T-85 to T-106, all todo.
 - 2026-12-31: Gate B passed, user approved Q-K, Q-L and the default answers to Q-N to Q-Q. Q-M (mingw-w64) not asked, not installed.
+- 2026-12-31: T-85 done (a627416), T-91 built (79647e3), MSVC build pending P1. Merged gate green.
