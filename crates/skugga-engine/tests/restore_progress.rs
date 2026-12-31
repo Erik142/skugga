@@ -14,6 +14,9 @@ mod hooked;
 #[path = "support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[path = "support/layout.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod layout;
 #[path = "support/ntfs_builder.rs"]
 mod ntfs_builder;
 #[path = "support/ntfs_image.rs"]
@@ -24,20 +27,27 @@ mod ntfs_image;
 mod ntfs_partition;
 #[path = "support/ntfs_volume.rs"]
 mod ntfs_volume;
+#[path = "support/watched.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod watched;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use backup_run::{new_repository, run};
-use hooked::open_hooked;
+use hooked::{HookedTarget, open_hooked};
 use images::{Image, SECTOR, noise};
+use layout::Layout;
 use ntfs_partition::NtfsPartition;
 use skugga_engine::backup::Control;
 use skugga_engine::progress::{Phase, Progress};
 use skugga_engine::restore::restore;
 use skugga_engine::source::MemorySource;
 use skugga_engine::target_file::{Existing, TargetFile};
+use skugga_format::header::ObjectId;
+use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use tempfile::TempDir;
 
@@ -155,4 +165,69 @@ fn progress_total_is_the_size_of_all_stored_partitions() {
             assert_eq!(events.last().unwrap().1, last);
         }
     }
+}
+
+/// 20 partitions, and so two windows. Each has chunks of all kinds.
+fn all_kinds() -> Image {
+    let content = |seed| [&noise(seed, CHUNK)[..], &[0; CHUNK], &noise(1, CHUNK)].concat();
+    let partitions = (0..20).map(|number| match number {
+        3 | 18 => (BASIC_DATA, NTFS.build(Vec::new(), &[]).bytes),
+        _ => (OTHER, content(number + 2)),
+    });
+    Image::with_types(SECTOR, &partitions.collect::<Vec<_>>())
+}
+
+/// The events of writing a backup, each with the number of chunks written before it.
+fn write_events(root: &Path, repository: &Repository, id: &ObjectId) -> Vec<(usize, Progress)> {
+    let targets = TempDir::new().unwrap();
+    let path = targets.path().join("restored.img");
+    let target = TargetFile::open(&path, root, Existing::Refuse).unwrap();
+    let written = Cell::new(0);
+    let mut target = HookedTarget::new(target, |operations| {
+        // The first operation prepares the target, and the last one before this may be a chunk.
+        written.set(operations);
+        // Events come at most every 100 ms.
+        thread::sleep(Duration::from_millis(20));
+    });
+    let events = RefCell::new(Vec::new());
+    let progress = |progress: Progress| events.borrow_mut().push((written.get(), progress));
+    let control = Control {
+        progress: &progress,
+        cancel: &CancelToken::default(),
+    };
+    restore(repository, id, &mut target, &control).unwrap();
+    let mut events = events.into_inner();
+    events.retain(|it| it.1.phase == Phase::Write);
+    events
+}
+
+/// Unused chunks of a window count when it starts, all others when they are written.
+#[test]
+fn progress_counts_only_what_was_written() {
+    let (root, repository) = new_repository(CHUNK);
+    let backup = run(&MemorySource::new(all_kinds().bytes), &repository).unwrap();
+    let layout = Layout::of(&repository, &backup.backup_id);
+    let data = layout.data.iter().map(|it| (it.window, it.place));
+    let mut chunks: Vec<_> = layout.zeros.iter().copied().chain(data).collect();
+    // Within a window, the zero chunks come first.
+    chunks.sort_by_key(|it| it.0);
+    let unused = |last| {
+        let started = layout.unused.iter().filter(move |it| it.0 <= last);
+        started.map(|it| it.1.len()).sum::<u64>()
+    };
+    assert!(0 < unused(0) && unused(0) < unused(1));
+
+    let events = write_events(root.path(), &repository, &backup.backup_id);
+
+    assert!(events.len() > 5, "{events:?}");
+    assert!(events.is_sorted_by_key(|it| it.1.done), "{events:?}");
+    for (written, progress) in &events {
+        // The last event follows the flush.
+        let written = chunks.len().min(*written);
+        let window = chunks.get(written).map_or(1, |next| next.0);
+        let max = chunks[..written].iter().map(|it| it.1.len()).sum::<u64>() + unused(window);
+        assert!(progress.done <= max, "{progress:?}, {max}");
+    }
+    let last = events.last().unwrap().1;
+    assert_eq!(last.done, last.total);
 }

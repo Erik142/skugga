@@ -8,15 +8,22 @@ mod backup_content;
 #[allow(dead_code, reason = "shared with other tests")]
 mod backup_run;
 #[path = "support/forged.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
 mod forged;
 #[path = "../../skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
+#[path = "support/layout.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod layout;
 #[path = "support/restore_run.rs"]
 mod restore_run;
 #[path = "support/restored_image.rs"]
 mod restored_image;
+#[path = "support/watched.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod watched;
 
 use std::fs;
 use std::io;
@@ -25,6 +32,7 @@ use std::path::{Path, PathBuf};
 use backup_run::{new_repository, run};
 use forged::{FORGED, forge_chunk, forge_copy, store};
 use images::{Image, SECTOR, noise};
+use layout::Layout;
 use restore_run::{restore_quietly, restore_to};
 use restored_image::{Held, assert_same_image, expected};
 use skugga_engine::Error;
@@ -252,10 +260,8 @@ fn chunk_of_another_length_is_never_written() {
     for (slot, len) in [(0, CHUNK - SECTOR), (1, 2 * SECTOR), (1, 4 * SECTOR)] {
         let case = format!("chunk {slot} with {len} bytes");
         let image = Image::new(&[content.clone(), noise(2, CHUNK)]);
-        let start = image.partitions[0].start;
-        let mut expected = vec![0; image.bytes.len()];
-        // What precedes the chunk was written before.
-        expected[start..][..slot * CHUNK].copy_from_slice(&content[..slot * CHUNK]);
+        let wrong = image.partitions[0].start + slot * CHUNK;
+        let source = image.bytes.clone();
         let (directory, repository) = new_repository(CHUNK);
         let backup = run(&MemorySource::new(image.bytes), &repository).unwrap();
         let (root, original) = (directory.path(), &backup.backup_id);
@@ -264,6 +270,11 @@ fn chunk_of_another_length_is_never_written() {
         // The checks in advance believe an index that says that the length is right.
         let chunk_len = CHUNK.min(content.len() - slot * CHUNK);
         forge_copy(root, &repository, blob, chunk_len as u32);
+        // The chunks before it in the packs are written before the restore stops.
+        let layout = Layout::of(&repository, &FORGED);
+        let mut data = layout.data.iter();
+        let written = data.position(|it| it.place.start == wrong as u64).unwrap();
+        let expected = layout.image_of_first(&source, written);
         let targets = TempDir::new().unwrap();
         let path = targets.path().join("restored.img");
 
@@ -330,6 +341,11 @@ fn tables_are_written_last() {
 
     restore_quietly(&repository, &backup.backup_id, &mut target).unwrap();
 
+    // The order of the chunks is that of the pack.
+    target.0[1..3].sort_by_key(|operation| match operation {
+        Operation::Write(offset) => *offset,
+        other => panic!("{other:?}"),
+    });
     let operations = [
         Operation::Prepare(len),
         Operation::Write(start),

@@ -14,6 +14,9 @@ mod fault_target;
 mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
+#[path = "support/layout.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod layout;
 #[path = "support/overwritten.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod overwritten;
@@ -25,11 +28,15 @@ mod restored_image;
 mod stored_backup;
 #[path = "support/tables.rs"]
 mod tables;
+#[path = "support/watched.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod watched;
 
 use std::fs;
 use std::io::ErrorKind;
 
 use fault_target::{FaultTarget, Operation};
+use layout::Layout;
 use overwritten::{Overwritten, State};
 use restored_image::assert_same_image;
 use skugga_engine::Error;
@@ -168,10 +175,11 @@ fn corrupt_chunk_is_never_written() {
     };
     let path = root.join(pack.name.to_string());
     let intact = fs::read(&path).unwrap();
-    // Chunks of the first partition. The second one is zero.
-    let start = 35 * images::SECTOR;
-    for (chunk, written) in [(0, 0), (2, 2), (3, 3)] {
-        let content = &image[start + chunk * CHUNK..][..CHUNK];
+    // The chunks before the damaged one in the pack are written before the restore stops.
+    let layout = Layout::of(&scenario.backup.repository, &scenario.backup.id);
+    assert_eq!(layout.data.len(), 4);
+    for (chunk, placed) in layout.data.iter().enumerate() {
+        let content = &image[placed.place.bytes()];
         // It does not compress, so the pack holds it as it is.
         let found = intact.windows(CHUNK).position(|bytes| bytes == content);
         let mut damaged = intact.clone();
@@ -185,9 +193,7 @@ fn corrupt_chunk_is_never_written() {
             matches!(cause, Error::Corrupt { object, .. } if object == pack.name),
             "chunk {chunk}: {cause:?}"
         );
-        let mut expected = vec![0; image.len()];
-        let content = start..start + written * CHUNK;
-        expected[content.clone()].copy_from_slice(&image[content]);
+        let expected = layout.image_of_first(image, chunk);
         let case = format!("chunk {chunk}");
         assert_same_image(&fs::read(&scenario.path).unwrap(), &expected, &case);
         scenario.assert_no_table(&case);

@@ -23,7 +23,8 @@ mod synthetic;
 
 use std::io;
 use std::path::Path;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use backup_run::{new_repository, run};
 use counting_alloc::{live_bytes, peak_bytes, reset_peak};
@@ -41,6 +42,9 @@ struct Counting {
     written: u64,
 }
 
+/// How long the first write takes. Meanwhile, everything that can be read ahead is.
+const STALL: Duration = Duration::from_secs(2);
+
 impl BlockTarget for Counting {
     fn expect_outside(&self, _: &Path) -> Result<(), Error> {
         Ok(())
@@ -51,6 +55,9 @@ impl BlockTarget for Counting {
     }
 
     fn write_at(&mut self, _: u64, bytes: &[u8]) -> io::Result<()> {
+        if self.written == 0 {
+            thread::sleep(STALL);
+        }
         self.written += bytes.len() as u64;
         Ok(())
     }
@@ -66,10 +73,18 @@ impl BlockTarget for Counting {
 
 #[test]
 fn restore_memory_is_bounded() {
-    for chunk_size in [256 << 10, 4 << 20] {
-        let case = format!("{} KiB chunks", chunk_size >> 10);
+    let sources = [
+        ("noise", Synthetic::new()),
+        ("compressible", Synthetic::compressible()),
+    ];
+    let chunk_sizes = [64 << 10, 256 << 10, 4 << 20];
+    let cases = sources
+        .iter()
+        .flat_map(|source| chunk_sizes.map(|size| (source, size)));
+    for ((name, source), chunk_size) in cases {
+        let case = format!("{name}, {} KiB chunks", chunk_size >> 10);
         let (_directory, repository) = new_repository(chunk_size);
-        let backup = run(&Synthetic::new(), &repository).unwrap();
+        let backup = run(source, &repository).unwrap();
         let chunks = CONTENT_LEN as usize / chunk_size;
         assert_eq!(backup.new_chunks, chunks as u64, "{case}: not distinct");
         let mut target = Counting::default();

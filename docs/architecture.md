@@ -100,7 +100,7 @@ Details that are easy to miss:
 1. Open the target without changing it, lock it against other restores (section 9), and take the shared readers lock, which keeps packs from being removed until the end.
 2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`. After these checks, which can take long, the readers lock is checked (section 7); if it is lost, the restore returns `Storage` with the target unchanged.
 3. Flush the directory, and an existing file too, so that a file system that cannot flush is refused before anything changes. Discard the old content or create the file, then set its length. After creating it, its directory is flushed again. On Windows, the file is marked sparse before its length is set.
-4. Write the data chunks, each only after its content matched its id, and the zero chunks. Flush.
+4. Write the data chunks, each only after its content matched its id, and the zero chunks. Flush. For each part of the disk that is planned together (section 5), the zero chunks come first, then the data chunks in the order in which the packs hold them, not in disk order. A chunk that could not be read together with its neighbours, or is damaged, is read once more alone, with all copies of its blob. The first failure in this order ends the restore.
 5. Write the backup table, flush, write the primary table, flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
 
 Up to the end of step 2, any failure or cancel leaves the target as it was, so a damaged backup never costs an existing file. After that, a failure is reported as `IncompleteTarget` (section 6), and the file stays: the tool never deletes a target. Until step 5 it has no valid table. An interruption between the two table writes can leave a valid backup table, but no primary one. Once step 5 has begun, a cancel has no effect. Repeating the restore with overwriting completes it.
@@ -137,10 +137,32 @@ Backup of an image file of 6 GiB with 256 KiB chunks and 10 workers, median and 
 
 Apple M1 Max (32 GiB, macOS 27.2.1), image and repository on the internal SSD, 2026-12-31. The image holds program files. The source was read past the page cache (`F_NOCACHE`, read-ahead off). Not measured: Windows, and a repository on a mechanical disk, where writing can be what limits a first backup.
 
+A restore has its own threads, because a repository on a hard disk is slow to seek and everything else is fast:
+
+```
+reader (1) -> decoders (at most 4) -> calling thread -> BlockTarget
+              zstd, check of the id    in the order of the requests
+```
+
+- It plans 16 region maps at a time (4 GiB of the disk with 256 KiB chunks), so the plan stays small whatever the size of the disk. The data chunks of these are sorted by pack and position. The calling thread reads the maps after everything planned before was written.
+- One read spans at most 4 MiB, with gaps of at most 1 MiB, and at most 16 MiB once decoded. A chunk that is needed several times is read once for each plan.
+- What is read ahead takes at most 128 MiB, counted as the bytes read and those decoded from them.
+- Only the calling thread uses the target and the progress sink, so `BlockTarget::write_at` can stay `&mut self`. More readers or writers were measured and gained nothing.
+- The calling thread counts the chunks that it wrote. Without all of them there are no partition tables, also if a thread panicked.
+
+Restore of an image of 2 GiB, mean and range of 3 runs:
+
+| Backup | One chunk at a time (90d3d7e) | In the order of the packs |
+|---|---|---|
+| First backup | 38.6 s (38.4 to 38.9) | 13.1 s (12.7 to 13.4) |
+| After 30 incremental runs | 44.4 s (44.1 to 45.0) | 19.5 s (19.3 to 19.6) |
+
+Windows PC with 16 threads, repository on a SATA hard disk, target image on an SSD, nothing cached, 2026-12-31. Only reading all packs takes 12.1 s and 18.9 s, so the hard disk is still the limit. Not measured: a repository on an SSD, and a disk as the target.
+
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
+- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.

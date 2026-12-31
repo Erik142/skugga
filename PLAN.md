@@ -2089,3 +2089,20 @@ started: 2026-12-31 | finished: 2026-12-31 | size: feature | difficulty: D3
 dispatches: 4 (requirements-engineer:opus/high, requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) and a second look of the code-reviewer | self-implemented tasks: 4
 gate reds: lints only | escalations: none | review findings: 0 blockers / 2 majors / 5 minor, all fixed
 spec rounds: 1 | tokens: n/a
+
+## Restore in the order of the packs
+
+Spec: [restore-in-pack-order](reqs/restore-in-pack-order.md), approved 2026-12-31. Branch `feature/restore-in-pack-order`. Gates: fmt, clippy, tests, MSRV check as in CI.
+
+- [x] Repository: first copy of a blob, joined reads of an open pack. Difficulty: D2
+- [x] Requests of a window (AC-04). Difficulty: D2
+- [x] Threads, order, single reads, limits (AC-01 to AC-03, AC-05 to AC-19). Difficulty: D3
+- [x] architecture.md. Difficulty: D1
+- [x] The old restore in the benchmark, then P-01 on the PC with the hard disk: 2.9 times faster for the fresh backup, 2.3 times for the scattered one. Difficulty: D1
+
+### Metrics
+
+size: feature | difficulty: D3
+dispatches: 4 (requirements-engineer:opus/high, requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) | self-implemented tasks: 4
+gate reds: 0 | escalations: none | review findings: 0 blockers / 0 major / 13 minor or lower
+spec rounds: 1 | tokens: n/a
