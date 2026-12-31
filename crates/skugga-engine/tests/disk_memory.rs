@@ -174,6 +174,10 @@ impl SnapshotSession for Session {
         Ok(Box::new(Device(Arc::clone(&self.0))))
     }
 
+    fn expect_present(&mut self, _: &Volume) -> Result<(), HResult> {
+        Ok(())
+    }
+
     fn complete(&mut self) -> Result<(), HResult> {
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! The steps of a snapshot, in their order, and what is tried again.
 
+use std::io;
 use std::mem;
 use std::time::{Duration, Instant};
 
@@ -156,6 +157,29 @@ impl SnapshotSet<'_> {
             });
         }
         Ok(Part { device, volume })
+    }
+
+    /// Windows can remove a snapshot by itself, and what was read from it cannot be trusted then
+    /// (vss-backup FR-14). `volumes` are those of the request.
+    pub(super) fn expect_present(&mut self, volumes: &[Volume]) -> Result<(), Error> {
+        volumes
+            .iter()
+            .try_for_each(|volume| self.expect_one_present(volume))
+    }
+
+    fn expect_one_present(&mut self, volume: &Volume) -> Result<(), Error> {
+        let name = volume.clone();
+        let ask = move |it: &mut dyn SnapshotSession| it.expect_present(&name);
+        match self.step(SnapshotStage::StillExists, ask) {
+            Err(Error::Snapshot {
+                code: HResult::SNAPSHOT_NOT_FOUND,
+                ..
+            }) => Err(Error::Source {
+                offset: volume.offset,
+                source: io::Error::new(io::ErrorKind::NotFound, "the snapshot is gone"),
+            }),
+            result => result,
+        }
     }
 
     pub(super) fn complete(&mut self) -> Result<(), Error> {

@@ -60,7 +60,7 @@ const VOLUME: NtfsPartition = NtfsPartition {
     flags: 0,
 };
 /// All steps of a backup in which nothing goes wrong.
-const STEPS: [SnapshotStage; 10] = [
+const STEPS: [SnapshotStage; 11] = [
     SnapshotStage::Initialize,
     SnapshotStage::GatherMetadata,
     SnapshotStage::StartSet,
@@ -70,6 +70,7 @@ const STEPS: [SnapshotStage; 10] = [
     SnapshotStage::Create,
     SnapshotStage::WriterStatus,
     SnapshotStage::Open,
+    SnapshotStage::StillExists,
     SnapshotStage::Complete,
 ];
 const RELEASED: Event = Event::Released { open_devices: 0 };
@@ -205,7 +206,7 @@ fn each_failed_stage_releases_the_snapshot() {
     }
 
     // The start of the set, the creation, and the last step.
-    for number in [2, 6, 9] {
+    for number in [2, 6, 10] {
         let mut fixture = Fixture::new();
         let clock = fixture.clock.clone();
         fixture.on_step_number(number, move || {

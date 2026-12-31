@@ -54,6 +54,19 @@ pub enum Event {
     },
 }
 
+/// A read of a snapshot, as the device saw it.
+#[derive(Debug, Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "only some tests that share this file look at them"
+)]
+pub struct Read {
+    pub offset: u64,
+    pub len: usize,
+    /// Of the buffer in memory.
+    pub address: usize,
+}
+
 pub type Alter = Arc<dyn Fn(&mut BitmapPiece) -> io::Result<()> + Send + Sync>;
 
 /// What the fake Windows answers about the volume in a snapshot, whatever the snapshot holds.
@@ -115,6 +128,7 @@ pub struct FakeSnapshots {
     /// The position in a snapshot from which on reads fail.
     pub unreadable_from: Option<u64>,
     pub record: Arc<Mutex<Vec<Event>>>,
+    pub reads: Arc<Mutex<Vec<Read>>>,
 }
 
 impl FakeSnapshots {
@@ -133,6 +147,7 @@ impl SnapshotProvider for FakeSnapshots {
             failed_writers: Arc::clone(&self.failed_writers),
             unreadable_from: self.unreadable_from,
             record: Arc::clone(&self.record),
+            reads: Arc::clone(&self.reads),
             added: Vec::new(),
             devices: Arc::default(),
         })
@@ -147,6 +162,7 @@ struct FakeSession {
     failed_writers: Arc<Mutex<VecDeque<Vec<FailedWriter>>>>,
     unreadable_from: Option<u64>,
     record: Arc<Mutex<Vec<Event>>>,
+    reads: Arc<Mutex<Vec<Read>>>,
     /// Names of the volumes in the set.
     added: Vec<String>,
     /// Each open device has a copy.
@@ -205,7 +221,14 @@ impl SnapshotSession for FakeSession {
             answers: find(&self.answers, &volume.name),
             unreadable_from: self.unreadable_from.unwrap_or(u64::MAX),
             _open: Arc::clone(&self.devices),
+            record: Arc::clone(&self.record),
+            reads: Arc::clone(&self.reads),
         }))
+    }
+
+    fn expect_present(&mut self, volume: &Volume) -> Result<(), HResult> {
+        assert!(self.added.contains(&volume.name), "{volume:?}");
+        self.step(SnapshotStage::StillExists)
     }
 
     fn complete(&mut self) -> Result<(), HResult> {
@@ -233,6 +256,8 @@ struct FakeDevice {
     answers: Answers,
     unreadable_from: u64,
     _open: Arc<()>,
+    record: Arc<Mutex<Vec<Event>>>,
+    reads: Arc<Mutex<Vec<Read>>>,
 }
 
 impl SnapshotDevice for FakeDevice {
@@ -241,6 +266,20 @@ impl SnapshotDevice for FakeDevice {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.reads.lock().unwrap().push(Read {
+            offset,
+            len: buf.len(),
+            address: buf.as_ptr().addr(),
+        });
+        // Nothing is read after the backup has checked that the snapshot is still there.
+        let check = Event::Step(SnapshotStage::StillExists);
+        let record = self.record.lock().unwrap();
+        let mut session = record
+            .iter()
+            .rev()
+            .take_while(|it| !matches!(it, Event::Released { .. }));
+        assert!(!session.any(|it| *it == check));
+        drop(record);
         if offset + buf.len() as u64 > self.unreadable_from {
             return Err(io::ErrorKind::TimedOut.into());
         }

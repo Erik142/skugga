@@ -58,7 +58,7 @@ const VOLUME: NtfsPartition = NtfsPartition {
     tail: SECTOR,
     flags: 0,
 };
-const STAGES: [SnapshotStage; 10] = [
+const STAGES: [SnapshotStage; 11] = [
     SnapshotStage::Initialize,
     SnapshotStage::GatherMetadata,
     SnapshotStage::StartSet,
@@ -68,6 +68,7 @@ const STAGES: [SnapshotStage; 10] = [
     SnapshotStage::Create,
     SnapshotStage::WriterStatus,
     SnapshotStage::Open,
+    SnapshotStage::StillExists,
     SnapshotStage::Complete,
 ];
 

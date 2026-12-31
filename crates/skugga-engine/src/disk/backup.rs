@@ -1,9 +1,11 @@
 //! The backup of a disk.
 
+use std::io;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
-use skugga_format::manifest::SourceKind;
+use skugga_format::gpt::SectorSize;
+use skugga_format::manifest::{RawExtent, SourceKind};
 use skugga_repo::Repository;
 
 use super::plan::{Treatment, decide, decrypted, plan, stored};
@@ -14,6 +16,7 @@ use crate::Error;
 use crate::backup::{Accepted, Control, backup_info};
 use crate::layout::DiskLayout;
 use crate::report::{Report, Warning};
+use crate::source::{BlockSource, read_range};
 
 /// Larger ones are not believed.
 const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
@@ -53,11 +56,7 @@ impl DiskBackup<'_> {
             SourceKind::Disk,
             &description.computer_name,
         )?;
-        let tables = SnapshotSource {
-            disk: self.disk,
-            size: description.size,
-            parts: Vec::new(),
-        };
+        let tables = self.without_snapshots(&description)?;
         let layout = DiskLayout::read(&tables, Some(description.logical_sector_size))?;
         let treatments = self.accept(&description, &layout)?;
         let stored = stored(&layout.gpt, &treatments);
@@ -71,6 +70,7 @@ impl DiskBackup<'_> {
         };
         let (planned, mut warnings) = plan(&source, &layout.gpt, &treatments)?;
         warnings.extend(writer_warnings(&snapshots));
+        let extents = layout.raw_extents.clone();
         let accepted = Accepted {
             source: &source,
             repository: self.repository,
@@ -82,7 +82,12 @@ impl DiskBackup<'_> {
             planned,
             warnings,
         };
-        let report = accepted.store(workers, || snapshots.complete())?;
+        // When everything was read (FR-07, FR-14).
+        let report = accepted.store(workers, || {
+            self.expect_same_places(&source, &extents, &volumes)?;
+            snapshots.expect_present(&volumes)?;
+            snapshots.complete()
+        })?;
         Ok(Report {
             snapshot_time: Some(snapshots.time),
             ..report
@@ -98,6 +103,47 @@ impl DiskBackup<'_> {
             });
         }
         Ok(description)
+    }
+
+    /// All of the disk is read from the disk itself. Refuses an unknown sector size.
+    fn without_snapshots(
+        &self,
+        description: &DiskDescription,
+    ) -> Result<SnapshotSource<'_>, Error> {
+        let sector_size = SectorSize::new(description.logical_sector_size);
+        let sector_size = sector_size.ok_or(Error::InvalidArgument {
+            detail: "sector size is neither 512 nor 4096",
+        })?;
+        Ok(SnapshotSource {
+            disk: self.disk,
+            size: description.size,
+            sector_size: sector_size.bytes() as usize,
+            parts: Vec::new(),
+        })
+    }
+
+    /// Fails if a partition table or the place of a stored volume is no longer as it was.
+    fn expect_same_places(
+        &self,
+        source: &dyn BlockSource,
+        extents: &[RawExtent],
+        volumes: &[Volume],
+    ) -> Result<(), Error> {
+        extents
+            .iter()
+            .try_for_each(|extent| expect_same_bytes(source, extent))?;
+        let now = self.disk.describe()?.volumes;
+        let is_there = |volume: &Volume| {
+            let place = (&volume.name, volume.offset, volume.len);
+            now.iter().any(|it| (&it.name, it.offset, it.len) == place)
+        };
+        match volumes.iter().find(|volume| !is_there(volume)) {
+            Some(volume) => Err(changed(
+                volume.offset,
+                "the place of a volume changed during the run",
+            )),
+            None => Ok(()),
+        }
     }
 
     fn take_snapshots<'a>(&'a self, volumes: &'a [Volume]) -> Result<SnapshotSet<'a>, Error> {
@@ -153,6 +199,20 @@ fn physical_sector_size(description: &DiskDescription) -> u32 {
     let is_possible =
         physical.is_power_of_two() && (logical..=MAX_PHYSICAL_SECTOR_SIZE).contains(&physical);
     if is_possible { physical } else { logical }
+}
+
+fn expect_same_bytes(source: &dyn BlockSource, extent: &RawExtent) -> Result<(), Error> {
+    let end = extent.offset + extent.bytes.len() as u64;
+    let is_same = read_range(source, extent.offset..end)? == extent.bytes;
+    let what = "the partition table changed during the run";
+    is_same.then_some(()).ok_or(changed(extent.offset, what))
+}
+
+fn changed(offset: u64, what: &'static str) -> Error {
+    Error::Source {
+        offset,
+        source: io::Error::new(io::ErrorKind::InvalidData, what),
+    }
 }
 
 #[cfg(test)]

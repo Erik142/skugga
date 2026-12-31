@@ -4,6 +4,7 @@
 //! What asks the operating system is behind [`SourceDisk`] and [`SnapshotProvider`], which the
 //! caller passes in. The order of the steps of a snapshot is decided here.
 
+mod aligned;
 mod backup;
 mod bitmap;
 mod plan;
@@ -30,8 +31,9 @@ pub trait SourceDisk: Sync {
 
     /// Fills `buf` from `offset`, a position on the disk. It fails if the disk ends before.
     ///
-    /// Several threads may call this at once, for any ranges. Neither the range nor `buf` need be
-    /// aligned to anything that a device asks for.
+    /// Several threads may call this at once, for any ranges of whole sectors: `offset`, the
+    /// length and the address of `buf` are multiples of
+    /// [`DiskDescription::logical_sector_size`].
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
     /// Fails if the repository in this directory lies on one of `volumes`, which are to be
@@ -123,6 +125,12 @@ pub trait SnapshotSession: Send {
     /// Opens the snapshot of a volume that was added, for reading only. Called once for each.
     fn open(&mut self, volume: &Volume) -> Result<Box<dyn SnapshotDevice>, HResult>;
 
+    /// Asks whether the snapshot of a volume that was opened is still there. Windows can remove
+    /// it by itself. Called once for each, after everything was read.
+    ///
+    /// The answer for one that is gone is [`HResult::SNAPSHOT_NOT_FOUND`].
+    fn expect_present(&mut self, volume: &Volume) -> Result<(), HResult>;
+
     /// Says that the backup has read everything. Until this succeeded there is no backup.
     fn complete(&mut self) -> Result<(), HResult>;
 }
@@ -141,7 +149,8 @@ pub trait SnapshotDevice: Send + Sync {
     /// In bytes. A snapshot of another length than its partition is refused.
     fn size(&self) -> u64;
 
-    /// Like [`SourceDisk::read_at`], but `offset` is a position in the volume.
+    /// Like [`SourceDisk::read_at`], with the same alignment, but `offset` is a position in the
+    /// volume.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
     /// What Windows says about the NTFS volume in the snapshot, not about the running one.
@@ -222,6 +231,8 @@ pub enum SnapshotStage {
     Create,
     #[error("open")]
     Open,
+    #[error("look for the snapshot")]
+    StillExists,
     #[error("complete")]
     Complete,
 }
@@ -235,6 +246,8 @@ impl HResult {
     pub const TIMED_OUT: Self = Self(0x8007_05B4);
     /// Another snapshot is being created.
     pub const SNAPSHOT_IN_PROGRESS: Self = Self(0x8004_2316);
+    /// There is no such snapshot.
+    pub const SNAPSHOT_NOT_FOUND: Self = Self(0x8004_2308);
     /// A step ended without an answer.
     const UNEXPECTED: Self = Self(0x8000_FFFF);
 }
