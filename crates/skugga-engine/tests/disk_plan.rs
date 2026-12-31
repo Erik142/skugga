@@ -37,7 +37,7 @@ use ntfs_partition::NtfsPartition;
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::disk::{
-    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, Volume,
+    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, SystemClock, Volume,
 };
 use skugga_engine::progress::Progress;
 use skugga_engine::report::{Report, Warning};
@@ -149,6 +149,7 @@ impl Fixture {
                 cancel: &CancelToken::default(),
             },
             notice,
+            clock: &SystemClock,
         };
         backup.run(NonZeroUsize::MIN)
     }

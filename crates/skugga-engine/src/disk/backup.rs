@@ -7,9 +7,9 @@ use skugga_format::manifest::SourceKind;
 use skugga_repo::Repository;
 
 use super::plan::{Treatment, decide, decrypted, plan, stored};
-use super::snapshot::SnapshotSet;
+use super::snapshot::{SnapshotRequest, SnapshotSet};
 use super::source::SnapshotSource;
-use super::{DiskDescription, SnapshotProvider, SourceDisk};
+use super::{Clock, DiskDescription, SnapshotProvider, SourceDisk, Volume};
 use crate::Error;
 use crate::backup::{Accepted, Control, backup_info};
 use crate::layout::DiskLayout;
@@ -36,6 +36,8 @@ pub struct DiskBackup<'a> {
     pub control: &'a Control<'a>,
     /// Told what the user has to know before there is a snapshot. The report has it too.
     pub notice: &'a dyn Fn(&Warning),
+    /// Limits the steps of the snapshot. [`SystemClock`](super::SystemClock) outside of tests.
+    pub clock: &'a dyn Clock,
 }
 
 impl DiskBackup<'_> {
@@ -45,12 +47,7 @@ impl DiskBackup<'_> {
     /// this returns. What can be refused without a snapshot is refused before there is one.
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
-        let description = self.disk.describe()?;
-        if !description.is_online {
-            return Err(Error::InvalidArgument {
-                detail: "the disk is offline",
-            });
-        }
+        let description = self.describe()?;
         let info = backup_info(
             self.label(&description),
             SourceKind::Disk,
@@ -67,12 +64,13 @@ impl DiskBackup<'_> {
         let volumes: Vec<_> = stored.iter().map(|(_, volume)| volume.clone()).collect();
 
         // Dropped after the source, which has the devices.
-        let mut snapshots = SnapshotSet::create(self.snapshots, &volumes)?;
+        let mut snapshots = self.take_snapshots(&volumes)?;
         let source = SnapshotSource {
             parts: snapshots.open(stored)?,
             ..tables
         };
-        let (planned, warnings) = plan(&source, &layout.gpt, &treatments)?;
+        let (planned, mut warnings) = plan(&source, &layout.gpt, &treatments)?;
+        warnings.extend(writer_warnings(&snapshots));
         let accepted = Accepted {
             source: &source,
             repository: self.repository,
@@ -84,7 +82,32 @@ impl DiskBackup<'_> {
             planned,
             warnings,
         };
-        accepted.store(workers, || snapshots.complete())
+        let report = accepted.store(workers, || snapshots.complete())?;
+        Ok(Report {
+            snapshot_time: Some(snapshots.time),
+            ..report
+        })
+    }
+
+    /// Refuses a disk that is offline.
+    fn describe(&self) -> Result<DiskDescription, Error> {
+        let description = self.disk.describe()?;
+        if !description.is_online {
+            return Err(Error::InvalidArgument {
+                detail: "the disk is offline",
+            });
+        }
+        Ok(description)
+    }
+
+    fn take_snapshots<'a>(&'a self, volumes: &'a [Volume]) -> Result<SnapshotSet<'a>, Error> {
+        let request = SnapshotRequest {
+            provider: self.snapshots,
+            volumes,
+            cancel: self.control.cancel,
+            clock: self.clock,
+        };
+        request.create()
     }
 
     /// Decides about all partitions, refuses what can be refused without a snapshot, and says
@@ -113,6 +136,14 @@ impl DiskBackup<'_> {
             label => label,
         }
     }
+}
+
+fn writer_warnings(snapshots: &SnapshotSet<'_>) -> impl Iterator<Item = Warning> {
+    let failed = snapshots.failed_writers.iter();
+    failed.map(|writer| Warning::WriterFailed {
+        name: writer.name.clone(),
+        code: writer.code,
+    })
 }
 
 /// The one to record: some disks and drivers state an impossible one.

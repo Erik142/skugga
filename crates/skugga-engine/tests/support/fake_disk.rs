@@ -1,14 +1,17 @@
 //! A disk of a running system whose content differs from that of its snapshots, and a provider
 //! of snapshots that keeps a record of its steps.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use skugga_engine::Error;
 use skugga_engine::disk::{
-    BitmapPiece, DiskDescription, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession,
-    SnapshotStage, SourceDisk, Volume, VolumeState,
+    BitmapPiece, DiskDescription, FailedWriter, HResult, SnapshotDevice, SnapshotProvider,
+    SnapshotSession, SnapshotStage, SourceDisk, Volume, VolumeState,
 };
 
 use crate::ntfs_partition::{Content, NtfsPartition};
@@ -95,6 +98,9 @@ impl Answers {
     }
 }
 
+/// Called in each step, which fails if this does.
+pub type OnStep = Arc<dyn Fn(SnapshotStage) -> Result<(), HResult> + Send + Sync>;
+
 /// Its snapshots have the given content, whatever is on the disk.
 #[derive(Default)]
 pub struct FakeSnapshots {
@@ -103,6 +109,9 @@ pub struct FakeSnapshots {
     /// By name of the volume.
     pub answers: Vec<(String, Answers)>,
     pub fails_at: Option<SnapshotStage>,
+    pub on_step: Option<OnStep>,
+    /// The answers to the questions about failed writers, in turn. After them, none failed.
+    pub failed_writers: Arc<Mutex<VecDeque<Vec<FailedWriter>>>>,
     /// The position in a snapshot from which on reads fail.
     pub unreadable_from: Option<u64>,
     pub record: Arc<Mutex<Vec<Event>>>,
@@ -120,6 +129,8 @@ impl SnapshotProvider for FakeSnapshots {
             contents: self.contents.clone(),
             answers: self.answers.clone(),
             fails_at: self.fails_at,
+            on_step: self.on_step.clone(),
+            failed_writers: Arc::clone(&self.failed_writers),
             unreadable_from: self.unreadable_from,
             record: Arc::clone(&self.record),
             added: Vec::new(),
@@ -132,6 +143,8 @@ struct FakeSession {
     contents: Vec<(String, Arc<Vec<u8>>)>,
     answers: Vec<(String, Answers)>,
     fails_at: Option<SnapshotStage>,
+    on_step: Option<OnStep>,
+    failed_writers: Arc<Mutex<VecDeque<Vec<FailedWriter>>>>,
     unreadable_from: Option<u64>,
     record: Arc<Mutex<Vec<Event>>>,
     /// Names of the volumes in the set.
@@ -143,10 +156,12 @@ struct FakeSession {
 impl FakeSession {
     fn step(&self, stage: SnapshotStage) -> Result<(), HResult> {
         self.record.lock().unwrap().push(Event::Step(stage));
-        match self.fails_at == Some(stage) {
-            true => Err(FAILURE),
-            false => Ok(()),
+        if self.fails_at == Some(stage) {
+            return Err(FAILURE);
         }
+        self.on_step
+            .as_ref()
+            .map_or(Ok(()), |on_step| on_step(stage))
     }
 }
 
@@ -159,6 +174,10 @@ impl SnapshotSession for FakeSession {
         self.step(SnapshotStage::GatherMetadata)
     }
 
+    fn start_set(&mut self) -> Result<(), HResult> {
+        self.step(SnapshotStage::StartSet)
+    }
+
     fn add_volumes(&mut self, volumes: &[Volume]) -> Result<(), HResult> {
         self.added = volumes.iter().map(|volume| volume.name.clone()).collect();
         self.step(SnapshotStage::AddVolumes)
@@ -166,6 +185,12 @@ impl SnapshotSession for FakeSession {
 
     fn prepare(&mut self) -> Result<(), HResult> {
         self.step(SnapshotStage::Prepare)
+    }
+
+    fn failed_writers(&mut self) -> Result<Vec<FailedWriter>, HResult> {
+        self.step(SnapshotStage::WriterStatus)?;
+        let answer = self.failed_writers.lock().unwrap().pop_front();
+        Ok(answer.unwrap_or_default())
     }
 
     fn create(&mut self) -> Result<(), HResult> {
@@ -189,8 +214,10 @@ impl SnapshotSession for FakeSession {
 }
 
 impl Drop for FakeSession {
+    /// Takes a moment, for which the backup has to wait.
     fn drop(&mut self) {
         let open_devices = Arc::strong_count(&self.devices) - 1;
+        thread::sleep(Duration::from_millis(20));
         let released = Event::Released { open_devices };
         self.record.lock().unwrap().push(released);
     }

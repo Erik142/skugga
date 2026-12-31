@@ -229,6 +229,10 @@ fn describe(warning: &Warning) -> String {
         Warning::StoredDecrypted { partition } => format!(
             "partition {partition}: protected by BitLocker, its content is stored decrypted"
         ),
+        Warning::WriterFailed { name, code } => format!(
+            "an application failed to prepare for the snapshot, so its files may be stored as a \
+             power cut would leave them (code {code}): {name}"
+        ),
         Warning::DamagedIndex { file } => {
             format!("{file} is damaged; what only it lists was stored again")
         }
@@ -247,6 +251,9 @@ fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
     writeln!(out, "new bytes raw: {}", report.new_raw_bytes)?;
     writeln!(out, "new bytes stored: {}", report.new_stored_bytes)?;
     writeln!(out, "duration: {:.3} s", report.duration.as_secs_f64())?;
+    if let Some(time) = report.snapshot_time {
+        writeln!(out, "snapshot created after: {:.3} s", time.as_secs_f64())?;
+    }
     let outside = report.bytes_outside_partitions;
     writeln!(out, "bytes outside partitions: {outside}")?;
     let reused = report.reused_chunks;

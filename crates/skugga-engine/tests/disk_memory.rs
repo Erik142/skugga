@@ -28,8 +28,9 @@ use ntfs_builder::Boot;
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::disk::{
-    BitLocker, BitmapPiece, DiskBackup, DiskBackupOptions, DiskDescription, HResult,
-    SnapshotDevice, SnapshotProvider, SnapshotSession, SourceDisk, Volume, VolumeState,
+    BitLocker, BitmapPiece, DiskBackup, DiskBackupOptions, DiskDescription, FailedWriter, HResult,
+    SnapshotDevice, SnapshotProvider, SnapshotSession, SourceDisk, SystemClock, Volume,
+    VolumeState,
 };
 use skugga_engine::progress::Progress;
 use skugga_engine::report::Report;
@@ -149,12 +150,20 @@ impl SnapshotSession for Session {
         Ok(())
     }
 
+    fn start_set(&mut self) -> Result<(), HResult> {
+        Ok(())
+    }
+
     fn add_volumes(&mut self, _: &[Volume]) -> Result<(), HResult> {
         Ok(())
     }
 
     fn prepare(&mut self) -> Result<(), HResult> {
         Ok(())
+    }
+
+    fn failed_writers(&mut self) -> Result<Vec<FailedWriter>, HResult> {
+        Ok(Vec::new())
     }
 
     fn create(&mut self) -> Result<(), HResult> {
@@ -244,6 +253,7 @@ fn back_up(disk: &Synthetic, chunk_size: usize, workers: usize) -> Report {
             cancel: &CancelToken::default(),
         },
         notice: &|_| {},
+        clock: &SystemClock,
     };
     backup.run(NonZeroUsize::new(workers).unwrap()).unwrap()
 }

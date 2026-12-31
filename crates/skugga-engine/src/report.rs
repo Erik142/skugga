@@ -5,6 +5,8 @@ use std::time::Duration;
 use skugga_format::header::ObjectId;
 use skugga_repo::storage::ObjectName;
 
+use crate::disk::HResult;
+
 /// What a finished backup consists of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -22,6 +24,9 @@ pub struct Report {
     pub new_stored_bytes: u64,
     /// Until just before the commit, in whole milliseconds, as recorded in the manifest.
     pub duration: Duration,
+    /// From the request of the snapshot until it was there, with all waiting and with an attempt
+    /// that was given up. `None` if the source is no disk.
+    pub snapshot_time: Option<Duration>,
     /// Bytes outside all partitions and partition tables, which are not stored.
     pub bytes_outside_partitions: u64,
     pub warnings: Vec<Warning>,
@@ -43,6 +48,13 @@ pub enum Warning {
     PartitionExcluded { partition: u32 },
     /// The partition is protected by BitLocker, and its content is stored decrypted.
     StoredDecrypted { partition: u32 },
+    /// An application failed to prepare its files for the snapshot, also when a second one was
+    /// taken. They may be stored as a power cut would leave them.
+    WriterFailed {
+        /// Untrusted text, which can contain control characters.
+        name: String,
+        code: HResult,
+    },
     /// An index file of the repository cannot be used. What only it lists was stored again.
     DamagedIndex { file: ObjectName },
     /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged

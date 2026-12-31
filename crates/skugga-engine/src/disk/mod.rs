@@ -9,10 +9,15 @@ mod bitmap;
 mod plan;
 mod snapshot;
 mod source;
+mod worker;
 
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use skugga_format::manifest::Guid;
 
 use crate::Error;
 
@@ -86,19 +91,31 @@ pub trait SnapshotProvider {
 }
 
 /// The steps of one set of snapshots, called in the order in which they are listed. After one
-/// that fails, no other follows.
+/// that fails, no other follows, except that [`Self::start_set`] is tried again.
 ///
 /// Dropping the session releases everything that it created, whatever steps were done. All
 /// devices from [`Self::open`] are dropped before.
+///
+/// All steps and the drop happen in one thread, which has no other use. A step may block, but the
+/// backup has failed if it takes longer than 120 s. The thread is then left to itself, and drops
+/// the session when the step returns.
 pub trait SnapshotSession: Send {
     fn initialize(&mut self) -> Result<(), HResult>;
 
     fn gather_metadata(&mut self) -> Result<(), HResult>;
 
+    /// Starts the one set of the session. If this fails with [`HResult::SNAPSHOT_IN_PROGRESS`],
+    /// it is called again later.
+    fn start_set(&mut self) -> Result<(), HResult>;
+
     /// All volumes get their snapshots at the same moment.
     fn add_volumes(&mut self, volumes: &[Volume]) -> Result<(), HResult>;
 
     fn prepare(&mut self) -> Result<(), HResult>;
+
+    /// Asks all writers how they are, and returns those that failed. Called after
+    /// [`Self::prepare`], and again after [`Self::create`].
+    fn failed_writers(&mut self) -> Result<Vec<FailedWriter>, HResult>;
 
     /// Creates the snapshots.
     fn create(&mut self) -> Result<(), HResult>;
@@ -108,6 +125,15 @@ pub trait SnapshotSession: Send {
 
     /// Says that the backup has read everything. Until this succeeded there is no backup.
     fn complete(&mut self) -> Result<(), HResult>;
+}
+
+/// An application that did not bring its files into a consistent state for the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedWriter {
+    pub class_id: Guid,
+    /// Untrusted text, which can contain control characters.
+    pub name: String,
+    pub code: HResult,
 }
 
 /// The snapshot of one volume.
@@ -153,6 +179,27 @@ pub struct BitmapPiece {
     pub bits: Vec<u8>,
 }
 
+/// The time that limits the steps of a snapshot.
+pub trait Clock {
+    fn now(&self) -> Instant;
+
+    fn sleep(&self, duration: Duration);
+}
+
+/// The real time. Only tests use another one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
 /// The step at which a snapshot failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotStage {
@@ -163,10 +210,14 @@ pub enum SnapshotStage {
     Initialize,
     #[error("gather metadata")]
     GatherMetadata,
+    #[error("start set")]
+    StartSet,
     #[error("add volumes")]
     AddVolumes,
     #[error("prepare")]
     Prepare,
+    #[error("writer status")]
+    WriterStatus,
     #[error("create")]
     Create,
     #[error("open")]
@@ -178,6 +229,15 @@ pub enum SnapshotStage {
 /// A code of Windows that says why something failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HResult(pub u32);
+
+impl HResult {
+    /// A step took longer than it may.
+    pub const TIMED_OUT: Self = Self(0x8007_05B4);
+    /// Another snapshot is being created.
+    pub const SNAPSHOT_IN_PROGRESS: Self = Self(0x8004_2316);
+    /// A step ended without an answer.
+    const UNEXPECTED: Self = Self(0x8000_FFFF);
+}
 
 impl fmt::Display for HResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

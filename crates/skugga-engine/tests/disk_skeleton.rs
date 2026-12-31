@@ -37,7 +37,7 @@ use ntfs_partition::{Content, NtfsPartition};
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::disk::{
-    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, Volume,
+    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, SystemClock, Volume,
 };
 use skugga_engine::progress::Progress;
 use skugga_engine::report::Report;
@@ -58,12 +58,15 @@ const VOLUME: NtfsPartition = NtfsPartition {
     tail: SECTOR,
     flags: 0,
 };
-const STAGES: [SnapshotStage; 7] = [
+const STAGES: [SnapshotStage; 10] = [
     SnapshotStage::Initialize,
     SnapshotStage::GatherMetadata,
+    SnapshotStage::StartSet,
     SnapshotStage::AddVolumes,
     SnapshotStage::Prepare,
+    SnapshotStage::WriterStatus,
     SnapshotStage::Create,
+    SnapshotStage::WriterStatus,
     SnapshotStage::Open,
     SnapshotStage::Complete,
 ];
@@ -134,6 +137,7 @@ impl Fixture {
                 cancel: &CancelToken::default(),
             },
             notice: &|_| {},
+            clock: &SystemClock,
         };
         backup.run(NonZeroUsize::new(2).unwrap())
     }
@@ -206,7 +210,9 @@ fn snapshot_is_released_before_the_call_returns() {
     assert_eq!(fixture.snapshots.events(), expected);
 
     let (_directory, repository) = new_repository(CHUNK);
-    for (index, stage) in STAGES.into_iter().enumerate() {
+    for stage in STAGES {
+        // The step of a stage fails the first time.
+        let index = STAGES.iter().position(|it| *it == stage).unwrap();
         let mut fixture = Fixture::new();
         fixture.snapshots.fails_at = Some(stage);
         let result = fixture.run(&repository, "");

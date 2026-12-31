@@ -237,6 +237,7 @@ fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) 
         new_raw_bytes: statistics.new_raw,
         new_stored_bytes: statistics.new_stored,
         duration: Duration::from_millis(statistics.duration_ms),
+        snapshot_time: None,
         bytes_outside_partitions: 0,
         warnings: Vec::new(),
     }

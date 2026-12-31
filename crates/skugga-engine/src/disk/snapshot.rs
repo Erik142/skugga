@@ -1,42 +1,154 @@
-//! The steps of a snapshot, in their order.
+//! The steps of a snapshot, in their order, and what is tried again.
+
+use std::mem;
+use std::time::{Duration, Instant};
+
+use skugga_repo::cancel::CancelToken;
 
 use super::source::Part;
-use super::{HResult, SnapshotProvider, SnapshotSession, SnapshotStage, Volume};
+use super::worker::{STEP_LIMIT, Worker};
+use super::{
+    Clock, FailedWriter, HResult, SnapshotProvider, SnapshotSession, SnapshotStage, Volume,
+};
 use crate::Error;
 
-/// A set of snapshots that exists. It is released on drop.
-pub(super) struct SnapshotSet {
-    session: Box<dyn SnapshotSession>,
+/// How long to wait before the next try while another snapshot is being created (BR-03).
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// From the first try on. After this time there is no other.
+const RETRY_LIMIT: Duration = STEP_LIMIT;
+
+/// How often to look for a cancel while waiting.
+const POLL: Duration = Duration::from_millis(100);
+
+/// What is needed to take snapshots.
+#[derive(Clone, Copy)]
+pub(super) struct SnapshotRequest<'a> {
+    pub(super) provider: &'a dyn SnapshotProvider,
+    pub(super) volumes: &'a [Volume],
+    pub(super) cancel: &'a CancelToken,
+    pub(super) clock: &'a dyn Clock,
 }
 
-impl SnapshotSet {
-    pub(super) fn create(
-        provider: &dyn SnapshotProvider,
-        volumes: &[Volume],
-    ) -> Result<Self, Error> {
-        let mut session = provider.session();
-        session
-            .initialize()
-            .map_err(at(SnapshotStage::Initialize))?;
-        let gathered = session.gather_metadata();
-        gathered.map_err(at(SnapshotStage::GatherMetadata))?;
-        let added = session.add_volumes(volumes);
-        added.map_err(at(SnapshotStage::AddVolumes))?;
-        session.prepare().map_err(at(SnapshotStage::Prepare))?;
-        session.create().map_err(at(SnapshotStage::Create))?;
-        Ok(Self { session })
+/// A set of snapshots. It is released on drop.
+pub(super) struct SnapshotSet<'a> {
+    request: SnapshotRequest<'a>,
+    worker: Worker<'a>,
+    pub(super) failed_writers: Vec<FailedWriter>,
+    /// From the request to the creation.
+    pub(super) time: Duration,
+}
+
+impl<'a> SnapshotRequest<'a> {
+    /// If a writer fails, everything is released and tried once more. If one fails again, the
+    /// snapshots are taken all the same (vss-backup BR-02).
+    pub(super) fn create(self) -> Result<SnapshotSet<'a>, Error> {
+        let requested = self.clock.now();
+        let mut set = self.prepare()?;
+        if set.failed_writers.is_empty() {
+            set.create(requested)?;
+        }
+        if set.failed_writers.is_empty() {
+            return Ok(set);
+        }
+        drop(set);
+        let mut set = self.prepare()?;
+        set.create(requested)?;
+        Ok(set)
     }
 
-    /// `volumes` are those of [`Self::create`], each with the number of its partition. A
-    /// snapshot of another length than its volume is refused (vss-backup BR-05).
+    /// Takes all steps before the creation.
+    fn prepare(self) -> Result<SnapshotSet<'a>, Error> {
+        let mut set = SnapshotSet {
+            request: self,
+            worker: Worker::start(self.provider.session(), self.clock),
+            failed_writers: Vec::new(),
+            time: Duration::ZERO,
+        };
+        set.step(SnapshotStage::Initialize, |it| it.initialize())?;
+        set.step(SnapshotStage::GatherMetadata, |it| it.gather_metadata())?;
+        set.start()?;
+        let volumes = self.volumes.to_vec();
+        set.step(SnapshotStage::AddVolumes, move |it| {
+            it.add_volumes(&volumes)
+        })?;
+        set.step(SnapshotStage::Prepare, |it| it.prepare())?;
+        set.ask_writers()?;
+        Ok(set)
+    }
+
+    fn wait(self, duration: Duration) -> Result<(), Error> {
+        let end = self.clock.now() + duration;
+        while self.clock.now() < end {
+            self.expect_wanted()?;
+            let left = end.saturating_duration_since(self.clock.now());
+            self.clock.sleep(left.min(POLL));
+        }
+        self.expect_wanted()
+    }
+
+    fn expect_wanted(self) -> Result<(), Error> {
+        match self.cancel.is_cancelled() {
+            true => Err(Error::Cancelled),
+            false => Ok(()),
+        }
+    }
+}
+
+impl SnapshotSet<'_> {
+    /// A cancel does not end a step, because the snapshot could not be released before it ends.
+    fn step<T: Send + 'static>(
+        &mut self,
+        stage: SnapshotStage,
+        step: impl FnOnce(&mut dyn SnapshotSession) -> Result<T, HResult> + Send + 'static,
+    ) -> Result<T, Error> {
+        let result = self.worker.run(step);
+        self.request.expect_wanted()?;
+        result.map_err(|code| Error::Snapshot { stage, code })
+    }
+
+    fn start(&mut self) -> Result<(), Error> {
+        let clock = self.request.clock;
+        let started = clock.now();
+        loop {
+            let result = self.step(SnapshotStage::StartSet, |it| it.start_set());
+            let has_time = clock.now().duration_since(started) < RETRY_LIMIT;
+            match result {
+                Err(Error::Snapshot {
+                    code: HResult::SNAPSHOT_IN_PROGRESS,
+                    ..
+                }) if has_time => self.request.wait(RETRY_INTERVAL)?,
+                result => return result,
+            }
+        }
+    }
+
+    fn create(&mut self, requested: Instant) -> Result<(), Error> {
+        self.step(SnapshotStage::Create, |it| it.create())?;
+        self.time = self.request.clock.now().duration_since(requested);
+        self.ask_writers()
+    }
+
+    /// Keeps those that failed earlier. An application can have several equal writers.
+    fn ask_writers(&mut self) -> Result<(), Error> {
+        let mut failed = self.step(SnapshotStage::WriterStatus, |it| it.failed_writers())?;
+        let mut earlier = mem::take(&mut self.failed_writers);
+        earlier.retain(|writer| !failed.contains(writer));
+        failed.append(&mut earlier);
+        self.failed_writers = failed;
+        Ok(())
+    }
+
+    /// `volumes` are those of the request, each with the number of its partition. A snapshot of
+    /// another length than its volume is refused (vss-backup BR-05).
     pub(super) fn open(&mut self, volumes: Vec<(u32, Volume)>) -> Result<Vec<Part>, Error> {
         let open = |(partition, volume)| self.open_one(partition, volume);
         volumes.into_iter().map(open).collect()
     }
 
     fn open_one(&mut self, partition: u32, volume: Volume) -> Result<Part, Error> {
-        let device = self.session.open(&volume);
-        let device = device.map_err(at(SnapshotStage::Open))?;
+        let name = volume.clone();
+        let device = self.step(SnapshotStage::Open, move |it| it.open(&name))?;
         if device.size() != volume.len {
             return Err(Error::UnsupportedPartition {
                 partition,
@@ -47,11 +159,6 @@ impl SnapshotSet {
     }
 
     pub(super) fn complete(&mut self) -> Result<(), Error> {
-        self.session.complete().map_err(at(SnapshotStage::Complete))
+        self.step(SnapshotStage::Complete, |it| it.complete())
     }
-}
-
-/// For `map_err`.
-const fn at(stage: SnapshotStage) -> impl FnOnce(HResult) -> Error {
-    move |code| Error::Snapshot { stage, code }
 }
