@@ -150,6 +150,15 @@ reader (1) -> decoders (at most 4) -> calling thread -> BlockTarget
 - Only the calling thread uses the target and the progress sink, so `BlockTarget::write_at` can stay `&mut self`. More readers or writers were measured and gained nothing.
 - The calling thread counts the chunks that it wrote. Without all of them there are no partition tables, also if a thread panicked.
 
+Restore of an image of 2 GiB, mean and range of 3 runs:
+
+| Backup | One chunk at a time (90d3d7e) | In the order of the packs |
+|---|---|---|
+| First backup | 38.6 s (38.4 to 38.9) | 13.1 s (12.7 to 13.4) |
+| After 30 incremental runs | 44.4 s (44.1 to 45.0) | 19.5 s (19.3 to 19.6) |
+
+Windows PC with 16 threads, repository on a SATA hard disk, target image on an SSD, nothing cached, 2026-12-31. Only reading all packs takes 12.1 s and 18.9 s, so the hard disk is still the limit. Not measured: a repository on an SSD, and a disk as the target.
+
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
