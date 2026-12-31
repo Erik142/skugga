@@ -12,11 +12,10 @@ defaults:
     shell: bash
 
 jobs:
-  gate:
-    name: gate (${{ matrix.os }})
+  lint:
+    name: lint (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # The tests alone take about 17 minutes on an M-series Mac; hosted runners have fewer cores.
-    timeout-minutes: 90
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -32,8 +31,48 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      # One run shows the failures of every test binary.
-      - run: cargo test --locked --no-fail-fast
+
+  # nextest does not run doctests, so each system runs them once, in its first shard.
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every test is in exactly one shard: `shards` must be the number of rows of its system.
+        include:
+          - { os: windows-latest, shard: 1, shards: 3 }
+          - { os: windows-latest, shard: 2, shards: 3 }
+          - { os: windows-latest, shard: 3, shards: 3 }
+          - { os: ubuntu-latest, shard: 1, shards: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests flush every file that they write. That is several times slower on C:, where the
+      # temporary files are by default, than on the drive of the runner's work directory.
+      - name: Temporary files on the work drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2.91.14
+        with:
+          tool: cargo-nextest@0.9.155
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ matrix.shard == 1 }}
+          shared-key: test
+      # One run shows the failures of every test.
+      - run: cargo nextest run --locked --profile ci --partition slice:${{ matrix.shard }}/${{ matrix.shards }}
+      - if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: cargo test --locked --no-fail-fast --doc
 
   msrv:
     runs-on: ubuntu-latest
