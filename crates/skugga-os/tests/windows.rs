@@ -231,6 +231,9 @@ fn the_computer_has_a_name_and_an_administrator() {
     // This is the older name, which has at most 15 characters. Its case is not fixed.
     let short = std::env::var("COMPUTERNAME").unwrap();
     println!("{name}, {short}");
-    assert!(name.to_uppercase().starts_with(&short.to_uppercase()), "{name}, {short}");
+    assert!(
+        name.to_uppercase().starts_with(&short.to_uppercase()),
+        "{name}, {short}"
+    );
     assert!(skugga_os::is_administrator().unwrap());
 }

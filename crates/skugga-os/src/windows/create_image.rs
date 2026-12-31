@@ -16,7 +16,8 @@ use windows_sys::Win32::Storage::Vhd::{
 
 /// Makes an empty VHDX file for a disk of `size` bytes. The file grows with what is written to the
 /// disk. `sector_size` is that of the logical and of the physical sectors, 512 or 4096: Windows
-/// formats no cluster that is smaller than a physical sector. Fails if something has this path. The file gets the rights that its folder passes on.
+/// formats no cluster that is smaller than a physical sector. Fails if something has this path.
+/// The file gets the rights that its folder passes on.
 pub fn create_image(path: &Path, size: u64, sector_size: u32) -> io::Result<()> {
     if path.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
