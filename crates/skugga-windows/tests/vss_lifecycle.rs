@@ -111,6 +111,18 @@ fn ask<T: Default>(device: &str, code: u32) -> T {
     answer
 }
 
+/// The backup asks these on the snapshot itself, about which Microsoft documents nothing.
+fn ask_about_clusters(device: &str) {
+    let file = File::open(device).unwrap();
+    let volume = skugga_os::ntfs_volume(&file).unwrap();
+    let is_dirty = skugga_os::is_volume_dirty(&file).unwrap();
+    println!("{volume:?}, dirty: {is_dirty}");
+    let piece = skugga_os::volume_bitmap(&file, 0, 4096).unwrap();
+    assert_eq!(piece.first_cluster, 0);
+    assert_eq!(piece.clusters_left, volume.cluster_count);
+    assert_eq!(piece.bits[0] & 1, 1, "the boot sector is not used");
+}
+
 /// Waits until the device cannot be read any more, and returns why.
 fn wait_until_gone(device: &str) -> io::Error {
     let started = Instant::now();
@@ -175,6 +187,7 @@ fn snapshot_of_a_harness_volume_is_read_and_released() {
     let length: GET_LENGTH_INFORMATION = ask(&snapshot.device, IOCTL_DISK_GET_LENGTH_INFO);
     println!("{} bytes", length.Length);
     assert_eq!(length.Length, partition.PartitionLength);
+    ask_about_clusters(&snapshot.device);
     let unknown = session.snapshot(Id { bytes: [0xA5; 16] });
     assert_eq!(unknown, Err(HResult::SNAPSHOT_NOT_FOUND));
 
