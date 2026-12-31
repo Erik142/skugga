@@ -2572,7 +2572,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_snapshot`
 - Gate: host [P]
 
-#### T-89 — Aligned reads and the checks at the end of a run          [ ] todo
+#### T-89 — Aligned reads and the checks at the end of a run          [x] done
 - Type: slice
 - Requirements: FR-07, FR-14, FR-25 (portable half), error "read error on the snapshot"
 - Agent: implementer    Priority: P0    Size: S    Parallel group: track A
@@ -2631,7 +2631,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS (Q-M); RUNNER (P1)
 - Gate: [R]
 
-#### T-93 — Disk and volume queries of Windows          [ ] todo
+#### T-93 — Disk and volume queries of Windows          [ ] built, runner pending
 - Type: enabling (T-96)
 - Requirements: FR-02, FR-05, FR-15, FR-23, BR-04, BR-05, inputs
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2645,7 +2645,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-os`
 - Gate: host + [R] (through T-96)
 
-#### T-94 — Harness: several volumes, cluster sizes, FAT32, 4K sectors          [ ] todo
+#### T-94 — Harness: several volumes, cluster sizes, FAT32, 4K sectors          [ ] built, runner pending
 - Type: enabling (T-97 to T-104)
 - Requirements: write-guard FR-15, BR-06; fixtures of the spec's acceptance criteria
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2659,7 +2659,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-repo --test harness_changes`; RUNNER (P2)
 - Gate: host + [R]
 
-#### T-95 — Harness: dirty flag, dismount, shadow storage, snapshot list and deletion          [ ] todo
+#### T-95 — Harness: dirty flag, dismount, shadow storage, snapshot list and deletion          [ ] built, runner pending
 - Type: enabling (T-98, T-100, T-102)
 - Requirements: write-guard FR-15, BR-06
 - Agent: implementer    Priority: P0    Size: S    Parallel group: track B
