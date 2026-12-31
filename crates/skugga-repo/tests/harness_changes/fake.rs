@@ -75,7 +75,9 @@ impl Fake {
 impl Machine for Fake {
     fn run(&self, request: Request) -> Result<String, String> {
         match request {
-            Request::Create(image) => fs::write(image.path(), "").unwrap(),
+            Request::Create(image) | Request::CreateLarge(image) => {
+                fs::write(image.path(), "").unwrap()
+            }
             Request::Attach(image) => self.0.borrow_mut().attach(image.path()),
             Request::Detach(image) => self.0.borrow_mut().detach(image.path()),
             Request::Selected(image) => {

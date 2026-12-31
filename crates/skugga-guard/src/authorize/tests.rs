@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use super::*;
 use crate::ledger::{Entry, FileIdentity};
 use crate::places::VolumeName;
 use crate::refused::Place;
+use crate::repository::RepositoryPlace;
 
 const NUMBER: u32 = 7;
 /// As in write-guard NFR-02.
@@ -31,6 +32,7 @@ enum Ask {
     Windows,
     Boot,
     PageFiles,
+    Repository,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -110,7 +112,7 @@ impl Disk for Fake {
 /// The computer with the disk. Each place is on a disk of its own.
 struct FakeComputer {
     troubles: Vec<(Ask, Trouble)>,
-    disks: [(Ask, &'static str, u32); 3],
+    disks: [(Ask, &'static str, u32); 4],
 }
 
 impl FakeComputer {
@@ -121,6 +123,7 @@ impl FakeComputer {
                 (Ask::Windows, r"C:\Windows", 0),
                 (Ask::Boot, r"S:\", 1),
                 (Ask::PageFiles, r"D:\pagefile.sys", 2),
+                (Ask::Repository, r"E:\repository", 3),
             ],
         }
     }
@@ -152,6 +155,15 @@ impl Computer for FakeComputer {
 
     fn backing_images(&self, _: u32) -> io::Result<Vec<BackingImage>> {
         Ok(Vec::new())
+    }
+
+    fn final_path(&self, folder: &Path) -> io::Result<String> {
+        assert_eq!(folder, Path::new("repository"));
+        self.name(Ask::Repository)
+    }
+
+    fn shared_folder(&self, _: &str) -> io::Result<Option<String>> {
+        unreachable!("the repository is on no server")
     }
 }
 
@@ -185,13 +197,29 @@ impl Images {
 
 /// As for a change that has no repository and no source.
 fn decide_without_others(disk: Fake, computer: FakeComputer) -> Result<Grant, Error> {
+    decide_for(disk, computer, None)
+}
+
+fn decide_for(
+    disk: Fake,
+    computer: FakeComputer,
+    operation: Option<&Operation>,
+) -> Result<Grant, Error> {
     let open = move || disk.answer(Ask::Open, ()).map(|()| disk);
-    decide_about(NUMBER, open, computer, Ok(Vec::new()))
+    decide_about(NUMBER, open, computer, operation)
+}
+
+fn restore() -> Operation {
+    Operation::new(RepositoryPlace {
+        path: "repository".into(),
+        id: [0; 16],
+        read_id: |_| Ok(None),
+    })
 }
 
 fn request(disk: Fake) -> Error {
     let computer = FakeComputer::new(&disk.troubles);
-    decide_without_others(disk, computer).unwrap_err()
+    decide_for(disk, computer, Some(&restore())).unwrap_err()
 }
 
 /// The condition that the disk was refused for.
@@ -220,7 +248,7 @@ const fn unknown(place: Place) -> Reason {
 }
 
 /// What is refused if this question has no answer.
-const REFUSALS: [(Ask, Reason); 11] = [
+const REFUSALS: [(Ask, Reason); 12] = [
     (Ask::Open, failed(Query::DiskNumber)),
     (Ask::Number, failed(Query::DiskNumber)),
     (Ask::Description, failed(Query::BusType)),
@@ -232,6 +260,7 @@ const REFUSALS: [(Ask, Reason); 11] = [
     (Ask::Windows, unknown(Place::Windows)),
     (Ask::Boot, unknown(Place::Boot)),
     (Ask::PageFiles, unknown(Place::PageFile)),
+    (Ask::Repository, unknown(Place::Repository)),
 ];
 
 #[test]
@@ -253,16 +282,22 @@ fn disk_with_a_part_of_windows_is_protected() {
     }
 }
 
-/// As [`authorize`] does until it takes a repository.
 #[test]
-fn disk_is_refused_as_long_as_the_repository_is_unknown() {
+fn disk_with_the_repository_or_the_source_is_protected() {
     let images = Images::new();
-    let disk = images.disk(&[]);
-    let why = NoAnswer::Missing;
-    let open = move || Ok(disk);
-    let error = decide_about(NUMBER, open, FakeComputer::new(&[]), Err(why)).unwrap_err();
-    let place = Place::Repository;
-    assert_eq!(reason_of(error), Reason::PlaceUnknown { place, why });
+    let decide = |repository, operation: Operation| {
+        let mut computer = FakeComputer::new(&[]);
+        computer.disks[3].2 = repository;
+        decide_for(images.disk(&[]), computer, Some(&operation))
+    };
+    assert_eq!(decide(3, restore()).unwrap().disk(), NUMBER);
+    let other_source = restore().with_source(NUMBER + 1);
+    assert_eq!(decide(3, other_source).unwrap().disk(), NUMBER);
+
+    let error = decide(NUMBER, restore()).unwrap_err();
+    assert_eq!(reason_of(error), Reason::Protected(Place::Repository));
+    let error = decide(3, restore().with_source(NUMBER)).unwrap_err();
+    assert_eq!(reason_of(error), Reason::Protected(Place::Source));
 }
 
 #[test]

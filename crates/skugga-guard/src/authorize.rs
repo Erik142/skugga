@@ -4,8 +4,8 @@ use std::io::{self, ErrorKind};
 
 use crate::collect::{Deadline, Disk, collect};
 use crate::decide::{Grant, decide};
-use crate::facts::{Answer, NoAnswer};
-use crate::places::{Computer, find};
+use crate::facts::NoAnswer;
+use crate::places::{Computer, Operation, find};
 use crate::refused::{GuardRefused, Query, Reason};
 
 /// Why a disk was not authorised. It was not changed, and never opened for writing.
@@ -19,14 +19,11 @@ pub enum Error {
     GuardRefused(#[from] GuardRefused),
 }
 
-/// Examines a disk and decides whether it may be written. Takes at most five seconds.
-///
-/// Nothing finds the repository yet, so no disk passes.
+/// Examines a disk and decides whether this operation may write it. Takes at most five seconds.
 #[cfg(windows)]
-pub fn authorize(disk: u32) -> Result<Grant, Error> {
+pub fn authorize(disk: u32, operation: &Operation) -> Result<Grant, Error> {
     let open = move || crate::windows::OpenDisk::new(disk);
-    let others = Err(NoAnswer::Missing);
-    decide_about(disk, open, crate::windows::ThisComputer, others)
+    decide_about(disk, open, crate::windows::ThisComputer, Some(operation))
 }
 
 /// Like [`authorize`], for a change that uses no repository and no source. Success is no access
@@ -34,17 +31,16 @@ pub fn authorize(disk: u32) -> Result<Grant, Error> {
 #[cfg(windows)]
 pub fn check(disk: u32) -> Result<(), Error> {
     let open = move || crate::windows::OpenDisk::new(disk);
-    let others = Ok(Vec::new());
-    decide_about(disk, open, crate::windows::ThisComputer, others).map(drop)
+    decide_about(disk, open, crate::windows::ThisComputer, None).map(drop)
 }
 
-/// `open` must not ask for write access. `others` are the disks of the repository and of the
-/// source, and empty only if the operation has neither.
+/// `open` must not ask for write access. Without an operation, no repository and no source is
+/// protected.
 fn decide_about<D: Disk>(
     disk: u32,
     open: impl FnOnce() -> io::Result<D> + Send + 'static,
     computer: impl Computer,
-    others: Answer<Vec<u32>>,
+    operation: Option<&Operation>,
 ) -> Result<Grant, Error> {
     let deadline = Deadline::start();
     let opened = match deadline.ask(open) {
@@ -64,7 +60,7 @@ fn decide_about<D: Disk>(
     };
     let mut facts = collect(opened, disk, &deadline);
     // Last, so that a query about the disk that used up the time is named first.
-    facts.places = find(computer, others, &deadline);
+    facts.places = find(computer, operation, &deadline);
     Ok(decide(&facts)?)
 }
 

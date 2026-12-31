@@ -27,6 +27,7 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     // The text of the paths of volumes.
     ("crates/skugga-guard/src/places.rs", Purpose::Read),
     ("crates/skugga-guard/src/places/tests.rs", Purpose::Read),
+    ("crates/skugga-guard/src/repository/tests.rs", Purpose::Read),
     // Opens disks and volumes without any access.
     ("crates/skugga-guard/src/windows.rs", Purpose::Guard),
     // Also reads disks, to show that they are unchanged.

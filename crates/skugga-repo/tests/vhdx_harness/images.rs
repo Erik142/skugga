@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::{fs, mem};
 
-use skugga_guard::ledger::NAME;
+use skugga_guard::ledger::{Entry, FileIdentity, NAME};
 
+use super::ledger::{Ledger, PLAIN};
 use super::programs::{Image, Request};
 use super::vhdx::LedgerAside;
-use super::{Disks, harness, is_listed, ledger, links};
+use super::{Disks, LIMIT, harness, is_listed, ledger, links};
 
 #[test]
 fn scripts_name_a_disk_only_by_its_image() {
@@ -22,6 +23,7 @@ fn scripts_name_a_disk_only_by_its_image() {
     let file = format!("vdisk file=\"{}\"", path.display());
     let select = format!("select {file}");
     let create = format!("create {file} maximum=64 type=expandable");
+    let create_large = format!("create {file} maximum=256 type=expandable");
     let create_child = format!("create {file} parent=\"{}\"", other.display());
     let child = Request::CreateChild {
         child: &image,
@@ -29,6 +31,7 @@ fn scripts_name_a_disk_only_by_its_image() {
     };
     let cases = [
         (Request::Create(&image), vec![create]),
+        (Request::CreateLarge(&image), vec![create_large]),
         (child, vec![create_child]),
         (
             Request::Attach(&image),
@@ -130,6 +133,34 @@ fn next_start_removes_a_child_before_its_parent() {
     assert_eq!(disks.borrow().detached, paths);
     assert!(!paths[0].exists() && !paths[1].exists());
     assert_eq!(ledger::read(directory.path()).unwrap(), []);
+}
+
+/// The volume with the inner image is gone once the outer one is detached.
+#[test]
+fn next_start_removes_an_inner_image_before_the_outer_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let disks = Rc::<RefCell<Disks>>::default();
+    let killed = harness(directory.path(), &disks).unwrap();
+    let folder = killed.folder_for_volume().unwrap();
+    drop(killed);
+    let paths = [directory.path().join("outer.vhdx"), folder.join("a.vhdx")];
+    let mut ledger = Ledger::open(directory.path(), PLAIN, LIMIT).unwrap();
+    for path in paths.clone() {
+        fs::write(&path, "image").unwrap();
+        let identity = FileIdentity::of(&path).unwrap().unwrap();
+        disks.borrow_mut().attached.push(path.clone());
+        ledger.add(Entry { path, identity }).unwrap();
+    }
+    drop(ledger);
+
+    let harness = harness(directory.path(), &disks).unwrap();
+    let [outer, inner] = paths;
+    assert!(!outer.exists() && !inner.exists());
+    assert_eq!(disks.borrow().detached, [inner, outer]);
+    assert_eq!(ledger::read(directory.path()).unwrap(), []);
+    // The folder that is left is no obstacle, but one with a file in it is.
+    fs::write(harness.folder_for_volume().unwrap().join("a"), "").unwrap();
+    harness.folder_for_volume().unwrap_err();
 }
 
 #[test]

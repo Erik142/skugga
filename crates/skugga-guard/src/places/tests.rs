@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 
 use super::*;
-use crate::facts::NoAnswer;
+use crate::facts::{Answer, NoAnswer};
 
 const WINDOWS: &str = r"C:\Windows";
 const BOOT: &str = r"\Device\HarddiskVolume1";
@@ -56,7 +56,7 @@ impl Fake {
     }
 
     fn places(self) -> Places {
-        find(self, Ok(Vec::new()), &Deadline::start())
+        find(self, None, &Deadline::start())
     }
 
     /// The disks of Windows, of the boot partition and of the page files.
@@ -113,6 +113,15 @@ impl Computer for Fake {
         let files = files.map(|(_, files)| files.clone()).unwrap_or_default();
         Ok(files.into_iter().map(|it| image(it.to_owned())).collect())
     }
+
+    /// There is no link.
+    fn final_path(&self, folder: &Path) -> io::Result<String> {
+        Ok(folder.to_str().unwrap().to_owned())
+    }
+
+    fn shared_folder(&self, _: &str) -> io::Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 fn below(path: &str) -> VolumeName {
@@ -144,6 +153,39 @@ fn volume_over_several_disks_protects_all_of_them() {
         fake.move_to(file, &[7, 5, 7, 9]);
         assert_eq!(fake.found()[at], Ok(vec![5, 7, 9]), "{file}");
     }
+}
+
+/// The disks of the repository and of the source, for a repository on the volume of the page file.
+fn found_for(fake: Fake, sources: &[u32]) -> [Answer<Vec<u32>>; 2] {
+    let repository = RepositoryPlace {
+        path: PAGE_FILE.into(),
+        id: [0; 16],
+        read_id: |_| Err(ErrorKind::Other.into()),
+    };
+    let operation = Operation::new(repository);
+    let operation = sources
+        .iter()
+        .fold(operation, |it, &disk| it.with_source(disk));
+    let places = find(fake, Some(&operation), &Deadline::start());
+    [places.repository, places.source]
+}
+
+#[test]
+fn repository_and_source_are_on_disks_of_their_own() {
+    let found = found_for(Fake::new(), &[]);
+    assert_eq!(found, [Ok(vec![2]), Ok(Vec::new())]);
+
+    // Source 4 is a virtual disk in a file on disk 6.
+    let mut fake = Fake::new();
+    fake.keep_in(4, r"\\?\Volume{a}\a.vhdx", &[6]);
+    assert_eq!(found_for(fake, &[4, 5]), [Ok(vec![2]), Ok(vec![4, 5, 6])]);
+
+    let mut fake = Fake::new();
+    fake.silent = Some(5);
+    assert_eq!(found_for(fake, &[5]), [Ok(vec![2]), FAILED]);
+    let mut fake = Fake::new();
+    fake.silent = Some(2);
+    assert_eq!(found_for(fake, &[5]), [FAILED, Ok(vec![5])]);
 }
 
 /// What goes wrong, and whether it is with Windows, the boot partition and the page files.

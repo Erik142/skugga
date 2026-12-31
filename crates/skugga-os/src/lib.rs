@@ -19,8 +19,8 @@ pub use file_id::FileId;
 #[cfg(windows)]
 pub use windows::{
     Volume, allocated_size, change_time, create_admin_file, create_admin_folder, disk, file_id,
-    link_count, page_files, program_data, rights, set_sparse, system_partition, volume,
-    volume_disks, volume_path, windows_folder,
+    final_path, link_count, page_files, program_data, rights, set_sparse, shared_folder,
+    system_partition, volume, volume_disks, volume_path, windows_folder,
 };
 
 /// What a disk of Windows says about itself. `None` means that the disk has no such thing.

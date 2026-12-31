@@ -16,6 +16,8 @@ use super::ledger::{self, Ledger, Making};
 use super::programs::VolumeName;
 use super::programs::{Checked, Image, Machine, Programs, Request};
 
+mod nested;
+
 /// Another test with a disk takes a minute or more, because of the pauses of `diskpart`.
 const LEDGER_LIMIT: Duration = Duration::from_secs(20 * 60);
 
@@ -96,7 +98,7 @@ impl Harness {
     /// Makes an image that is not in the ledger. Only for tests of the guard (write-guard FR-11).
     /// A run that is killed leaves it behind.
     pub fn create_unlisted(&self, name: &str) -> Result<Vhdx<'_>, String> {
-        let vhdx = self.name_image(name)?;
+        let vhdx = self.name_image(&self.directory, name)?;
         self.machine.run(Request::Create(&vhdx.image))?;
         Ok(vhdx)
     }
@@ -104,7 +106,7 @@ impl Harness {
     /// Makes a differencing image, and writes it down in the ledger. It must be dropped before
     /// its parent.
     pub fn create_child<'a>(&'a self, name: &str, parent: &'a Vhdx) -> Result<Vhdx<'a>, String> {
-        let child = self.name_image(name)?;
+        let child = self.name_image(&self.directory, name)?;
         self.machine.run(Request::CreateChild {
             child: &child.image,
             parent: &parent.image,
@@ -128,10 +130,10 @@ impl Harness {
     }
 
     /// The image does not exist yet.
-    fn name_image(&self, name: &str) -> Result<Vhdx<'_>, String> {
+    fn name_image(&self, folder: &Path, name: &str) -> Result<Vhdx<'_>, String> {
         let time = explain("the clock", SystemTime::now().duration_since(UNIX_EPOCH))?;
         let name = format!("{name}-{}-{}.vhdx", process::id(), time.as_nanos());
-        let image = Image::new(&self.directory, self.directory.join(name))?;
+        let image = Image::new(folder, folder.join(name))?;
         Ok(Vhdx {
             harness: self,
             image,
@@ -153,7 +155,7 @@ impl Harness {
     }
 
     fn remove_leftover(&self, entry: Entry) -> Result<(), String> {
-        let image = Image::new(&self.directory, entry.path)?;
+        let image = Image::new(&self.folder_of(&entry.path), entry.path)?;
         let identity = explain("an old image", FileIdentity::of(image.path()))?;
         if identity == Some(entry.identity) {
             return self.remove(&image);

@@ -54,6 +54,13 @@ impl<'a> Disk<'a> {
         self.volume().map(|volume| volume.root())
     }
 
+    /// The root folder of the volume, by its letter, which was checked to lead there still.
+    pub fn letter_root(&self) -> Result<PathBuf, String> {
+        let root = self.letter.get().ok_or("the disk has no letter")?.root();
+        self.expect_volume_at(&root, &self.volume()?)?;
+        Ok(root)
+    }
+
     /// Gives the letter of this disk to another one, as somebody else could. This disk still
     /// takes it for its own. Only for tests of the harness.
     pub fn lose_letter_to(&self, other: &Disk) -> Result<(), String> {

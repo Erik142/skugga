@@ -16,8 +16,8 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// <https://learn.microsoft.com/windows-server/administration/windows-commands/diskpart-scripts-and-examples>
 const PAUSE: Duration = Duration::from_secs(15);
 
-/// The path of a disk image that lies directly in the directory of the harness, and cannot end
-/// the quotes or the line of a script.
+/// The path of a disk image that lies directly in a directory of the harness, and cannot end the
+/// quotes or the line of a script.
 #[derive(Debug, Clone)]
 pub struct Image(PathBuf);
 
@@ -92,6 +92,9 @@ impl Letter {
 pub enum Request<'a> {
     /// Makes an image of 64 MiB, which is not attached.
     Create(&'a Image),
+    /// Makes an image of 256 MiB. One of 64 MiB fits on its volume, although it grows in steps of
+    /// 32 MiB.
+    CreateLarge(&'a Image),
     /// Makes an image that holds only the differences to another one. It is not attached.
     CreateChild {
         child: &'a Image,
@@ -109,15 +112,16 @@ fn select(image: &Image) -> String {
     format!("select vdisk file=\"{}\"", image.0.display())
 }
 
+fn create(image: &Image, mib: u32) -> String {
+    let path = image.0.display();
+    format!("create vdisk file=\"{path}\" maximum={mib} type=expandable")
+}
+
 impl Request<'_> {
     pub fn script(self) -> Vec<String> {
         match self {
-            Request::Create(Image(path)) => {
-                let path = path.display();
-                vec![format!(
-                    "create vdisk file=\"{path}\" maximum=64 type=expandable"
-                )]
-            }
+            Request::Create(image) => vec![create(image, 64)],
+            Request::CreateLarge(image) => vec![create(image, 256)],
             Request::CreateChild { child, parent } => {
                 let (child, parent) = (child.0.display(), parent.0.display());
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]

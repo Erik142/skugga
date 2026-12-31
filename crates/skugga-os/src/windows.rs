@@ -5,6 +5,7 @@ pub mod disk;
 mod folder;
 mod places;
 mod security;
+mod share;
 mod volume;
 
 use std::ffi::{OsString, c_void};
@@ -30,7 +31,8 @@ use windows_sys::core::{BOOL, PCWSTR};
 pub use folder::program_data;
 pub use places::{page_files, system_partition, windows_folder};
 pub use security::{create_admin_file, create_admin_folder, rights};
-pub use volume::{volume_disks, volume_path};
+pub use share::shared_folder;
+pub use volume::{final_path, volume_disks, volume_path};
 
 use crate::file_id::{FileId, expect_id};
 

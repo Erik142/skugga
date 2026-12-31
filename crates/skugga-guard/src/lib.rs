@@ -18,6 +18,8 @@ pub mod ledger;
 #[cfg(any(windows, test))]
 mod places;
 mod refused;
+#[cfg(any(windows, test))]
+mod repository;
 #[cfg(windows)]
 mod windows;
 
@@ -28,8 +30,10 @@ pub use facts::{
     Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
 };
 #[cfg(windows)]
-pub use places::system_places;
+pub use places::{Operation, system_places};
 pub use refused::{GuardRefused, Place, Query, Reason};
+#[cfg(windows)]
+pub use repository::RepositoryPlace;
 
 /// The file in the first of [`ledger::FOLDERS`] that forbids writing to physical disks, whatever
 /// it contains.

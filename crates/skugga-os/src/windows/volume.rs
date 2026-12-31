@@ -7,7 +7,8 @@ use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+    GetVolumePathNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{DISK_EXTENT, VOLUME_DISK_EXTENTS};
@@ -28,6 +29,34 @@ pub fn volume_path(file: &str) -> io::Result<String> {
         GetVolumeNameForVolumeMountPointW(root.as_ptr(), buffer, capacity)
     })?;
     Ok(volume.trim_end_matches('\\').to_owned())
+}
+
+/// The path of an open file or folder without any link, mount point or drive letter: below
+/// `\\?\UNC\` if it is on a server, and otherwise below the path of its volume.
+pub fn final_path(file: &File) -> io::Result<String> {
+    match final_path_by(file, VOLUME_NAME_DOS) {
+        Ok(path) if path.starts_with(r"\\?\UNC\") => Ok(path),
+        // The other form fails for a volume that has neither a letter nor a mount point.
+        Ok(_) | Err(_) => final_path_by(file, VOLUME_NAME_GUID),
+    }
+}
+
+fn final_path_by(file: &File, form: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<String> {
+    // Longer than any path of Windows.
+    let mut path = vec![0; 1 << 16];
+    let capacity = u32::try_from(path.len()).map_err(io::Error::other)?;
+    // SAFETY: the handle is open for as long as `file` is borrowed, and `path` is writable for
+    // `capacity` units.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), capacity, form)
+    };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A longer path is not written, and its length is returned.
+    let length = usize::try_from(length).map_err(io::Error::other)?;
+    let path = path.get(..length).ok_or(io::ErrorKind::InvalidData)?;
+    String::from_utf16(path).map_err(io::Error::other)
 }
 
 /// The numbers of the disks that hold a part of a volume, one for each part. `volume` needs no
@@ -82,7 +111,7 @@ fn text(call: impl FnOnce(*mut u16, u32) -> BOOL) -> io::Result<String> {
 }
 
 /// Refuses a zero inside, which would end the path too early.
-fn with_zero(path: &str) -> io::Result<Vec<u16>> {
+pub(super) fn with_zero(path: &str) -> io::Result<Vec<u16>> {
     if path.contains('\0') {
         return Err(io::ErrorKind::InvalidInput.into());
     }

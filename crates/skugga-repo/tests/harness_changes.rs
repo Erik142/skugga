@@ -187,6 +187,53 @@ fn selected_disk_is_the_only_one_with_a_mark() {
 }
 
 #[test]
+fn letter_is_checked_before_a_test_uses_it() {
+    let setup = Setup::new();
+    let image = setup.attached_image();
+    let disk = Disk::of(&image).unwrap();
+    disk.change(Kind::Format).unwrap();
+    assert!(disk.letter_root().unwrap_err().contains("no letter"));
+    disk.change(Kind::AssignLetter).unwrap();
+    let root = disk.letter_root().unwrap();
+    let letters = setup.state.borrow().letters.clone();
+    assert_eq!(letters[1], (root, volume_of(5)));
+    setup.state.borrow_mut().letters[1].1 = volume_of(0);
+    assert!(disk.letter_root().unwrap_err().contains("leads to"));
+}
+
+#[test]
+fn image_is_made_inside_only_on_the_volume_of_the_outer_one() {
+    let setup = Setup::new();
+    let harness = &setup.harness;
+    let outer = harness.create_large("outer").unwrap();
+    outer.attach().unwrap();
+    let other = setup.attached_image();
+    let [outer_disk, other_disk] = [&outer, &other].map(|image| {
+        let disk = Disk::of(image).unwrap();
+        disk.change(Kind::Format).unwrap();
+        disk
+    });
+    let folder = harness.folder_for_volume().unwrap();
+    let refused = |reason| {
+        let error = harness.create_inside("inner", &outer).err().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "{reason}");
+    };
+    refused("no volume");
+    other_disk.change(Kind::Mount(&folder)).unwrap();
+    refused("is on [6]");
+    outer_disk.change(Kind::Mount(&folder)).unwrap();
+
+    let inner = harness.create_inside("inner", &outer).unwrap();
+    let path = inner.path().to_owned();
+    assert_eq!(path.parent(), Some(&*folder));
+    let entries = ledger::read(folder.parent().unwrap()).unwrap();
+    assert_eq!(entries.last().unwrap().path, path);
+    drop(inner);
+    assert!(!path.exists());
+}
+
+#[test]
 fn volume_is_mounted_only_to_an_empty_folder() {
     let setup = Setup::new();
     let image = setup.attached_image();

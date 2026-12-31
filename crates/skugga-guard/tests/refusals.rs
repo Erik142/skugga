@@ -16,21 +16,33 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::{OpenOptionsExt, symlink_file};
 use std::time::{Duration, Instant};
+use std::{env, io};
 
-use skugga_guard::{Error, GuardRefused, Reason, authorize};
+use skugga_guard::{Error, Grant, GuardRefused, Operation, Reason, RepositoryPlace, authorize};
 use vhdx::{Harness, existing_disks};
 
 /// Of a decision (write-guard NFR-02).
 const LIMIT: Duration = Duration::from_secs(5);
 const MIB: u64 = 1 << 20;
 
+/// For a repository on a disk that the runner had before the test.
+fn request(disk: u32) -> Result<Grant, Error> {
+    let operation = Operation::new(RepositoryPlace {
+        path: env::temp_dir(),
+        id: [0; 16],
+        read_id: |_| Err(io::ErrorKind::Unsupported.into()),
+    });
+    let started = Instant::now();
+    let result = authorize(disk, &operation);
+    let time = started.elapsed();
+    println!("disk {disk}, {} ms: {result:?}", time.as_millis());
+    assert!(time <= LIMIT, "disk {disk}: {time:?}");
+    result
+}
+
 /// The condition that the disk was refused for.
 fn reason(disk: u32) -> Reason {
-    let started = Instant::now();
-    let error = authorize(disk).unwrap_err();
-    let time = started.elapsed();
-    println!("disk {disk}, {} ms: {error}", time.as_millis());
-    assert!(time <= LIMIT, "disk {disk}: {time:?}");
+    let error = request(disk).unwrap_err();
     let Error::GuardRefused(GuardRefused {
         disk: named,
         reason,
@@ -42,9 +54,12 @@ fn reason(disk: u32) -> Reason {
     reason
 }
 
-/// Whether the disk meets every condition up to its places, which are not all found out yet.
-fn passes_the_ledger(disk: u32) -> bool {
-    matches!(reason(disk), Reason::PlaceUnknown { .. })
+/// Shows that a later refusal has the reason that the test gave it.
+fn assert_authorised(disk: u32, case: &str) {
+    match request(disk) {
+        Ok(grant) => assert_eq!(grant.disk(), disk, "{case}"),
+        Err(error) => panic!("{case}: {error}"),
+    }
 }
 
 /// For reading only.
@@ -109,7 +124,7 @@ fn refuses_replaced_backing_file() {
     let harness = Harness::start().unwrap();
     let vhdx = harness.create("replaced").unwrap();
     vhdx.attach().unwrap();
-    assert!(passes_the_ledger(vhdx.disk_number().unwrap()));
+    assert_authorised(vhdx.disk_number().unwrap(), "not replaced");
 
     vhdx.replace().unwrap();
     vhdx.attach().unwrap();
@@ -134,13 +149,13 @@ fn ledger_must_be_a_real_file() {
     let vhdx = harness.create("listed").unwrap();
     vhdx.attach().unwrap();
     let disk = vhdx.disk_number().unwrap();
-    assert!(passes_the_ledger(disk));
+    assert_authorised(disk, "unchanged");
 
     let aside = harness.set_ledger_aside().unwrap();
     assert_eq!(reason(disk), Reason::NotInLedger, "missing");
     let intact = fs::read(aside.real()).unwrap();
     aside.put(&intact).unwrap();
-    assert!(passes_the_ledger(disk), "a copy");
+    assert_authorised(disk, "a copy");
     aside.put(&intact[..intact.len() - 1]).unwrap();
     assert_eq!(reason(disk), Reason::NotInLedger, "damaged");
     aside.clear().unwrap();
@@ -148,13 +163,13 @@ fn ledger_must_be_a_real_file() {
     assert_eq!(fs::read(aside.place()).unwrap(), intact);
     assert_eq!(reason(disk), Reason::NotInLedger, "a link");
     drop(aside);
-    assert!(passes_the_ledger(disk), "restored");
+    assert_authorised(disk, "restored");
 }
 
 #[test]
 fn disk_9999_is_an_invalid_argument() {
     let _harness = Harness::start().unwrap();
-    let error = authorize(9999).unwrap_err();
+    let error = request(9999).unwrap_err();
     let is_expected = matches!(error, Error::InvalidArgument { disk: 9999 });
     assert!(is_expected, "{error:?}");
 }

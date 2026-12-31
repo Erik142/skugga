@@ -42,7 +42,9 @@ struct Disks {
 impl Disks {
     fn run(&mut self, request: Request) -> Result<String, String> {
         match request {
-            Request::Create(image) => fs::write(image.path(), "image").unwrap(),
+            Request::Create(image) | Request::CreateLarge(image) => {
+                fs::write(image.path(), "image").unwrap();
+            }
             Request::CreateChild { child, parent } => {
                 assert!(parent.path().exists(), "no parent");
                 fs::write(child.path(), "child").unwrap();

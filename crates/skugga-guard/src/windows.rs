@@ -1,8 +1,9 @@
 //! The disks and volumes of this computer. This is the only file of the program that opens one.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
 
 use skugga_os::{BackingImage, DiskDescription, DiskGeometry, disk};
 
@@ -22,6 +23,24 @@ impl OpenDisk {
 /// Without any access, so nothing can be read or changed.
 fn open(path: &str) -> io::Result<File> {
     OpenOptions::new().access_mode(0).open(path)
+}
+
+/// Follows every link. Also without any access.
+fn open_folder(path: &Path) -> io::Result<File> {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let mut options = OpenOptions::new();
+    options.access_mode(0);
+    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)
+}
+
+/// `std` has the same kind for these as for a folder that is not there.
+fn tell_missing_server(error: io::Error) -> io::Error {
+    const ERROR_BAD_NETPATH: i32 = 53;
+    const ERROR_BAD_NET_NAME: i32 = 67;
+    match error.raw_os_error() {
+        Some(ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME) => ErrorKind::HostUnreachable.into(),
+        _ => error,
+    }
 }
 
 impl Disk for OpenDisk {
@@ -83,5 +102,14 @@ impl Computer for ThisComputer {
 
     fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>> {
         disk::backing_images(&OpenDisk::new(disk)?.0)
+    }
+
+    fn final_path(&self, folder: &Path) -> io::Result<String> {
+        let folder = open_folder(folder).map_err(tell_missing_server)?;
+        skugga_os::final_path(&folder)
+    }
+
+    fn shared_folder(&self, name: &str) -> io::Result<Option<String>> {
+        skugga_os::shared_folder(name)
     }
 }
