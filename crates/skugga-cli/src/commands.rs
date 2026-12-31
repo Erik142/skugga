@@ -223,6 +223,12 @@ fn describe(warning: &Warning) -> String {
             "partition {partition}: not stored because it is marked as reserved, \
              although it has {len} bytes that may hold data"
         ),
+        Warning::PartitionExcluded { partition } => {
+            format!("partition {partition}: not stored because it was excluded")
+        }
+        Warning::StoredDecrypted { partition } => format!(
+            "partition {partition}: protected by BitLocker, its content is stored decrypted"
+        ),
         Warning::DamagedIndex { file } => {
             format!("{file} is damaged; what only it lists was stored again")
         }

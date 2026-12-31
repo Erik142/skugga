@@ -88,7 +88,7 @@ impl BlockSource for SnapshotSource<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::DiskDescription;
+    use crate::disk::{BitLocker, DiskDescription};
 
     /// Every byte says where it comes from: 0 for the disk, else a snapshot. It fails outside
     /// `len` bytes.
@@ -108,6 +108,10 @@ mod tests {
     }
 
     impl SnapshotDevice for Filled {
+        fn size(&self) -> u64 {
+            self.len
+        }
+
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
             self.read(offset, buf)
         }
@@ -133,6 +137,8 @@ mod tests {
                 name: String::new(),
                 offset,
                 len,
+                is_ntfs: true,
+                bitlocker: BitLocker::Off,
             },
             device: Box::new(Filled { value, len }),
         }

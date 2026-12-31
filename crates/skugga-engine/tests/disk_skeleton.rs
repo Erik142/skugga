@@ -36,7 +36,9 @@ use ntfs_image::bit;
 use ntfs_partition::{Content, NtfsPartition};
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
-use skugga_engine::disk::{DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, Volume};
+use skugga_engine::disk::{
+    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, Volume,
+};
 use skugga_engine::progress::Progress;
 use skugga_engine::report::Report;
 use skugga_format::manifest::{
@@ -89,6 +91,8 @@ impl Fixture {
             name: "volume 1".into(),
             offset: image.partitions[1].start as u64,
             len: content.bytes.len() as u64,
+            is_ntfs: true,
+            bitlocker: BitLocker::Off,
         };
         let snapshots = FakeSnapshots {
             contents: vec![(volume.name.clone(), Arc::new(content.bytes.clone()))],
@@ -100,6 +104,7 @@ impl Fixture {
             physical_sector_size: 4096,
             model: "Fake NVMe 1".into(),
             computer_name: "WORKSTATION".into(),
+            is_online: true,
             volumes: vec![volume],
         };
         let disk = FakeDisk {
@@ -121,11 +126,13 @@ impl Fixture {
             repository,
             options: &DiskBackupOptions {
                 label: label.into(),
+                ..DiskBackupOptions::default()
             },
             control: &Control {
                 progress: &|_: Progress| {},
                 cancel: &CancelToken::default(),
             },
+            notice: &|_| {},
         };
         backup.run(NonZeroUsize::new(2).unwrap())
     }

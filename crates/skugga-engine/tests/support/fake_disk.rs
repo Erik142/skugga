@@ -154,6 +154,10 @@ struct FakeDevice {
 }
 
 impl SnapshotDevice for FakeDevice {
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         if offset + buf.len() as u64 > self.unreadable_from {
             return Err(io::ErrorKind::TimedOut.into());

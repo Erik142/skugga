@@ -45,6 +45,8 @@ pub struct DiskDescription {
     pub model: String,
     /// Of the computer that the disk is in. At most 1 KiB.
     pub computer_name: String,
+    /// An offline disk is refused.
+    pub is_online: bool,
     pub volumes: Vec<Volume>,
 }
 
@@ -57,6 +59,22 @@ pub struct Volume {
     pub offset: u64,
     /// In bytes.
     pub len: u64,
+    /// Whether Windows says that it holds NTFS. Ignored if it is locked or converting.
+    pub is_ntfs: bool,
+    pub bitlocker: BitLocker,
+}
+
+/// The state of BitLocker on a volume.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BitLocker {
+    /// Not protected.
+    #[default]
+    Off,
+    /// Protected and readable, also while the protection is suspended.
+    Unlocked,
+    Locked,
+    /// Being encrypted or decrypted.
+    Converting,
 }
 
 /// Where a backup gets its snapshots from.
@@ -93,6 +111,9 @@ pub trait SnapshotSession: Send {
 
 /// The snapshot of one volume.
 pub trait SnapshotDevice: Send + Sync {
+    /// In bytes. A snapshot of another length than its partition is refused.
+    fn size(&self) -> u64;
+
     /// Like [`SourceDisk::read_at`], but `offset` is a position in the volume.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 }

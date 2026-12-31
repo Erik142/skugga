@@ -39,6 +39,10 @@ pub enum Warning {
     /// A partition with the type of a Microsoft reserved partition was not stored, although it is
     /// larger than one or holds a file system.
     ReservedSkipped { partition: u32, len: u64 },
+    /// The user excluded this partition, so it is recorded without its content.
+    PartitionExcluded { partition: u32 },
+    /// The partition is protected by BitLocker, and its content is stored decrypted.
+    StoredDecrypted { partition: u32 },
     /// An index file of the repository cannot be used. What only it lists was stored again.
     DamagedIndex { file: ObjectName },
     /// A tombstone of the repository is damaged or cannot be read. It may list packs with damaged

@@ -27,16 +27,23 @@ impl SnapshotSet {
         Ok(Self { session })
     }
 
-    /// `volumes` are those of [`Self::create`].
-    pub(super) fn open(&mut self, volumes: Vec<Volume>) -> Result<Vec<Part>, Error> {
-        let open = |volume: Volume| {
-            let device = self.session.open(&volume);
-            Ok(Part {
-                device: device.map_err(at(SnapshotStage::Open))?,
-                volume,
-            })
-        };
+    /// `volumes` are those of [`Self::create`], each with the number of its partition. A
+    /// snapshot of another length than its volume is refused (vss-backup BR-05).
+    pub(super) fn open(&mut self, volumes: Vec<(u32, Volume)>) -> Result<Vec<Part>, Error> {
+        let open = |(partition, volume)| self.open_one(partition, volume);
         volumes.into_iter().map(open).collect()
+    }
+
+    fn open_one(&mut self, partition: u32, volume: Volume) -> Result<Part, Error> {
+        let device = self.session.open(&volume);
+        let device = device.map_err(at(SnapshotStage::Open))?;
+        if device.size() != volume.len {
+            return Err(Error::UnsupportedPartition {
+                partition,
+                what: "its snapshot has another length; --exclude leaves it out",
+            });
+        }
+        Ok(Part { device, volume })
     }
 
     pub(super) fn complete(&mut self) -> Result<(), Error> {

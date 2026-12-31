@@ -6,14 +6,14 @@ use std::time::Instant;
 use skugga_format::manifest::SourceKind;
 use skugga_repo::Repository;
 
-use super::plan::{Treatment, decide, plan};
+use super::plan::{Treatment, decide, decrypted, plan, stored};
 use super::snapshot::SnapshotSet;
 use super::source::SnapshotSource;
 use super::{DiskDescription, SnapshotProvider, SourceDisk};
 use crate::Error;
 use crate::backup::{Accepted, Control, backup_info};
 use crate::layout::DiskLayout;
-use crate::report::Report;
+use crate::report::{Report, Warning};
 
 /// Larger ones are not believed.
 const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
@@ -22,6 +22,8 @@ const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
 pub struct DiskBackupOptions {
     /// Shown when backups are listed. Up to 1 KiB. If it is empty, the model of the disk is used.
     pub label: String,
+    /// Numbers in the partition table of partitions that are recorded without their content.
+    pub exclude: Vec<u32>,
 }
 
 /// A backup of a disk with a GPT, whose volumes may be in use.
@@ -32,6 +34,8 @@ pub struct DiskBackup<'a> {
     pub repository: &'a Repository,
     pub options: &'a DiskBackupOptions,
     pub control: &'a Control<'a>,
+    /// Told what the user has to know before there is a snapshot. The report has it too.
+    pub notice: &'a dyn Fn(&Warning),
 }
 
 impl DiskBackup<'_> {
@@ -42,6 +46,11 @@ impl DiskBackup<'_> {
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
         let description = self.disk.describe()?;
+        if !description.is_online {
+            return Err(Error::InvalidArgument {
+                detail: "the disk is offline",
+            });
+        }
         let info = backup_info(
             self.label(&description),
             SourceKind::Disk,
@@ -53,20 +62,14 @@ impl DiskBackup<'_> {
             parts: Vec::new(),
         };
         let layout = DiskLayout::read(&tables, Some(description.logical_sector_size))?;
-        let treatments = decide(&layout.gpt, &description.volumes)?;
-        let snapshotted = |treatment: &Treatment| match treatment {
-            Treatment::Stored(volume) => Some(volume.clone()),
-            Treatment::Reserved => None,
-        };
-        let volumes: Vec<_> = treatments.iter().filter_map(snapshotted).collect();
-        if let Some(directory) = self.repository.directory() {
-            self.disk.expect_outside(&volumes, directory)?;
-        }
+        let treatments = self.accept(&description, &layout)?;
+        let stored = stored(&layout.gpt, &treatments);
+        let volumes: Vec<_> = stored.iter().map(|(_, volume)| volume.clone()).collect();
 
         // Dropped after the source, which has the devices.
         let mut snapshots = SnapshotSet::create(self.snapshots, &volumes)?;
         let source = SnapshotSource {
-            parts: snapshots.open(volumes)?,
+            parts: snapshots.open(stored)?,
             ..tables
         };
         let (planned, warnings) = plan(&source, &layout.gpt, &treatments)?;
@@ -82,6 +85,26 @@ impl DiskBackup<'_> {
             warnings,
         };
         accepted.store(workers, || snapshots.complete())
+    }
+
+    /// Decides about all partitions, refuses what can be refused without a snapshot, and says
+    /// what the user has to know before there is one.
+    fn accept(
+        &self,
+        description: &DiskDescription,
+        layout: &DiskLayout,
+    ) -> Result<Vec<Treatment>, Error> {
+        let treatments = decide(&layout.gpt, &description.volumes, &self.options.exclude)?;
+        let stored = stored(&layout.gpt, &treatments);
+        if let Some(directory) = self.repository.directory() {
+            let volumes: Vec<_> = stored.iter().map(|(_, volume)| volume.clone()).collect();
+            self.disk.expect_outside(&volumes, directory)?;
+        }
+        let notices = stored
+            .iter()
+            .filter_map(|(number, it)| decrypted(*number, it));
+        notices.for_each(|warning| (self.notice)(&warning));
+        Ok(treatments)
     }
 
     fn label<'a>(&'a self, description: &'a DiskDescription) -> &'a str {
@@ -124,6 +147,7 @@ mod tests {
                 physical_sector_size: physical,
                 model: String::new(),
                 computer_name: String::new(),
+                is_online: true,
                 volumes: Vec::new(),
             };
             let recorded = physical_sector_size(&description);
