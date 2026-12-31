@@ -12,13 +12,12 @@ use skugga_guard::MARKER;
 use skugga_guard::ledger::{Entry, FOLDERS, FileIdentity, NAME};
 
 use super::ledger::{self, Ledger, Making};
-use super::programs::{Diskpart, Image, Request};
+#[cfg(windows)]
+use super::programs::VolumeName;
+use super::programs::{Checked, Image, Machine, Programs, Request};
 
 /// Another test with a disk takes a minute or more, because of the pauses of `diskpart`.
 const LEDGER_LIMIT: Duration = Duration::from_secs(20 * 60);
-
-/// Runs `diskpart`, or what stands for it in a test of the harness.
-type Run = Box<dyn Fn(Request) -> Result<String, String>>;
 
 /// Makes the images of one test. Only one exists on the computer at any time, so an image that
 /// is in the ledger at the start belongs to a run that was killed.
@@ -26,7 +25,7 @@ pub struct Harness {
     directory: PathBuf,
     making: Making,
     ledger: RefCell<Ledger>,
-    run: Run,
+    machine: Box<dyn Machine>,
 }
 
 impl Harness {
@@ -47,10 +46,9 @@ impl Harness {
         let [product, images] = FOLDERS.map(Path::new);
         let product = program_data.join(product);
         let directory = product.join(images);
-        let diskpart = Diskpart::new(&directory, variable)?;
+        let programs = Programs::new(&directory, variable)?;
         explain("the folder of skugga", (making.folder)(&product))?;
-        let run = Box::new(move |request: Request| diskpart.run(request));
-        let harness = Self::new(&directory, making, run)?;
+        let harness = Self::new(&directory, making, Box::new(ThisComputer(programs)))?;
         // After the start, which makes sure that no other harness does the same.
         match (making.file)(&product.join(MARKER)) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -61,7 +59,11 @@ impl Harness {
     }
 
     /// Waits for other tests with a disk, and removes what a killed run left.
-    pub fn new(directory: &Path, making: Making, run: Run) -> Result<Self, String> {
+    pub fn new(
+        directory: &Path,
+        making: Making,
+        machine: Box<dyn Machine>,
+    ) -> Result<Self, String> {
         explain("the directory for images", (making.folder)(directory))?;
         let ledger = explain("the ledger", Ledger::open(directory, making, LEDGER_LIMIT))?;
         // Not before, because the holder of the ledger may be a test that changes the rights.
@@ -72,7 +74,7 @@ impl Harness {
             directory: directory.to_owned(),
             making,
             ledger: RefCell::new(ledger),
-            run,
+            machine,
         };
         // From the end, because a parent cannot be deleted while its child is attached.
         for entry in explain("the ledger", ledger::read(directory))?
@@ -95,7 +97,7 @@ impl Harness {
     /// A run that is killed leaves it behind.
     pub fn create_unlisted(&self, name: &str) -> Result<Vhdx<'_>, String> {
         let vhdx = self.name_image(name)?;
-        (self.run)(Request::Create(&vhdx.image))?;
+        self.machine.run(Request::Create(&vhdx.image))?;
         Ok(vhdx)
     }
 
@@ -103,7 +105,7 @@ impl Harness {
     /// its parent.
     pub fn create_child<'a>(&'a self, name: &str, parent: &'a Vhdx) -> Result<Vhdx<'a>, String> {
         let child = self.name_image(name)?;
-        (self.run)(Request::CreateChild {
+        self.machine.run(Request::CreateChild {
             child: &child.image,
             parent: &parent.image,
         })?;
@@ -147,7 +149,7 @@ impl Harness {
 
     /// What Windows says about all attached images, with their paths.
     pub fn attached(&self) -> Result<String, String> {
-        (self.run)(Request::List)
+        self.machine.run(Request::List)
     }
 
     fn remove_leftover(&self, entry: Entry) -> Result<(), String> {
@@ -163,7 +165,7 @@ impl Harness {
     /// Keeps the entry if the image cannot be deleted, so that the next start tries again.
     fn remove(&self, image: &Image) -> Result<(), String> {
         // Fails if it is not attached. If it still is, it cannot be deleted.
-        let detached = (self.run)(Request::Detach(image));
+        let detached = self.machine.run(Request::Detach(image));
         match fs::remove_file(image.path()) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 let image = image.path().display();
@@ -175,6 +177,59 @@ impl Harness {
 
     fn forget(&self, image: &Image) -> Result<(), String> {
         explain("the ledger", self.ledger.borrow_mut().remove(image.path()))
+    }
+}
+
+/// The computer that the test runs on. Its questions are answered only on Windows.
+struct ThisComputer(Programs);
+
+impl Machine for ThisComputer {
+    fn run(&self, request: Request) -> Result<String, String> {
+        self.0.run(request)
+    }
+
+    fn change(&self, change: Checked) -> Result<String, String> {
+        self.0.change(&change)
+    }
+
+    fn volumes(&self) -> Result<String, String> {
+        self.0.volumes()
+    }
+
+    #[cfg(windows)]
+    fn disk_of(&self, image: &Image) -> Result<u32, String> {
+        let own = explain("the image", FileIdentity::of(image.path()))?;
+        let own = own.ok_or("the image is gone")?;
+        let kept_in = |disk| Ok((disk, own_file(disk)?));
+        let files: Result<Vec<_>, String> = existing_disks()?.into_iter().map(kept_in).collect();
+        let mut found = files?;
+        found.retain(|(_, file)| *file == Some(own));
+        match found[..] {
+            [(number, _)] => Ok(number),
+            _ => Err(format!("one disk was expected, not {found:?}")),
+        }
+    }
+
+    #[cfg(windows)]
+    fn check(&self, disk: u32) -> Result<(), String> {
+        skugga_guard::check(disk).map_err(|error| error.to_string())
+    }
+
+    #[cfg(windows)]
+    fn disks_with(&self, volume: &VolumeName) -> Result<Vec<u32>, String> {
+        let volume = explain("a volume", open(volume.device()))?;
+        explain("the disks of a volume", skugga_os::volume_disks(&volume))
+    }
+
+    #[cfg(windows)]
+    fn volume_at(&self, path: &Path) -> Result<Option<VolumeName>, String> {
+        let path = path.to_str().ok_or("a path that is not Unicode")?;
+        let name = match skugga_os::volume_path(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => explain(path, result)?,
+        };
+        let volume = VolumeName::parse(&name);
+        volume.map(Some).ok_or(format!("{name} is no volume"))
     }
 }
 
@@ -190,30 +245,36 @@ impl Vhdx<'_> {
     }
 
     pub fn attach(&self) -> Result<(), String> {
-        (self.harness.run)(Request::Attach(&self.image)).map(drop)
+        self.run(Request::Attach(&self.image))
+    }
+
+    pub fn detach(&self) -> Result<(), String> {
+        self.run(Request::Detach(&self.image))
     }
 
     /// Detaches and deletes the image, and makes another one with the same path. The ledger does
     /// not learn of it. Only for tests of the guard.
     pub fn replace(&self) -> Result<(), String> {
-        (self.harness.run)(Request::Detach(&self.image))?;
+        self.detach()?;
         explain("the old image", fs::remove_file(self.path()))?;
-        (self.harness.run)(Request::Create(&self.image)).map(drop)
+        self.run(Request::Create(&self.image))
+    }
+
+    fn run(&self, request: Request) -> Result<(), String> {
+        self.harness.machine.run(request).map(drop)
     }
 
     /// The number of the disk that the attached image is.
-    #[cfg(windows)]
     pub fn disk_number(&self) -> Result<u32, String> {
-        let own = explain("the image", FileIdentity::of(self.path()))?;
-        let own = own.ok_or("the image is gone")?;
-        let kept_in = |disk| Ok((disk, own_file(disk)?));
-        let files: Result<Vec<_>, String> = existing_disks()?.into_iter().map(kept_in).collect();
-        let mut found = files?;
-        found.retain(|(_, file)| *file == Some(own));
-        match found[..] {
-            [(number, _)] => Ok(number),
-            _ => Err(format!("one disk was expected, not {found:?}")),
-        }
+        self.harness.machine.disk_of(&self.image)
+    }
+
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    pub fn machine(&self) -> &dyn Machine {
+        &*self.harness.machine
     }
 }
 
@@ -245,12 +306,16 @@ pub fn existing_disks() -> Result<Vec<u32>, String> {
     Ok(existing)
 }
 
-/// Without any access, so nothing can be read or changed.
 #[cfg(windows)]
 fn open_disk(number: u32) -> io::Result<fs::File> {
+    open(&format!(r"\\.\PhysicalDrive{number}"))
+}
+
+/// Without any access, so nothing can be read or changed.
+#[cfg(windows)]
+fn open(path: &str) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let path = format!(r"\\.\PhysicalDrive{number}");
     fs::OpenOptions::new().access_mode(0).open(path)
 }
 

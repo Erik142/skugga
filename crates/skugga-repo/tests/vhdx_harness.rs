@@ -9,6 +9,7 @@ mod ledger;
 #[allow(dead_code, reason = "shared with other tests")]
 mod links;
 #[path = "common/programs.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
 mod programs;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with the tests of the guard")]
@@ -22,7 +23,7 @@ use std::time::Duration;
 use std::{fs, mem, slice, thread};
 
 use ledger::{Ledger, Making, PLAIN};
-use programs::Request;
+use programs::{Machine, Request};
 use skugga_guard::MARKER;
 use skugga_guard::ledger::{Entry, FOLDERS, FileIdentity, NAME};
 use vhdx::Harness;
@@ -52,7 +53,7 @@ impl Disks {
                 self.attached.push(image.path().to_owned());
             }
             Request::Detach(image) => self.detach(image.path())?,
-            Request::List => {}
+            Request::Selected(_) | Request::List => {}
         }
         let lines = self.attached.iter().map(|path| path.display().to_string());
         Ok(lines.collect::<Vec<_>>().join("\n"))
@@ -70,13 +71,26 @@ impl Disks {
     }
 }
 
+/// A computer with these disks. It answers no question, so nothing on them can be changed.
+struct Fake(Rc<RefCell<Disks>>);
+
+impl Machine for Fake {
+    fn run(&self, request: Request) -> Result<String, String> {
+        self.0.borrow_mut().run(request)
+    }
+}
+
 fn harness(directory: &Path, disks: &Rc<RefCell<Disks>>) -> Result<Harness, String> {
-    let disks = Rc::clone(disks);
-    Harness::new(
-        directory,
-        PLAIN,
-        Box::new(move |request| disks.borrow_mut().run(request)),
-    )
+    Harness::new(directory, PLAIN, Box::new(Fake(Rc::clone(disks))))
+}
+
+/// Shows that no program is started.
+struct NoPrograms;
+
+impl Machine for NoPrograms {
+    fn run(&self, _: Request) -> Result<String, String> {
+        panic!("a program was started");
+    }
 }
 
 fn is_listed(image: &Path) -> bool {
@@ -215,8 +229,8 @@ fn folder_that_others_can_change_is_refused() {
         is_protected: |_| Ok(false),
         ..PLAIN
     };
-    let run = Box::new(|_: Request| panic!("a program was started"));
-    let error = Harness::new(directory.path(), making, run).err().unwrap();
+    let harness = Harness::new(directory.path(), making, Box::new(NoPrograms));
+    let error = harness.err().unwrap();
     assert!(error.contains("others can change"), "{error}");
     assert!(image.exists() && is_listed(&image));
 }

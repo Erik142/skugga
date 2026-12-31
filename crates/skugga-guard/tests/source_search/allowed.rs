@@ -43,4 +43,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         Purpose::Harness,
     ),
     ("crates/skugga-repo/tests/common/vhdx.rs", Purpose::Harness),
+    // The names of the volumes of a fake computer.
+    ("crates/skugga-repo/tests/harness_changes.rs", Purpose::Read),
+    (
+        "crates/skugga-repo/tests/harness_changes/fake.rs",
+        Purpose::Read,
+    ),
 ];

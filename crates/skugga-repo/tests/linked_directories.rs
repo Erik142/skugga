@@ -2,6 +2,9 @@
 //! backup needs (repository-maintenance FR-15, FR-17, BR-01, BR-03; format.md section 11).
 
 mod common;
+#[cfg(windows)]
+#[path = "linked_directories/mount_point.rs"]
+mod mount_point;
 
 use std::fs;
 use std::io::ErrorKind;
@@ -96,6 +99,8 @@ fn linked_directories_are_refused_on_windows() {
         assert_refused(session.map(drop), kind);
         victim.assert_untouched(kind);
     }
+    #[cfg(windows)]
+    mount_point::check_mount_point();
 }
 
 #[test]
