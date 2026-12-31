@@ -318,7 +318,15 @@ pub(crate) fn summary(backup: &Backup) -> String {
         0 => String::new(),
         bytes => format!("  {bytes} bytes unreadable"),
     };
-    format!("{id}  {time}  {source}  {size} bytes{unreadable}  {label}")
+    let writers = match backup.failed_writers {
+        0 => String::new(),
+        count => format!("  failed writers: {count}"),
+    };
+    let computer = match info.host.as_str() {
+        "" => String::new(),
+        host => format!("  computer: {}", escape(host)),
+    };
+    format!("{id}  {time}  {source}  {size} bytes{unreadable}{writers}{computer}  {label}")
 }
 
 fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {

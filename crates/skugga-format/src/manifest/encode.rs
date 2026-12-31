@@ -1,6 +1,8 @@
 //! Section bodies as bytes. The fields are in file order.
 
-use super::{BackupInfo, Disk, OmittedRanges, RawExtent, Statistics, Stream, UnreadableRanges};
+use super::{
+    BackupInfo, Disk, FailedWriters, OmittedRanges, RawExtent, Statistics, Stream, UnreadableRanges,
+};
 
 pub(super) fn info(info: &BackupInfo) -> Vec<u8> {
     let strings = [&info.tool_version, &info.host, &info.label];
@@ -8,8 +10,7 @@ pub(super) fn info(info: &BackupInfo) -> Vec<u8> {
     out.push(info.source.code());
     out.extend_from_slice(&[0; 7]);
     for string in strings {
-        let len = u16::try_from(string.len()).expect("strings have at most 1 KiB");
-        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&string_len(string));
     }
     out.extend_from_slice(&[0; 2]);
     for string in strings {
@@ -92,6 +93,25 @@ pub(super) fn statistics(statistics: &Statistics) -> Vec<u8> {
     ]
     .map(u64::to_le_bytes)
     .concat()
+}
+
+pub(super) fn failed_writers(writers: &FailedWriters) -> Vec<u8> {
+    let mut out = count(writers.recorded.len()).to_vec();
+    out.extend_from_slice(&writers.total.to_le_bytes());
+    for writer in &writers.recorded {
+        out.extend_from_slice(&writer.class_id);
+        out.extend_from_slice(&writer.code.to_le_bytes());
+        out.extend_from_slice(&string_len(&writer.name));
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(writer.name.as_bytes());
+    }
+    out
+}
+
+fn string_len(string: &str) -> [u8; 2] {
+    u16::try_from(string.len())
+        .expect("strings have at most 1 KiB")
+        .to_le_bytes()
 }
 
 /// A number of bytes or entries that `check` has limited to far below 2^32.

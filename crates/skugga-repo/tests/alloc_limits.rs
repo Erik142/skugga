@@ -194,6 +194,7 @@ fn volume(stream_len: u64, omitted: usize) -> ManifestContent {
             ranges: vec![range; omitted],
         }],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     }
 }
@@ -256,6 +257,25 @@ fn with_full_tables(mut file: Vec<u8>, content: &ManifestContent) -> Vec<u8> {
     file.truncate(file.len() - TRAILER_LEN);
     seal(&mut file);
     file
+}
+
+/// The entries are real, so that only the limit of their number keeps the list small.
+fn failed_writers_case() {
+    let count = (1 << 18) + 1;
+    let mut writers = words(&[count, count]);
+    for _ in 0..count {
+        writers.extend(words(&[0, 0, 0, 0, 1, 0]));
+    }
+    let mut file = encoded(disk());
+    file.truncate(file.len() - TRAILER_LEN);
+    let spec = SectionSpec {
+        tag: 7,
+        critical: false,
+        repeatable: false,
+    };
+    write_section(&mut file, &spec, &writers);
+    seal(&mut file);
+    hostile("failed writers", &file, parse_manifest);
 }
 
 fn partition_table_cases() {
@@ -406,6 +426,7 @@ fn decompression_cases() {
 fn parsing_allocation_is_bounded() {
     index_cases();
     manifest_cases();
+    failed_writers_case();
     partition_table_cases();
     config_case();
     pack_cases();

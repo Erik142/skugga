@@ -190,6 +190,7 @@ Header (64; object id = backup id) · sections · trailer (40).
 | 4 | Stream | yes | 1 to 128 |
 | 5 | Omitted ranges | no | 0 to 1 per stream |
 | 6 | Statistics | no | 0 to 1 |
+| 7 | Failed writers | no | 0 to 1, only with source kind 1 |
 | 8 | Unreadable ranges | yes | 0 to 1 per stream |
 
 **Backup info**: created u64 (Unix seconds) · source kind u8 (1 disk, 2 volume, 3 disk image file) · reserved 7 · u16 lengths of tool version, host and label · reserved u16 · the three strings. Fixed part: 24 bytes. A disk image file has partition style GPT and follows all rules of a disk; only a volume has style "none".
@@ -245,6 +246,26 @@ R = ceil(length / (1024 x chunk size)), or 0 when content = 3.
 **Omitted ranges**: stream index u32 · count u32 · entries of {offset u64, length u64, reason u32, reserved u32}. Reasons: 1 page file, 2 hibernation, 3 swap file, 4 shadow storage. Informational: restore already sees these units as unused.
 
 **Statistics**: used bytes u64 · new raw bytes u64 · new stored bytes u64 · duration ms u64.
+
+**Failed writers**: applications (VSS writers) that failed during the snapshot of the disk, so that their files may be in the state of a power cut. Without a failure there is no section.
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 4 | Entry count n, 1 to 64 |
+| 4 | 4 | Number of writers that failed, at least n; greater than n only if n = 64 |
+| 8 | | n entries, one directly after the other |
+
+| Off in entry | Size | Field |
+|---|---|---|
+| 0 | 16 | Class id of the writer, a GUID |
+| 16 | 4 | Failure code (HRESULT), not 0 |
+| 20 | 2 | Length m of the name in bytes, 0 to 1024 |
+| 22 | 2 | Reserved |
+| 24 | m | Name |
+
+Entries are ascending by class id (as bytes), then name (as bytes), then code (as a number). Equal entries are allowed, because a writer can have several instances. The body ends with the last entry. A manifest that breaks one of these rules is rejected, when writing and when reading.
+
+Rules for writers of the format, which readers do **not** check: a longer name is cut at the last whole character that fits, before the entries are sorted. If more than 64 failed, the first 64 in this order are recorded.
 
 **Unreadable ranges**: stream index u32 · count u32 · entries of {offset u64, length u64}, in bytes from the start of the stream. The body is exactly 8 + 16 x count bytes long. The ranges are the parts of the source that could not be read. A manifest is rejected, when writing and when reading, unless all of this holds:
 
@@ -339,6 +360,7 @@ Checked before allocating. All arithmetic on file values is checked; overflow me
 | Sections per manifest | 512 |
 | Streams | 128 |
 | Raw extent | 1 MiB |
+| Failed writers | 64 entries |
 | Each string | 1 KiB |
 | Stream length | 64 TiB, multiple of the logical sector size |
 | Offsets | Every range inside its file; blob records are contiguous (section 6); streams and raw extents must not overlap |

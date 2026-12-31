@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use skugga_format::gpt::SectorSize;
-use skugga_format::manifest::{RawExtent, SourceKind};
+use skugga_format::manifest::{self, BackupInfo, FailedWriters, RawExtent, SourceKind};
 use skugga_repo::Repository;
 
 use super::plan::{Treatment, decide, decrypted, plan, stored};
@@ -51,11 +51,7 @@ impl DiskBackup<'_> {
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
         let description = self.describe()?;
-        let info = backup_info(
-            self.label(&description),
-            SourceKind::Disk,
-            &description.computer_name,
-        )?;
+        let info = self.info(&description)?;
         let tables = self.without_snapshots(&description)?;
         let layout = DiskLayout::read(&tables, Some(description.logical_sector_size))?;
         let treatments = self.accept(&description, &layout)?;
@@ -81,6 +77,7 @@ impl DiskBackup<'_> {
             layout,
             planned,
             warnings,
+            failed_writers: recorded_writers(&snapshots),
         };
         // When everything was read (FR-07, FR-14).
         let report = accepted.store(workers, || {
@@ -176,11 +173,12 @@ impl DiskBackup<'_> {
         Ok(treatments)
     }
 
-    fn label<'a>(&'a self, description: &'a DiskDescription) -> &'a str {
-        match self.options.label.as_str() {
+    fn info(&self, description: &DiskDescription) -> Result<BackupInfo, Error> {
+        let label = match self.options.label.as_str() {
             "" => &description.model,
             label => label,
-        }
+        };
+        backup_info(label, SourceKind::Disk, &description.computer_name)
     }
 }
 
@@ -190,6 +188,16 @@ fn writer_warnings(snapshots: &SnapshotSet<'_>) -> impl Iterator<Item = Warning>
         name: writer.name.clone(),
         code: writer.code,
     })
+}
+
+fn recorded_writers(snapshots: &SnapshotSet<'_>) -> Option<FailedWriters> {
+    let failed = snapshots.failed_writers.iter();
+    let failed = failed.map(|writer| manifest::FailedWriter {
+        class_id: writer.class_id,
+        name: writer.name.clone(),
+        code: writer.code.0,
+    });
+    FailedWriters::new(failed.collect())
 }
 
 /// The one to record: some disks and drivers state an impossible one.

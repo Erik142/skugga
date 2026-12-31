@@ -30,6 +30,8 @@ pub struct Backup {
     pub disk_bytes: u64,
     /// What could not be read from the source and is stored as zeros.
     pub unreadable_bytes: u64,
+    /// How many applications failed to prepare their files for the snapshot of the disk.
+    pub failed_writers: u32,
 }
 
 impl Backup {
@@ -40,6 +42,7 @@ impl Backup {
             info: manifest.content().info.clone(),
             disk_bytes: disk_bytes(manifest),
             unreadable_bytes: unreadable_bytes(manifest),
+            failed_writers: failed_writers(manifest),
         }
     }
 }
@@ -47,6 +50,11 @@ impl Backup {
 fn unreadable_bytes(manifest: &Manifest) -> u64 {
     let unreadable = manifest.content().unreadable.iter();
     unreadable.map(UnreadableRanges::total_len).sum()
+}
+
+fn failed_writers(manifest: &Manifest) -> u32 {
+    let failed = &manifest.content().failed_writers;
+    failed.as_ref().map_or(0, |failed| failed.total)
 }
 
 fn disk_bytes(manifest: &Manifest) -> u64 {

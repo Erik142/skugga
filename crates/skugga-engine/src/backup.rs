@@ -16,7 +16,8 @@ use skugga_format::config::ChunkSize;
 use skugga_format::gpt::Gpt;
 use skugga_format::header::ObjectId;
 use skugga_format::manifest::{
-    BackupInfo, Disk, ManifestContent, PartitionStyle, SourceKind, Statistics, StreamContent,
+    BackupInfo, Disk, FailedWriters, ManifestContent, PartitionStyle, SourceKind, Statistics,
+    StreamContent,
 };
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
@@ -106,6 +107,7 @@ impl Backup<'_> {
             layout,
             planned,
             warnings,
+            failed_writers: None,
         };
         accepted.store(workers, || Ok(()))
     }
@@ -122,6 +124,8 @@ pub(crate) struct Accepted<'a> {
     pub(crate) physical_sector_size: u32,
     pub(crate) planned: Vec<Planned<'a>>,
     pub(crate) warnings: Vec<Warning>,
+    /// For the manifest. The warnings have them too.
+    pub(crate) failed_writers: Option<FailedWriters>,
 }
 
 impl<'a> Accepted<'a> {
@@ -160,6 +164,7 @@ impl<'a> Accepted<'a> {
             streams: planned.into_iter().map(|it| it.stream).collect(),
             omitted: Vec::new(),
             statistics: Some(statistics),
+            failed_writers: self.failed_writers,
             unreadable: vec![],
         };
         let backup_id = session.commit(content, self.control.cancel)?;

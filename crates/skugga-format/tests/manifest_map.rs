@@ -7,9 +7,9 @@ use skugga_format::blob::BlobId;
 use skugga_format::config::ChunkSize;
 use skugga_format::header::{ObjectId, TRAILER_LEN, seal};
 use skugga_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, Manifest, ManifestContent,
-    OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RawExtent, SourceKind, Statistics,
-    Stream, StreamContent, UnreadableRange, UnreadableRanges,
+    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FailedWriter, FailedWriters, FileSystem,
+    Manifest, ManifestContent, OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RawExtent,
+    SourceKind, Statistics, Stream, StreamContent, UnreadableRange, UnreadableRanges,
 };
 use skugga_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
 use skugga_format::section::{SectionSpec, write_section};
@@ -85,6 +85,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         streams,
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     };
     // The streams of a volume have no partition number.
@@ -239,6 +240,7 @@ prop_compose! {
         strings in ("\\PC{0,20}", "\\PC{0,20}", "\\PC{0,20}"),
         statistics in proptest::option::of(any::<[u64; 4]>()),
         reasons in vec(select(vec![OmitReason::PageFile, OmitReason::ShadowStorage]), 0..4),
+        failed in vec((any::<[u8; 16]>(), "\\PC{0,20}", 1u32..), 0..70),
         has_unreadable: bool,
     ) -> ManifestContent {
         let mut content = content(streams);
@@ -246,6 +248,9 @@ prop_compose! {
             content.info.source = SourceKind::Volume;
             content.disk.partition_style = PartitionStyle::None;
             content.disk.partition_count = 0;
+        } else {
+            let writer = |(class_id, name, code)| FailedWriter { class_id, name, code };
+            content.failed_writers = FailedWriters::new(failed.into_iter().map(writer).collect());
         }
         content.info.created = created;
         (content.info.tool_version, content.info.host, content.info.label) = strings;

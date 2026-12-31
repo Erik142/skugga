@@ -133,6 +133,10 @@ impl SnapshotSet<'_> {
     /// Keeps those that failed earlier. An application can have several equal writers.
     fn ask_writers(&mut self) -> Result<(), Error> {
         let mut failed = self.step(SnapshotStage::WriterStatus, |it| it.failed_writers())?;
+        // A manifest cannot record a failure without a code.
+        for writer in failed.iter_mut().filter(|it| it.code == HResult(0)) {
+            writer.code = HResult::UNEXPECTED;
+        }
         let mut earlier = mem::take(&mut self.failed_writers);
         earlier.retain(|writer| !failed.contains(writer));
         failed.append(&mut earlier);

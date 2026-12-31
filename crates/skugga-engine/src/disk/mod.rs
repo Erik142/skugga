@@ -141,6 +141,7 @@ pub struct FailedWriter {
     pub class_id: Guid,
     /// Untrusted text, which can contain control characters.
     pub name: String,
+    /// If it is 0, another one is reported.
     pub code: HResult,
 }
 
@@ -248,7 +249,7 @@ impl HResult {
     pub const SNAPSHOT_IN_PROGRESS: Self = Self(0x8004_2316);
     /// There is no such snapshot.
     pub const SNAPSHOT_NOT_FOUND: Self = Self(0x8004_2308);
-    /// A step ended without an answer.
+    /// A step ended without an answer, or a writer failed without saying why.
     const UNEXPECTED: Self = Self(0x8000_FFFF);
 }
 

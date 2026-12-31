@@ -1,10 +1,10 @@
 //! Section bodies to values. Rules that span several fields are in `check`.
 
 use super::{
-    BackupInfo, Consistency, DISK, Disk, Encryption, ExtentRole, FileSystem, INFO, ManifestContent,
-    OMITTED, OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RAW_EXTENT, RawExtent,
-    STATISTICS, STREAM, SourceKind, Statistics, Stream, StreamContent, UNREADABLE, UnreadableRange,
-    UnreadableRanges,
+    BackupInfo, Consistency, DISK, Disk, Encryption, ExtentRole, FAILED_WRITERS, FailedWriter,
+    FailedWriters, FileSystem, INFO, ManifestContent, OMITTED, OmitReason, OmittedRange,
+    OmittedRanges, PartitionStyle, RAW_EXTENT, RawExtent, STATISTICS, STREAM, SourceKind,
+    Statistics, Stream, StreamContent, UNREADABLE, UnreadableRange, UnreadableRanges, writers,
 };
 use crate::blob::BlobId;
 use crate::bytes::Reader;
@@ -35,6 +35,10 @@ pub(super) fn content(sections: &[Section<'_>]) -> Result<ManifestContent, Forma
         streams: bodies(STREAM).map(stream).collect::<Result<_, _>>()?,
         omitted: bodies(OMITTED).map(omitted).collect::<Result<_, _>>()?,
         statistics: bodies(STATISTICS).next().map(statistics).transpose()?,
+        failed_writers: bodies(FAILED_WRITERS)
+            .next()
+            .map(failed_writers)
+            .transpose()?,
         unreadable: bodies(UNREADABLE)
             .map(unreadable)
             .collect::<Result<_, _>>()?,
@@ -47,20 +51,21 @@ fn info(mut reader: Reader<'_>) -> Result<BackupInfo, FormatError> {
     reader.zeros(7)?;
     let [tool_version, host, label] = [reader.u16()?, reader.u16()?, reader.u16()?];
     reader.zeros(2)?;
-    let mut string = |len: u16| {
-        let bytes = reader.take(len.into())?;
-        let text = str::from_utf8(bytes).map_err(|_| FormatError::corrupt("text is not UTF-8"))?;
-        Ok(text.to_owned())
-    };
     let info = BackupInfo {
         created,
         source,
-        tool_version: string(tool_version)?,
-        host: string(host)?,
-        label: string(label)?,
+        tool_version: string(&mut reader, tool_version)?,
+        host: string(&mut reader, host)?,
+        label: string(&mut reader, label)?,
     };
     end(&reader)?;
     Ok(info)
+}
+
+fn string(reader: &mut Reader<'_>, len: u16) -> Result<String, FormatError> {
+    let bytes = reader.take(len.into())?;
+    let text = str::from_utf8(bytes).map_err(|_| FormatError::corrupt("text is not UTF-8"))?;
+    Ok(text.to_owned())
 }
 
 fn disk(mut reader: Reader<'_>) -> Result<Disk, FormatError> {
@@ -186,6 +191,30 @@ fn statistics(mut reader: Reader<'_>) -> Result<Statistics, FormatError> {
     };
     end(&reader)?;
     Ok(statistics)
+}
+
+fn failed_writers(mut reader: Reader<'_>) -> Result<FailedWriters, FormatError> {
+    let count = to_usize(reader.u32()?)?;
+    let total = reader.u32()?;
+    // Before the list is read, because an entry takes more room in memory than in the file.
+    writers::check_count(count).map_err(FormatError::corrupt)?;
+    let recorded = (0..count)
+        .map(|_| failed_writer(&mut reader))
+        .collect::<Result<_, _>>()?;
+    end(&reader)?;
+    Ok(FailedWriters { total, recorded })
+}
+
+fn failed_writer(reader: &mut Reader<'_>) -> Result<FailedWriter, FormatError> {
+    let class_id = reader.array()?;
+    let code = reader.u32()?;
+    let name_len = reader.u16()?;
+    reader.zeros(2)?;
+    Ok(FailedWriter {
+        class_id,
+        name: string(reader, name_len)?,
+        code,
+    })
 }
 
 /// Takes `count` entries of `N` bytes, so the count is known to be real before it is used.

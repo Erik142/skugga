@@ -79,6 +79,7 @@ fn content(unreadable: Vec<UnreadableRanges>) -> ManifestContent {
             new_stored: 3,
             duration_ms: 4,
         }),
+        failed_writers: None,
         unreadable,
     };
     with_tables(&mut content, 0);
