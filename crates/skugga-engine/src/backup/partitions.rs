@@ -9,7 +9,7 @@ use skugga_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream,
 use skugga_format::region_map::AllocationUnit;
 
 use crate::Error;
-use crate::probe::{self, Allocation, UsedClusters};
+use crate::probe::{self, Allocation};
 use crate::report::Warning;
 use crate::signature;
 use crate::source::{BlockSource, Provenance, read_range};
@@ -17,7 +17,7 @@ use crate::source::{BlockSource, Provenance, read_range};
 /// The unit of partitions whose allocation is not known.
 const DEFAULT_UNIT: u32 = 4096;
 /// Microsoft reserved, E3C9E316-0B5C-4DB8-817D-F92DF00215AE. Nothing in it is worth keeping.
-const RESERVED: Guid = [
+pub(crate) const RESERVED: Guid = [
     0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
 ];
 
@@ -38,25 +38,29 @@ const WINDOWS_DATA: [Guid; 2] = [
 const MAX_RESERVED_LEN: u64 = 128 << 20;
 
 /// A partition and where its used units are recorded.
-pub(super) struct Planned {
+pub(crate) struct Planned<'a> {
     /// Its maps are missing until they are stored.
-    pub(super) stream: Stream,
-    /// Present if and only if the content is [`StreamContent::UsedUnits`]. The unit is a cluster.
-    pub(super) clusters: Option<UsedClusters>,
+    pub(crate) stream: Stream,
+    /// Present if and only if the content is [`StreamContent::UsedUnits`].
+    pub(crate) used: Option<UsedWithin<'a>>,
 }
 
+/// Returns one bit for each cluster in a range of bytes of the partition, as
+/// [`UsedClusters::within`](probe::UsedClusters::within) does. The allocation unit of the stream
+/// is a cluster.
+pub(crate) type UsedWithin<'a> = Box<dyn Fn(Range<u64>) -> Result<Vec<u8>, Error> + 'a>;
+
 /// Decides about all partitions, in the order of the table. Reads only file system metadata.
-pub(super) fn plan(
-    source: &dyn BlockSource,
+pub(super) fn plan<'a>(
+    source: &'a dyn BlockSource,
     gpt: &Gpt,
-) -> Result<(Vec<Planned>, Vec<Warning>), Error> {
+) -> Result<(Vec<Planned<'a>>, Vec<Warning>), Error> {
     let mut planned = Vec::new();
     let mut warnings = Vec::new();
     for (index, partition) in (0..).zip(&gpt.partitions) {
         let stream = unknown(index, partition, source.provenance().consistency);
         planned.push(if partition.type_guid == RESERVED {
-            warnings.extend(skipped(source, gpt.sector_size, &stream)?);
-            not_stored(stream)
+            skip(source, gpt.sector_size, stream, &mut warnings)?
         } else {
             examine(source, gpt.sector_size, stream, &mut warnings)?
         });
@@ -64,43 +68,38 @@ pub(super) fn plan(
     Ok((planned, warnings))
 }
 
-fn not_stored(stream: Stream) -> Planned {
+/// Records a reserved partition without its content. Says so if it may hold data.
+pub(crate) fn skip<'a>(
+    source: &dyn BlockSource,
+    sector_size: SectorSize,
+    stream: Stream,
+    warnings: &mut Vec<Warning>,
+) -> Result<Planned<'a>, Error> {
+    let range = source_range(&stream, sector_size.bytes());
+    let holds_data = stream.len > MAX_RESERVED_LEN || signature::has_content(source, &range)?;
+    warnings.extend(holds_data.then_some(Warning::ReservedSkipped {
+        partition: stream.partition_number,
+        len: stream.len,
+    }));
     let stream = Stream {
         content: StreamContent::NotStored,
         consistency: Consistency::NotApplicable,
         encryption: Encryption::None,
         ..stream
     };
-    Planned {
-        stream,
-        clusters: None,
-    }
-}
-
-/// Says so if a partition that is not stored may hold data.
-fn skipped(
-    source: &dyn BlockSource,
-    sector_size: SectorSize,
-    stream: &Stream,
-) -> Result<Option<Warning>, Error> {
-    let range = source_range(stream, sector_size.bytes());
-    let holds_data = stream.len > MAX_RESERVED_LEN || signature::has_content(source, &range)?;
-    Ok(holds_data.then_some(Warning::ReservedSkipped {
-        partition: stream.partition_number,
-        len: stream.len,
-    }))
+    Ok(Planned { stream, used: None })
 }
 
 /// `stream` is returned as it is unless it holds NTFS. BitLocker is refused.
-fn examine(
-    source: &dyn BlockSource,
+pub(crate) fn examine<'a>(
+    source: &'a dyn BlockSource,
     sector_size: SectorSize,
     mut stream: Stream,
     warnings: &mut Vec<Warning>,
-) -> Result<Planned, Error> {
+) -> Result<Planned<'a>, Error> {
     let range = source_range(&stream, sector_size.bytes());
-    let source = &FixedBootSector::read(source, range.start)?;
-    let boot = match probe::FileSystem::probe(source, range.clone())? {
+    let fixed = &FixedBootSector::read(source, range.start)?;
+    let boot = match probe::FileSystem::probe(fixed, range.clone())? {
         probe::FileSystem::Ntfs(boot) => Some(boot),
         probe::FileSystem::InvalidNtfs => None,
         probe::FileSystem::BitLocker => {
@@ -109,30 +108,27 @@ fn examine(
             });
         }
         probe::FileSystem::Unknown => {
-            return Ok(Planned {
-                stream,
-                clusters: None,
-            });
+            return Ok(Planned { stream, used: None });
         }
     };
     stream.file_system = FileSystem::Ntfs;
     stream.encryption = Encryption::None;
     stream.volume_serial = boot.map_or(0, |boot| boot.serial_number);
-    let mut clusters = None;
-    match allocation(source, range, sector_size, &stream.type_guid)? {
-        Allocation::Used(used) => {
+    let mut used: Option<UsedWithin<'_>> = None;
+    match allocation(fixed, range, sector_size, &stream.type_guid)? {
+        Allocation::Used(clusters) => {
             let boot = boot.expect("clusters are only read if the boot sector is valid");
             stream.content = StreamContent::UsedUnits;
             stream.allocation_unit = AllocationUnit::new(boot.cluster_size)
                 .expect("a cluster size is a valid allocation unit");
-            clusters = Some(used);
+            used = Some(Box::new(move |window| clusters.within(source, window)));
         }
         Allocation::AllUsed { reason } => warnings.push(Warning::AllSectorsStored {
             partition: stream.partition_number,
             reason,
         }),
     }
-    Ok(Planned { stream, clusters })
+    Ok(Planned { stream, used })
 }
 
 /// What has to be stored of an NTFS volume in a partition of this type.
@@ -212,7 +208,7 @@ pub(super) const fn source_range(stream: &Stream, sector_size: u32) -> Range<u64
 }
 
 /// A partition of which every sector is stored.
-fn unknown(index: u32, partition: &Partition, consistency: Consistency) -> Stream {
+pub(crate) fn unknown(index: u32, partition: &Partition, consistency: Consistency) -> Stream {
     Stream {
         index,
         partition_number: partition.number,

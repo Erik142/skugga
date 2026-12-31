@@ -224,8 +224,10 @@ const fn code(error: &Error) -> u8 {
         | Error::PartlyForgotten { source, .. }
         | Error::PruneStopped { source, .. } => code(source),
         Error::Unsupported { .. }
+        | Error::UnsupportedPartition { .. }
         | Error::InvalidTable { .. }
         | Error::Source { .. }
+        | Error::Snapshot { .. }
         | Error::Target { .. }
         | Error::EncryptedVolume { .. }
         | Error::Cancelled

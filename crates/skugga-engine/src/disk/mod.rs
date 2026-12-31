@@ -1,0 +1,130 @@
+//! Backing up a disk of a running system through snapshots of its volumes
+//! (`docs/architecture.md` sections 4 and 10).
+//!
+//! What asks the operating system is behind [`SourceDisk`] and [`SnapshotProvider`], which the
+//! caller passes in. The order of the steps of a snapshot is decided here.
+
+mod backup;
+mod plan;
+mod snapshot;
+mod source;
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+
+use crate::Error;
+
+pub use backup::{DiskBackup, DiskBackupOptions};
+
+/// A disk of the running system. It is only read.
+pub trait SourceDisk: Sync {
+    /// Asks anew each time. An error is returned to the caller of the backup as it is.
+    fn describe(&self) -> Result<DiskDescription, Error>;
+
+    /// Fills `buf` from `offset`, a position on the disk. It fails if the disk ends before.
+    ///
+    /// Several threads may call this at once, for any ranges. Neither the range nor `buf` need be
+    /// aligned to anything that a device asks for.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+
+    /// Fails if the repository in this directory lies on one of `volumes`, which are to be
+    /// stored. It is called before the snapshot, and before anything in the repository changes.
+    fn expect_outside(&self, volumes: &[Volume], repository: &Path) -> Result<(), Error>;
+}
+
+/// What the system says about a disk. The partitions come from the partition table instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskDescription {
+    /// In bytes.
+    pub size: u64,
+    pub logical_sector_size: u32,
+    /// As the disk states it. An impossible one is not recorded.
+    pub physical_sector_size: u32,
+    /// At most 1 KiB.
+    pub model: String,
+    /// Of the computer that the disk is in. At most 1 KiB.
+    pub computer_name: String,
+    pub volumes: Vec<Volume>,
+}
+
+/// A volume that lies in one piece on the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    /// Names it for the [`SnapshotProvider`], and for nothing else.
+    pub name: String,
+    /// In bytes from the start of the disk.
+    pub offset: u64,
+    /// In bytes.
+    pub len: u64,
+}
+
+/// Where a backup gets its snapshots from.
+pub trait SnapshotProvider {
+    /// A session for one set of snapshots. This must not block or fail: it asks the system
+    /// nothing, which is left to [`SnapshotSession::initialize`].
+    fn session(&self) -> Box<dyn SnapshotSession>;
+}
+
+/// The steps of one set of snapshots, called in the order in which they are listed. After one
+/// that fails, no other follows.
+///
+/// Dropping the session releases everything that it created, whatever steps were done. All
+/// devices from [`Self::open`] are dropped before.
+pub trait SnapshotSession: Send {
+    fn initialize(&mut self) -> Result<(), HResult>;
+
+    fn gather_metadata(&mut self) -> Result<(), HResult>;
+
+    /// All volumes get their snapshots at the same moment.
+    fn add_volumes(&mut self, volumes: &[Volume]) -> Result<(), HResult>;
+
+    fn prepare(&mut self) -> Result<(), HResult>;
+
+    /// Creates the snapshots.
+    fn create(&mut self) -> Result<(), HResult>;
+
+    /// Opens the snapshot of a volume that was added, for reading only. Called once for each.
+    fn open(&mut self, volume: &Volume) -> Result<Box<dyn SnapshotDevice>, HResult>;
+
+    /// Says that the backup has read everything. Until this succeeded there is no backup.
+    fn complete(&mut self) -> Result<(), HResult>;
+}
+
+/// The snapshot of one volume.
+pub trait SnapshotDevice: Send + Sync {
+    /// Like [`SourceDisk::read_at`], but `offset` is a position in the volume.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+}
+
+/// The step at which a snapshot failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SnapshotStage {
+    /// Not a step of a session: whoever opens the disk finds this out before.
+    #[error("privileges, which needs administrator rights")]
+    Privileges,
+    #[error("initialize")]
+    Initialize,
+    #[error("gather metadata")]
+    GatherMetadata,
+    #[error("add volumes")]
+    AddVolumes,
+    #[error("prepare")]
+    Prepare,
+    #[error("create")]
+    Create,
+    #[error("open")]
+    Open,
+    #[error("complete")]
+    Complete,
+}
+
+/// A code of Windows that says why something failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HResult(pub u32);
+
+impl fmt::Display for HResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:#010x}", self.0)
+    }
+}

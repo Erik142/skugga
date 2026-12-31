@@ -1,11 +1,13 @@
-//! Backing up a disk image into a repository (`docs/architecture.md` sections 4 to 6).
+//! Backing up a disk image into a repository (`docs/architecture.md` sections 4 to 6), and what
+//! the backup of a disk has in common with it.
 
-mod partitions;
+pub(crate) mod partitions;
 mod pipeline;
 mod reader;
 mod region;
 mod store;
 
+use std::mem;
 use std::num::NonZeroUsize;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -89,28 +91,72 @@ impl Backup<'_> {
             self.source.expect_outside(directory)?;
         }
         let provenance = self.source.provenance();
-        let info = backup_info(&self.options.label, provenance.kind)?;
+        // The disk need not come from the machine that reads the image.
+        let info = backup_info(&self.options.label, provenance.kind, "")?;
         let layout = DiskLayout::read(self.source, self.options.sector_size)?;
 
-        let (mut planned, mut warnings) = plan(self.source, &layout.gpt)?;
-        let (session, results) = self.store(&mut planned, &layout.gpt, workers)?;
+        let (planned, warnings) = plan(self.source, &layout.gpt)?;
+        let accepted = Accepted {
+            source: self.source,
+            repository: self.repository,
+            control: self.control,
+            started,
+            info,
+            physical_sector_size: layout.gpt.sector_size.bytes(),
+            layout,
+            planned,
+            warnings,
+        };
+        accepted.store(workers, || Ok(()))
+    }
+}
+
+/// A backup of which everything is known but the content. Nothing was stored yet.
+pub(crate) struct Accepted<'a> {
+    pub(crate) source: &'a dyn BlockSource,
+    pub(crate) repository: &'a Repository,
+    pub(crate) control: &'a Control<'a>,
+    pub(crate) started: Instant,
+    pub(crate) info: BackupInfo,
+    pub(crate) layout: DiskLayout,
+    pub(crate) physical_sector_size: u32,
+    pub(crate) planned: Vec<Planned<'a>>,
+    pub(crate) warnings: Vec<Warning>,
+}
+
+impl<'a> Accepted<'a> {
+    /// Stores the content and creates the backup. `before_commit` is called when everything was
+    /// read; if it fails, there is no backup.
+    pub(crate) fn store(
+        mut self,
+        workers: NonZeroUsize,
+        before_commit: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Report, Error> {
+        let mut planned = mem::take(&mut self.planned);
+        let (session, results) = self.store_content(&mut planned, workers)?;
+        let mut warnings = self.warnings;
         warnings.extend(unusable_files(&session));
         let stored = session.report();
         self.source
             .check_unchanged()
             .map_err(|source| Error::Source { offset: 0, source })?;
+        before_commit()?;
 
         let statistics = Statistics {
             used: results.used_bytes,
             new_raw: stored.raw_bytes,
             new_stored: stored.stored_bytes,
-            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         };
-        let outside = bytes_outside(&layout, self.source.size());
+        let outside = bytes_outside(&self.layout, self.source.size());
         let content = ManifestContent {
-            info,
-            disk: disk(&layout.gpt, self.source.size()),
-            raw_extents: layout.raw_extents.into(),
+            info: self.info,
+            disk: disk(
+                &self.layout.gpt,
+                self.source.size(),
+                self.physical_sector_size,
+            ),
+            raw_extents: self.layout.raw_extents.into(),
             streams: planned.into_iter().map(|it| it.stream).collect(),
             omitted: Vec::new(),
             statistics: Some(statistics),
@@ -130,12 +176,11 @@ impl Backup<'_> {
     /// Stores the content of all streams and adds the ids of their region maps to them. Returns
     /// the session for the commit, and what the writer counted. All progress is reported here,
     /// so before the commit.
-    fn store(
+    fn store_content(
         &self,
-        planned: &mut [Planned],
-        gpt: &Gpt,
+        planned: &mut [Planned<'_>],
         workers: NonZeroUsize,
-    ) -> Result<(Session<'_>, Stored), Error> {
+    ) -> Result<(Session<'a>, Stored), Error> {
         let chunk_size = ChunkSize::new(self.repository.chunk_size())
             .expect("the configuration of an open repository has a valid chunk size");
         let progress = Reporter::new(self.control.progress, Phase::Store, stored_len(planned));
@@ -147,7 +192,8 @@ impl Backup<'_> {
             workers,
         };
         let session = self.repository.start_session(&SessionOptions::default())?;
-        let regions = regions(self.source, planned, gpt.sector_size.bytes(), chunk_size);
+        let sector_size = self.layout.gpt.sector_size.bytes();
+        let regions = regions(planned, sector_size, chunk_size);
         let (session, stored) = pipeline.run(session, regions)?;
         progress.report();
         for (region, map_id) in &stored.map_ids {
@@ -158,7 +204,7 @@ impl Backup<'_> {
 }
 
 /// Size of all partitions whose content is stored.
-fn stored_len(planned: &[Planned]) -> u64 {
+fn stored_len(planned: &[Planned<'_>]) -> u64 {
     let streams = planned.iter().map(|it| &it.stream);
     streams
         .filter(|stream| stream.content != StreamContent::NotStored)
@@ -196,7 +242,12 @@ fn report(backup_id: ObjectId, stored: &SessionReport, statistics: &Statistics) 
     }
 }
 
-fn backup_info(label: &str, source: SourceKind) -> Result<BackupInfo, Error> {
+/// `host` is the computer that the disk is in, or empty.
+pub(crate) fn backup_info(
+    label: &str,
+    source: SourceKind,
+    host: &str,
+) -> Result<BackupInfo, Error> {
     if label.len() > MAX_LABEL_LEN {
         return Err(Error::InvalidArgument {
             detail: "label is longer than 1 KiB",
@@ -210,18 +261,17 @@ fn backup_info(label: &str, source: SourceKind) -> Result<BackupInfo, Error> {
         created,
         source,
         tool_version: env!("CARGO_PKG_VERSION").into(),
-        // The disk need not come from the machine that reads the image.
-        host: String::new(),
+        host: host.into(),
         label: label.into(),
     })
 }
 
 /// `source_len` is in bytes. The parser has refused a source that ends within a sector.
-fn disk(gpt: &Gpt, source_len: u64) -> Disk {
+fn disk(gpt: &Gpt, source_len: u64, physical_sector_size: u32) -> Disk {
     let sector_size = gpt.sector_size.bytes();
     Disk {
         logical_sector_size: sector_size,
-        physical_sector_size: sector_size,
+        physical_sector_size,
         total_sectors: source_len / u64::from(sector_size),
         partition_style: PartitionStyle::Gpt,
         guid: gpt.disk_guid,

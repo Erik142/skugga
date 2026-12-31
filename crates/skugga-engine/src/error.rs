@@ -8,6 +8,8 @@ use skugga_format::header::ObjectId;
 use skugga_repo::error::{MissingObject, Remedy, StorageOp, needed_by};
 use skugga_repo::storage::ObjectName;
 
+use crate::disk::{HResult, SnapshotStage};
+
 /// Why an engine operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -16,6 +18,9 @@ pub enum Error {
     /// The source may be intact, but this version cannot back it up.
     #[error("not supported by this version: {what}")]
     Unsupported { what: &'static str },
+    /// The same because of one partition, given by its number in the partition table.
+    #[error("partition {partition} is not supported by this version: {what}")]
+    UnsupportedPartition { partition: u32, what: &'static str },
     /// The source has a damaged partition table. It is not repaired from the other copy.
     #[error("the {table} partition table is invalid: {detail}")]
     InvalidTable {
@@ -25,6 +30,9 @@ pub enum Error {
     /// `offset` is where the failed read started, in bytes from the start of the source.
     #[error("reading the source at offset {offset} failed")]
     Source { offset: u64, source: io::Error },
+    /// No backup was created. `code` is what the system answered.
+    #[error("the snapshot failed at stage {stage} (code {code})")]
+    Snapshot { stage: SnapshotStage, code: HResult },
     #[error("{op} failed")]
     Target { op: TargetOp, source: io::Error },
     /// A restore stopped after it began to change the target, which is not usable now. After any
@@ -195,6 +203,26 @@ mod tests {
         for (op, expected) in cases {
             let error = Error::target(op)(io::ErrorKind::PermissionDenied.into());
             assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn failed_snapshot_names_its_stage_and_code() {
+        for (stage, code, expected) in [
+            (
+                SnapshotStage::Privileges,
+                0x8007_0005,
+                "the snapshot failed at stage privileges, which needs administrator rights \
+                 (code 0x80070005)",
+            ),
+            (
+                SnapshotStage::Create,
+                0x316,
+                "the snapshot failed at stage create (code 0x00000316)",
+            ),
+        ] {
+            let code = HResult(code);
+            assert_eq!(Error::Snapshot { stage, code }.to_string(), expected);
         }
     }
 }
