@@ -16,7 +16,9 @@ Requirements are those of [installation](installation.md).
 
 ## Checks
 
-CI runs these on Windows, Linux and macOS for every pull request and every push to `main`. The tests take about 17 minutes on an M-series Mac.
+CI runs these on Windows and Linux for every pull request and every push to `main`. macOS is the development
+machine and is not covered by CI: run the checks there to cover the Apple-only code and tests. The tests take
+about 17 minutes on an M-series Mac.
 
 ```bash
 cargo fmt --all --check

@@ -23,8 +23,8 @@ The engine is built portable first, then given its Windows backend:
 
 | Machine | Role |
 |---|---|
-| Mac (arm64, Rust 1.91.1) | Development, portable core, milestone 1 and 2 tests |
-| GitHub runners | CI for Windows (Windows Server), Linux x86_64 and macOS; the VSS spike ran there |
+| Mac (arm64, Rust 1.91.1) | Development, portable core, milestone 1 and 2 tests. macOS is not covered by CI or releases |
+| GitHub runners | CI for Windows (Windows Server) and Linux x86_64; the VSS spike ran there |
 | Linux arm64 VM on the Mac (to be made) | Linux tests |
 | Rented x86_64 Linux host with KVM | Runs the Windows VM, the boot-test VMs (OVMF, swtpm, emulated AHCI/NVMe) and Samba, driven over SSH from the Mac. Rented for a test run and deleted after it; renting needs the user's approval each time. Not rented yet |
 | Windows 11 x86_64 VM on the rented host | From M3, Windows tests that a runner cannot do, only on VHDX files created inside the VM |
