@@ -2212,7 +2212,7 @@ Push points (each needs the user's approval):
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER for AC-06, AC-07, AC-09, AC-10, AC-12
 - Gate: host + [P] + [R]
 
-#### T-80 — Protect the disks that Windows runs from          [ ] todo
+#### T-80 — Protect the disks that Windows runs from          [x] done
 - Type: slice
 - Requirements: FR-03, BR-02 (Windows, boot or EFI partition, page files)
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2221,13 +2221,13 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{places,volume}.rs}`, `crates/skugga-guard/src/{lib,places,authorize,collect,windows}.rs`, `places/tests.rs`, `tests/system_places.rs`, `crates/skugga-repo/tests/common/programs.rs` (two fixed PowerShell queries), the allowed list
 - Context: also gives the harness `check(number)`: the same function for a change that has no repository or source. It returns no handle.
 - Acceptance criteria:
-  - [ ] AC-17 `system_places_equal_those_of_windows` [R]: the disks of Windows, the EFI partition and each page file equal what PowerShell reports to the test.
-  - [ ] [P] A place that cannot be found protects every disk; a volume over several disks protects all of them; a place on a VHDX also protects the disks of its backing file, to the end; a cycle or an endless chain counts as unknown.
-  - [ ] [R] `accepts_a_ledger_vhdx_without_a_repository`: `check` passes a blank ledger VHDX.
+  - [x] AC-17 `system_places_equal_those_of_windows` [R]: the disks of Windows, the EFI partition and each page file equal what PowerShell reports to the test.
+  - [x] [P] A place that cannot be found protects every disk; a volume over several disks protects all of them; a place on a VHDX also protects the disks of its backing file, to the end; a cycle or an endless chain counts as unknown.
+  - [x] [R] `accepts_a_ledger_vhdx_without_a_repository`: `check` passes a blank ledger VHDX.
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard places`; RUNNER
 - Gate: host + [P] + [R]
 
-#### T-81 — The harness changes only its own disks; full volume and mount point          [ ] todo
+#### T-81 — The harness changes only its own disks; full volume and mount point          [x] done
 - Type: slice
 - Requirements: FR-15, BR-06, FR-11; windows-storage FR-13 (WS AC-17), FR-06 (WS AC-09)
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2236,10 +2236,10 @@ Push points (each needs the user's approval):
 - Files owned: `crates/skugga-repo/tests/common/{programs,vhdx,disks}.rs`, `tests/{harness_changes,vhdx_harness,full_volume,linked_directories}.rs`, the allowed list     Must not touch: `repo/src/**` (if `StorageFull` needs a product change, stop and report)
 - Context: changes take only a disk or volume object made from an attached image of the same test. Before each one, the harness calls `check`. A volume is its GUID path; a letter is assigned by the harness and checked right before each use. Scripts select by `vdisk file=`, never by a number or letter written in a test.
 - Acceptance criteria:
-  - [ ] AC-18 `harness_changes_only_its_own_disks` [R]: an unlisted attached image, a detached harness disk and a moved drive letter are refused for each kind of change, and no program was started.
-  - [ ] WS AC-17 `full_volume_is_reported` [R]: repository on a VHDX of 64 MiB, a larger backup gives `StorageFull`, the earlier backup has its full content.
-  - [ ] WS AC-09 `linked_directories_are_refused_on_windows` [R], mount-point case: a harness volume mounted in place of `packs/` gives `Storage`, nothing changed on that volume. The symlink and junction cases keep running as before.
-  - [ ] [P] with a fake check and fake programs: a failed check starts nothing; every program of BR-06 starts in one module; fixed queries are apart and take no object.
+  - [x] AC-18 `harness_changes_only_its_own_disks` [R]: an unlisted attached image, a detached harness disk and a moved drive letter are refused for each kind of change, and no program was started.
+  - [x] WS AC-17 `full_volume_is_reported` [R]: repository on a VHDX of 64 MiB, a larger backup gives `StorageFull`, the earlier backup has its full content.
+  - [x] WS AC-09 `linked_directories_are_refused_on_windows` [R], mount-point case: a harness volume mounted in place of `packs/` gives `Storage`, nothing changed on that volume. The symlink and junction cases keep running as before.
+  - [x] [P] with a fake check and fake programs: a failed check starts nothing; every program of BR-06 starts in one module; fixed queries are apart and take no object.
 - Verification: GATE; `cargo test --locked -p skugga-repo --test vhdx_harness`; RUNNER for AC-18, `full_volume_is_reported`, `linked_directories_are_refused_on_windows`, `harness_cleans_up_after_a_failure`
 - Gate: host + [R]    Risk/notes: first run of partition and format (A60).
 
@@ -2351,4 +2351,5 @@ Push points (each needs the user's approval):
 - 2026-12-30: T-76 done, gate and CROSS green on the Mac. For T-78/T-79: compare ledger and backing paths in one form (Windows reports the volume GUID form, the harness writes drive letters); pass only the child of a differencing disk, with `has_parent`; make `decide` crate-private once `authorize` and `check` exist; a place that a search did not find is `NoAnswer`, never an empty list.
 - 2026-12-30: T-77 done. T-78 (40584d8) and T-79 built, gate and CROSS green on the Mac, runner pending (P2). `authorize` takes no operation yet; T-82 adds it, and changes the AC-09 and AC-12 checks that expect `PlaceUnknown`.
 - 2026-12-31: P2 run 52825062906 green on all jobs, first try; its Windows log shows AC-06, 07, 09, 10, 12, disk 9999, AC-13 and the T-78 rights tests with `ok`. T-78 and T-79 done.
+- 2026-12-31: P3 run 52964909824 failed only in the mount-point test (it expected one pack; fixed in a5f0f4c). In run 52970973444 every test job is green, with AC-17, AC-18, WS AC-17 and WS AC-09 `ok`; the macOS arm64 build got no hosted runner and was rerun. T-80 and T-81 done.
 - 2026-12-31: T-80 built, gate and CROSS green on the Mac, runner pending (P3). Open for the security review: a ledger VHDX used as a Storage Spaces pool member may not be recognised (not tested); `volume.rs` repeats the `DeviceIoControl` helper of `disk.rs`. For T-82: resolve a repository path before taking it as lying on the volume its name starts with.
