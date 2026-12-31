@@ -2557,7 +2557,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_doubt`; `--test disk_memory`
 - Gate: host [P]
 
-#### T-88 — Snapshot steps: failures, time limits, writers, waiting          [ ] todo
+#### T-88 — Snapshot steps: failures, time limits, writers, waiting          [x] done
 - Type: slice
 - Requirements: FR-10, FR-11, FR-12, FR-13 (waiting), BR-02, BR-03, NFR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track A
