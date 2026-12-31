@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use skugga_engine::Error;
 use skugga_engine::disk::{
-    DiskDescription, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession, SnapshotStage,
-    SourceDisk, Volume,
+    BitmapPiece, DiskDescription, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession,
+    SnapshotStage, SourceDisk, Volume, VolumeState,
 };
+
+use crate::ntfs_partition::{Content, NtfsPartition};
 
 pub const FAILURE: HResult = HResult(0x8004_2301);
 
@@ -49,11 +51,57 @@ pub enum Event {
     },
 }
 
+pub type Alter = Arc<dyn Fn(&mut BitmapPiece) -> io::Result<()> + Send + Sync>;
+
+/// What the fake Windows answers about the volume in a snapshot, whatever the snapshot holds.
+#[derive(Clone)]
+pub struct Answers {
+    /// Without it, the query fails.
+    pub state: Option<VolumeState>,
+    /// Of the whole volume.
+    pub bitmap: Vec<u8>,
+    /// Changes each piece of the bitmap, or lets its query fail.
+    pub alter: Alter,
+}
+
+impl Answers {
+    /// The truth about a volume.
+    pub fn of(partition: &NtfsPartition, content: &Content) -> Self {
+        let mut bitmap = vec![0; partition.clusters.div_ceil(8)];
+        for cluster in (0..partition.clusters).filter(|&it| content.used[it]) {
+            bitmap[cluster / 8] |= 1 << (cluster % 8);
+        }
+        Self {
+            state: Some(VolumeState {
+                cluster_size: partition.cluster_size as u32,
+                cluster_count: partition.clusters as u64,
+                is_dirty: false,
+            }),
+            bitmap,
+            alter: Arc::new(|_| Ok(())),
+        }
+    }
+
+    fn piece(&self, first_cluster: u64, max_len: usize) -> io::Result<BitmapPiece> {
+        let rest = &self.bitmap[first_cluster as usize / 8..];
+        let state = self.state.expect("asked before the bitmap");
+        let mut piece = BitmapPiece {
+            first_cluster,
+            clusters_left: state.cluster_count - first_cluster,
+            bits: rest[..rest.len().min(max_len)].to_vec(),
+        };
+        (self.alter)(&mut piece)?;
+        Ok(piece)
+    }
+}
+
 /// Its snapshots have the given content, whatever is on the disk.
 #[derive(Default)]
 pub struct FakeSnapshots {
     /// By name of the volume.
     pub contents: Vec<(String, Arc<Vec<u8>>)>,
+    /// By name of the volume.
+    pub answers: Vec<(String, Answers)>,
     pub fails_at: Option<SnapshotStage>,
     /// The position in a snapshot from which on reads fail.
     pub unreadable_from: Option<u64>,
@@ -70,6 +118,7 @@ impl SnapshotProvider for FakeSnapshots {
     fn session(&self) -> Box<dyn SnapshotSession> {
         Box::new(FakeSession {
             contents: self.contents.clone(),
+            answers: self.answers.clone(),
             fails_at: self.fails_at,
             unreadable_from: self.unreadable_from,
             record: Arc::clone(&self.record),
@@ -81,6 +130,7 @@ impl SnapshotProvider for FakeSnapshots {
 
 struct FakeSession {
     contents: Vec<(String, Arc<Vec<u8>>)>,
+    answers: Vec<(String, Answers)>,
     fails_at: Option<SnapshotStage>,
     unreadable_from: Option<u64>,
     record: Arc<Mutex<Vec<Event>>>,
@@ -125,10 +175,9 @@ impl SnapshotSession for FakeSession {
     fn open(&mut self, volume: &Volume) -> Result<Box<dyn SnapshotDevice>, HResult> {
         self.step(SnapshotStage::Open)?;
         assert!(self.added.contains(&volume.name), "{volume:?}");
-        let mut contents = self.contents.iter();
-        let (_, bytes) = contents.find(|(name, _)| *name == volume.name).unwrap();
         Ok(Box::new(FakeDevice {
-            bytes: Arc::clone(bytes),
+            bytes: find(&self.contents, &volume.name),
+            answers: find(&self.answers, &volume.name),
             unreadable_from: self.unreadable_from.unwrap_or(u64::MAX),
             _open: Arc::clone(&self.devices),
         }))
@@ -147,8 +196,14 @@ impl Drop for FakeSession {
     }
 }
 
+fn find<T: Clone>(by_name: &[(String, T)], name: &str) -> T {
+    let found = by_name.iter().find(|(it, _)| it == name);
+    found.unwrap().1.clone()
+}
+
 struct FakeDevice {
     bytes: Arc<Vec<u8>>,
+    answers: Answers,
     unreadable_from: u64,
     _open: Arc<()>,
 }
@@ -163,6 +218,14 @@ impl SnapshotDevice for FakeDevice {
             return Err(io::ErrorKind::TimedOut.into());
         }
         copy(&self.bytes, offset, buf)
+    }
+
+    fn volume_state(&self) -> io::Result<VolumeState> {
+        self.answers.state.ok_or(io::ErrorKind::TimedOut.into())
+    }
+
+    fn bitmap(&self, first_cluster: u64, max_len: usize) -> io::Result<BitmapPiece> {
+        self.answers.piece(first_cluster, max_len)
     }
 }
 

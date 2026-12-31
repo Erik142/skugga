@@ -88,7 +88,7 @@ impl BlockSource for SnapshotSource<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::{BitLocker, DiskDescription};
+    use crate::disk::{BitLocker, BitmapPiece, DiskDescription, VolumeState};
 
     /// Every byte says where it comes from: 0 for the disk, else a snapshot. It fails outside
     /// `len` bytes.
@@ -114,6 +114,14 @@ mod tests {
 
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
             self.read(offset, buf)
+        }
+
+        fn volume_state(&self) -> io::Result<VolumeState> {
+            unreachable!()
+        }
+
+        fn bitmap(&self, _: u64, _: usize) -> io::Result<BitmapPiece> {
+            unreachable!()
         }
     }
 

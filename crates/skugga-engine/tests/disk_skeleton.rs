@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use backup_content::{StoredStream, read_streams};
 use backup_run::new_repository;
-use fake_disk::{Event, FAILURE, FakeDisk, FakeSnapshots};
+use fake_disk::{Answers, Event, FAILURE, FakeDisk, FakeSnapshots};
 use images::{Image, SECTOR};
 use ntfs_image::bit;
 use ntfs_partition::{Content, NtfsPartition};
@@ -96,6 +96,7 @@ impl Fixture {
         };
         let snapshots = FakeSnapshots {
             contents: vec![(volume.name.clone(), Arc::new(content.bytes.clone()))],
+            answers: vec![(volume.name.clone(), Answers::of(&VOLUME, &content))],
             ..FakeSnapshots::default()
         };
         let description = DiskDescription {

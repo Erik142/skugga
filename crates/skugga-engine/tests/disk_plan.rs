@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use backup_content::read_streams;
 use backup_run::new_repository;
-use fake_disk::{Event, FakeDisk, FakeSnapshots};
+use fake_disk::{Answers, Event, FakeDisk, FakeSnapshots};
 use images::{Image, SECTOR, noise};
 use ntfs_partition::NtfsPartition;
 use skugga_engine::Error;
@@ -94,7 +94,9 @@ struct Fixture {
 impl Fixture {
     /// Every volume has a snapshot of its own length with an NTFS volume in it.
     fn new(parts: &[Part]) -> Self {
-        let content = Arc::new(VOLUME.build(vec![0xFF; 25], &[]).bytes);
+        let content = VOLUME.build(vec![0xFF; 25], &[]);
+        let answers = Answers::of(&VOLUME, &content);
+        let content = Arc::new(content.bytes);
         let contents: Vec<_> = (0..)
             .zip(parts)
             .map(|(seed, part)| (part.type_guid, noise(seed, LEN)))
@@ -102,8 +104,10 @@ impl Fixture {
         let image = Image::with_types(SECTOR, &contents);
         let volumes = volumes(parts, &image);
         let snapshot = |volume: &Volume| (volume.name.clone(), Arc::clone(&content));
+        let answer = |volume: &Volume| (volume.name.clone(), answers.clone());
         let snapshots = FakeSnapshots {
             contents: volumes.iter().map(snapshot).collect(),
+            answers: volumes.iter().map(answer).collect(),
             ..FakeSnapshots::default()
         };
         let description = DiskDescription {

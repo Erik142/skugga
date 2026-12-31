@@ -5,6 +5,7 @@
 //! caller passes in. The order of the steps of a snapshot is decided here.
 
 mod backup;
+mod bitmap;
 mod plan;
 mod snapshot;
 mod source;
@@ -116,6 +117,40 @@ pub trait SnapshotDevice: Send + Sync {
 
     /// Like [`SourceDisk::read_at`], but `offset` is a position in the volume.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+
+    /// What Windows says about the NTFS volume in the snapshot, not about the running one.
+    fn volume_state(&self) -> io::Result<VolumeState>;
+
+    /// Asks Windows which clusters of the volume in the snapshot are used, from `first_cluster`
+    /// on. That is inside the volume and a multiple of 32768. `max_len` is in bytes.
+    ///
+    /// The answer has exactly the bytes up to the last cluster, or `max_len` if those are more.
+    /// That Windows has more data than fits is no error. Where the answer starts and how many
+    /// clusters are left is passed on as Windows says it: the caller refuses what does not fit.
+    fn bitmap(&self, first_cluster: u64, max_len: usize) -> io::Result<BitmapPiece>;
+}
+
+/// What Windows says about an NTFS volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeState {
+    /// In bytes.
+    pub cluster_size: u32,
+    /// Of the whole volume.
+    pub cluster_count: u64,
+    /// Whether the volume is marked for a check, so that its allocation data may be wrong.
+    pub is_dirty: bool,
+}
+
+/// A part of the volume bitmap, as Windows returned it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BitmapPiece {
+    /// The cluster of the first bit. Windows may start before the one it was asked for.
+    pub first_cluster: u64,
+    /// How many clusters the volume has from `first_cluster` on, also if `bits` has fewer.
+    pub clusters_left: u64,
+    /// One bit for each cluster, least significant bit first. A set bit means used. Bits after
+    /// the last cluster have no meaning.
+    pub bits: Vec<u8>,
 }
 
 /// The step at which a snapshot failed.

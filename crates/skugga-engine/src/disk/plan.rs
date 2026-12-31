@@ -1,14 +1,18 @@
 //! What is done with each partition of a disk (vss-backup BR-01).
 
-use skugga_format::gpt::{Gpt, Partition};
-use skugga_format::manifest::{Consistency, Encryption, Guid, Stream, StreamContent};
+use skugga_format::gpt::{Gpt, Partition, SectorSize};
+use skugga_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
+use skugga_format::region_map::AllocationUnit;
 
-use super::source::SnapshotSource;
+use super::bitmap::VolumeBitmap;
+use super::source::{Part, SnapshotSource};
 use super::{BitLocker, Volume};
 use crate::Error;
-use crate::backup::partitions::{Planned, RESERVED, examine, skip, unknown};
+use crate::backup::partitions::{Planned, RESERVED, skip, unknown};
+use crate::ntfs::volume::Failure;
+use crate::probe::{self, BOOT_SECTOR_LEN};
 use crate::report::Warning;
-use crate::source::BlockSource;
+use crate::source::{BlockSource, read_range};
 
 /// Basic data, EBD0A0A2-B9E5-4433-87C0-68B6B72699C7. No other type is stored from a snapshot.
 const BASIC_DATA: Guid = [
@@ -104,7 +108,8 @@ pub(super) fn stored(gpt: &Gpt, treatments: &[Treatment]) -> Vec<(u32, Volume)> 
         .collect()
 }
 
-/// Looks for the used clusters of all partitions. `treatments` has one for each.
+/// Looks for the used clusters of all partitions. `treatments` has one for each, and `source` a
+/// snapshot of each that is stored.
 pub(super) fn plan<'a>(
     source: &'a SnapshotSource<'_>,
     gpt: &Gpt,
@@ -116,7 +121,10 @@ pub(super) fn plan<'a>(
         let stream = unknown(index, partition, source.provenance().consistency);
         planned.push(match treatment {
             Treatment::Stored(volume) => {
-                let planned = examine(source, gpt.sector_size, stream, &mut warnings)?;
+                let part = source.parts.iter().find(|it| it.volume == *volume);
+                let part = part.expect("every volume to store has a snapshot");
+                let (planned, doubt) = examine(source, part, gpt.sector_size, stream)?;
+                warnings.extend(doubt);
                 with_encryption(planned, volume, &mut warnings)
             }
             Treatment::Reserved => skip(source, gpt.sector_size, stream, &mut warnings)?,
@@ -129,6 +137,50 @@ pub(super) fn plan<'a>(
         });
     }
     Ok((planned, warnings))
+}
+
+/// Decides what to store of a volume. If its allocation data is in doubt, that is everything, and
+/// the reason is returned too.
+fn examine<'a>(
+    source: &'a SnapshotSource<'_>,
+    part: &'a Part,
+    sector_size: SectorSize,
+    mut stream: Stream,
+) -> Result<(Planned<'a>, Option<Warning>), Error> {
+    let start = part.volume.offset;
+    // A partition has at least one sector.
+    let boot_sector = read_range(source, start..start + BOOT_SECTOR_LEN)?;
+    let boot = match probe::FileSystem::identify(&boot_sector) {
+        probe::FileSystem::Ntfs(boot) => Some(boot),
+        probe::FileSystem::InvalidNtfs | probe::FileSystem::Unknown => None,
+        probe::FileSystem::BitLocker => {
+            return Err(Error::EncryptedVolume {
+                partition: stream.partition_number,
+            });
+        }
+    };
+    // Windows says so, whatever the boot sector looks like.
+    stream.file_system = FileSystem::Ntfs;
+    stream.encryption = Encryption::None;
+    stream.volume_serial = boot.map_or(0, |boot| boot.serial_number);
+    let bitmap = match VolumeBitmap::read(source, part, &boot_sector, sector_size) {
+        Ok(bitmap) => bitmap,
+        Err(Failure::Read(error)) => return Err(error),
+        Err(Failure::Doubt(reason)) => {
+            let warning = Warning::AllSectorsStored {
+                partition: stream.partition_number,
+                reason,
+            };
+            return Ok((Planned { stream, used: None }, Some(warning)));
+        }
+    };
+    let boot = boot.expect("the bitmap is only trusted if the boot sector is valid");
+    stream.content = StreamContent::UsedUnits;
+    stream.allocation_unit =
+        AllocationUnit::new(boot.cluster_size).expect("a cluster size is a valid allocation unit");
+    let used = Box::new(move |window| bitmap.within(window));
+    let used = Some(used as _);
+    Ok((Planned { stream, used }, None))
 }
 
 /// Records that the content of `volume` is encrypted, which its snapshot does not show.
