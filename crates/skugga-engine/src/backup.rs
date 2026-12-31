@@ -2,6 +2,7 @@
 
 mod partitions;
 mod pipeline;
+mod reader;
 mod region;
 mod store;
 
@@ -77,9 +78,10 @@ impl Backup<'_> {
     /// need too much memory; their number does not change what is stored.
     ///
     /// Everything about the options, the partition tables and the file systems that can be
-    /// refused is refused before the repository is locked. The source is only read by the calling
-    /// thread, and all other threads have ended when the call returns. After an error there is no
-    /// new backup, except after [`Error::Unverified`].
+    /// refused is refused before the repository is locked. The calling thread
+    /// reads the metadata of the source, and up to 4 others the content of its partitions. All
+    /// other threads have ended when the call returns. After an error there is no new backup,
+    /// except after [`Error::Unverified`].
     pub fn run(&self, workers: NonZeroUsize) -> Result<Report, Error> {
         let started = Instant::now();
         // Before the session, which removes files in the repository.
@@ -112,6 +114,7 @@ impl Backup<'_> {
             streams: planned.into_iter().map(|it| it.stream).collect(),
             omitted: Vec::new(),
             statistics: Some(statistics),
+            unreadable: vec![],
         };
         let backup_id = session.commit(content, self.control.cancel)?;
         let is_lacking = self.repository.lacks_durable_names();

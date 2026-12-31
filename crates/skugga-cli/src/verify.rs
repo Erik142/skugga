@@ -124,7 +124,12 @@ pub(crate) fn print_damage(
     error: &Error,
     backups: &[ObjectId],
 ) -> io::Result<()> {
-    writeln!(out, "damaged  {object}  {}", escape(&with_causes(error)))?;
+    // An object of a newer version may be intact.
+    let state = match error {
+        Error::Unsupported { .. } => "unsupported",
+        _ => "damaged",
+    };
+    writeln!(out, "{state}  {object}  {}", escape(&with_causes(error)))?;
     for backup in backups {
         writeln!(out, "affected backup: {backup}")?;
     }

@@ -135,19 +135,19 @@ impl Marker<'_, '_> {
 
     fn mark_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
         self.cancel.check()?;
-        let map = self.keep(region.backup, region.map_id, None)?;
+        let map = self.keep(region.backup(), region.map_id, None)?;
         let unit = region.stream.allocation_unit.bytes();
         let all_used = region.stream.content == StreamContent::AllSectors;
         if !self.walked.insert((map, region.len(), unit, all_used)) {
             return Ok(());
         }
-        let raw = self.read_map(region.backup, map)?;
+        let raw = self.read_map(region.backup(), map)?;
         let map = region.parse_map(&raw).map_err(|error| {
-            let object = file(ObjectName::Manifest(region.backup));
-            Obstacle::new(object, error).stop(Some(region.backup))
+            let object = file(ObjectName::Manifest(region.backup()));
+            Obstacle::new(object, error).stop(Some(region.backup()))
         })?;
         for (id, len) in region.data(&map) {
-            self.keep(region.backup, id, Some(len))?;
+            self.keep(region.backup(), id, Some(len))?;
         }
         Ok(())
     }

@@ -56,7 +56,7 @@ pub(crate) enum Failure {
     #[error("backups that are damaged or cannot be read: {count}")]
     UnusableBackups { count: usize, code: u8 },
     /// The command has printed it.
-    #[error("the repository has damaged objects: {count}")]
+    #[error("the repository has {}: {count}", kind_of(*.code))]
     Damage { count: usize, code: u8 },
 }
 
@@ -78,6 +78,14 @@ pub(crate) fn expect_manifests(repository: &Repository) -> Result<(), Failure> {
     match repository.is_missing_manifests()? {
         true => Err(Failure::ManifestsMissing),
         false => Ok(()),
+    }
+}
+
+/// Without any damage, the objects may be intact.
+const fn kind_of(code: u8) -> &'static str {
+    match code {
+        DAMAGED => "damaged objects",
+        _ => "objects that cannot be used",
     }
 }
 

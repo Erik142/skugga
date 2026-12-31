@@ -1,11 +1,10 @@
-//! The threads of a backup (`docs/architecture.md` section 5): the calling thread reads, workers
-//! hash and compress, and one writer stores.
+//! The threads of a backup (`docs/architecture.md` section 5): the calling thread plans what to
+//! read, a few readers read it, workers hash and compress, and one writer stores.
 //!
 //! Threads stop when a channel they use is disconnected, so each end of a channel is dropped by
 //! the last thread that uses it.
 
 use std::num::NonZeroUsize;
-use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
@@ -16,25 +15,31 @@ use skugga_format::region_map::Chunk;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::session::Session;
 
+use super::reader::{Job, Planner, READERS, Reader, Reads, Request, max_request_len};
 use super::region::Region;
 use super::store::{Action, ChunkStore, Claim, Finished, Stored, Writer};
 use crate::Error;
 use crate::progress::Reporter;
 use crate::source::BlockSource;
 
-/// So that workers find the next chunk while the reader waits for the source.
+/// So that workers find the next chunks while the readers wait for the source. Each reader has one
+/// more.
 const BUFFERS_PER_WORKER: usize = 2;
 /// One that the worker has finished, and one in the queue to the writer.
 const RESULTS_PER_WORKER: usize = 2;
 
-/// Memory for everything that grows with the number of workers. Of the 512 MiB that a backup may
-/// use besides the index, this leaves 64 MiB to the reader and the writer. With the largest chunks
-/// they need up to 25 MiB for the chunk and the region map at hand, and the session needs up to
-/// 20 MiB for the lists of the blobs that are in no index file yet.
-const MAX_WORKER_BYTES: usize = 448 << 20;
+/// Requests that wait for a reader, so that readers find the next one while the calling thread
+/// reads what is used in the next region.
+const QUEUED_REQUESTS: usize = READERS;
+
+/// Memory for the readers and everything that grows with the number of workers. Of the 512 MiB that
+/// a backup may use besides the index, this leaves 64 MiB to the calling thread and the writer.
+/// With the largest chunks they need up to 25 MiB for the chunk and the region map at hand, and
+/// the session needs up to 20 MiB for the lists of the blobs that are in no index file yet.
+const MAX_THREAD_BYTES: usize = 448 << 20;
 /// More than zstd allocates to compress a chunk of the largest size (1.3 MB, measured).
 const COMPRESSOR_BYTES: usize = 3 << 19;
-/// For each chunk in flight: the list of the chunks of its region (33 KiB), and what the buffer
+/// For each chunk or request in flight: the list of the chunks of its region (33 KiB), and what the buffer
 /// for a compressed chunk has in addition to the chunk size (up to 16 KiB).
 const CHUNK_OVERHEAD: usize = 64 << 10;
 
@@ -46,20 +51,18 @@ pub(super) struct Pipeline<'a> {
     pub(super) workers: NonZeroUsize,
 }
 
-/// A chunk that was read.
-struct Job {
-    region: Arc<Region>,
-    slot: usize,
-    /// Its position in the source.
-    range: Range<u64>,
-    /// From the pool, and as long as a full chunk. It starts with the content.
-    buffer: Vec<u8>,
+/// What the threads before the workers use to reach them and the writer.
+struct Inlet {
+    jobs: Sender<Job>,
+    free_buffers: Receiver<Vec<u8>>,
+    results: Sender<Finished>,
 }
 
 impl Pipeline<'_> {
     /// Stores all chunks and the maps of the regions. All threads have ended when this returns.
     ///
-    /// Of several errors, the first one is returned. It ends the session.
+    /// Of several errors, the first one is returned; one of the source counts once all reads that
+    /// come before it are done. It ends the session.
     pub(super) fn run<'r>(
         &self,
         session: Session<'r>,
@@ -67,12 +70,24 @@ impl Pipeline<'_> {
     ) -> Result<(Session<'r>, Stored), Error> {
         let store = ChunkStore::new(session);
         let failure = FirstError::default();
+        let reads = Reads::new(self.cancel, &failure);
         let writer = Writer::new(&store, self.cancel, self.progress.counts());
         let stored = thread::scope(|scope| {
-            let (reader, results) = self.start_workers(scope, &store);
+            let (inlet, results) = self.start_workers(scope, &store);
             let writer = scope.spawn(|| write(writer, results, &failure));
-            // The workers end after the reader, and the writer after all of them.
-            failure.keep(read(reader, regions));
+            let (requests, request_queue) = bounded(QUEUED_REQUESTS);
+            let reader = Reader {
+                source: self.source,
+                reads: &reads,
+                requests: request_queue,
+                free_buffers: inlet.free_buffers,
+                jobs: inlet.jobs,
+            };
+            let readers = vec![reader; READERS].into_iter();
+            readers.for_each(|reader| drop(scope.spawn(|| reader.run())));
+            // The readers end after the planner, the workers after all of them, and the writer
+            // after all workers.
+            self.planner(&reads, requests, inlet.results).run(regions);
             writer.join().expect("the writer does not panic")
         });
         match failure.0.into_inner() {
@@ -81,20 +96,20 @@ impl Pipeline<'_> {
         }
     }
 
-    /// Returns the reader, and the results for the writer.
+    /// Returns what leads to the workers, and the results for the writer.
     fn start_workers<'scope>(
         &self,
         scope: &'scope thread::Scope<'scope, '_>,
         store: &'scope ChunkStore<'_>,
-    ) -> (Reader<'_>, Receiver<Finished>) {
+    ) -> (Inlet, Receiver<Finished>) {
         let workers = worker_count(self.workers, self.chunk_size);
-        let buffer_count = workers * BUFFERS_PER_WORKER;
-        // There is room for all buffers in both queues, so only their number stops the reader.
+        let buffer_count = workers * BUFFERS_PER_WORKER + READERS;
+        // There is room for all buffers in both queues, so only their number stops the readers.
         let (jobs, job_queue) = bounded(buffer_count);
         let (free, free_buffers) = bounded(buffer_count);
         let (results, result_queue) = bounded(workers);
         for _ in 0..buffer_count {
-            let buffer = vec![0; self.chunk_size.bytes() as usize];
+            let buffer = vec![0; max_request_len(self.chunk_size)];
             free.send(buffer).expect("the receiver exists");
         }
         for _ in 0..workers {
@@ -107,116 +122,56 @@ impl Pipeline<'_> {
             };
             scope.spawn(move || worker.run());
         }
-        let reader = Reader {
-            source: self.source,
-            cancel: self.cancel,
-            progress: self.progress,
+        let inlet = Inlet {
             jobs,
             free_buffers,
             results,
         };
-        (reader, result_queue)
+        (inlet, result_queue)
+    }
+
+    fn planner<'a>(
+        &'a self,
+        reads: &'a Reads<'a>,
+        requests: Sender<Request>,
+        results: Sender<Finished>,
+    ) -> Planner<'a> {
+        Planner {
+            reads,
+            progress: self.progress,
+            chunks_per_request: max_request_len(self.chunk_size) / self.chunk_size.bytes() as usize,
+            requests,
+            results,
+            next: 0,
+        }
     }
 }
 
 /// As many workers as wanted, if there is memory for what they have in flight.
 fn worker_count(wanted: NonZeroUsize, chunk_size: ChunkSize) -> usize {
     let chunk_len = chunk_size.bytes() as usize;
-    // Each chunk can keep another region alive, whose bitmap has a bit for each 512 bytes of
-    // 1024 chunks. A compressed chunk has a buffer as large as an uncompressed one.
-    let chunk_bytes = chunk_len + chunk_len / 4 + CHUNK_OVERHEAD;
-    let worker_bytes = (BUFFERS_PER_WORKER + RESULTS_PER_WORKER) * chunk_bytes + COMPRESSOR_BYTES;
-    // There is room for 20 workers with the largest chunks.
-    wanted.get().min(MAX_WORKER_BYTES / worker_bytes)
-}
-
-struct Reader<'a> {
-    source: &'a dyn BlockSource,
-    cancel: &'a CancelToken,
-    progress: &'a Reporter<'a>,
-    jobs: Sender<Job>,
-    free_buffers: Receiver<Vec<u8>>,
-    /// For chunks that no worker has to see.
-    results: Sender<Finished>,
-}
-
-/// Reads all chunks with used units. Ends early without an error if the other threads have ended.
-fn read(
-    reader: Reader<'_>,
-    regions: impl Iterator<Item = Result<Region, Error>>,
-) -> Result<(), Error> {
-    for region in regions {
-        if !read_region(&reader, &Arc::new(region?))? {
-            break;
-        }
-    }
-    Ok(())
-}
-
-/// Returns whether the other threads still run.
-fn read_region(reader: &Reader<'_>, region: &Arc<Region>) -> Result<bool, Error> {
-    for (slot, range) in region.chunks().enumerate() {
-        if reader.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        reader.progress.report_if_due();
-        let is_sent = if region.units().any_used(&range) {
-            reader.read_chunk(region, slot, range)?
-        } else {
-            let unused = Finished {
-                region: Arc::clone(region),
-                slot,
-                len: range.end - range.start,
-                chunk: Chunk::Unused,
-                action: Action::Nothing,
-            };
-            reader.results.send(unused).is_ok()
-        };
-        if !is_sent {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-impl Reader<'_> {
-    /// Returns whether the workers still run.
-    fn read_chunk(
-        &self,
-        region: &Arc<Region>,
-        slot: usize,
-        range: Range<u64>,
-    ) -> Result<bool, Error> {
-        let Ok(mut buffer) = self.free_buffers.recv() else {
-            return Ok(false);
-        };
-        let read = self.source.read_at(range.start, &mut buffer[..len(&range)]);
-        read.map_err(|source| Error::Source {
-            offset: range.start,
-            source,
-        })?;
-        let job = Job {
-            region: Arc::clone(region),
-            slot,
-            range,
-            buffer,
-        };
-        Ok(self.jobs.send(job).is_ok())
-    }
-}
-
-/// `chunk` is not longer than a chunk can be.
-const fn len(chunk: &Range<u64>) -> usize {
-    (chunk.end - chunk.start) as usize
+    // Each chunk or request can keep another region alive, whose bitmap has a bit for each 512
+    // bytes of 1024 chunks.
+    let bitmap_len = chunk_len / 4;
+    let request_bytes = max_request_len(chunk_size) + bitmap_len + CHUNK_OVERHEAD;
+    // A compressed chunk has a buffer as large as an uncompressed one.
+    let result_bytes = chunk_len + bitmap_len + CHUNK_OVERHEAD;
+    let worker_bytes =
+        BUFFERS_PER_WORKER * request_bytes + RESULTS_PER_WORKER * result_bytes + COMPRESSOR_BYTES;
+    let reader_bytes = READERS * request_bytes + QUEUED_REQUESTS * (bitmap_len + CHUNK_OVERHEAD);
+    // There is room for 19 workers with the largest chunks.
+    wanted
+        .get()
+        .min((MAX_THREAD_BYTES - reader_bytes) / worker_bytes)
 }
 
 /// The first of the errors of all threads.
 #[derive(Default)]
-struct FirstError(OnceLock<Error>);
+pub(super) struct FirstError(OnceLock<Error>);
 
 impl FirstError {
     /// Returns whether there was no error.
-    fn keep(&self, result: Result<(), Error>) -> bool {
+    pub(super) fn keep(&self, result: Result<(), Error>) -> bool {
         result
             .map_err(|error| {
                 // An earlier error stays.
@@ -225,8 +180,12 @@ impl FirstError {
             .is_ok()
     }
 
-    fn is_set(&self) -> bool {
-        self.0.get().is_some()
+    pub(super) fn is_set(&self) -> bool {
+        self.get().is_some()
+    }
+
+    pub(super) fn get(&self) -> Option<&Error> {
+        self.0.get()
     }
 }
 
@@ -234,54 +193,67 @@ struct Worker<'a, 'r> {
     store: &'a ChunkStore<'r>,
     chunk_size: ChunkSize,
     jobs: Receiver<Job>,
-    /// Back to the reader.
+    /// Back to the readers.
     free: Sender<Vec<u8>>,
     results: Sender<Finished>,
 }
 
 impl Worker<'_, '_> {
-    /// Ends when the reader or the writer has ended.
+    /// Ends when the readers or the writer have ended.
     fn run(self) {
         // The writer only ends early after an error, which it has kept.
         let _ = self.jobs.iter().try_for_each(|mut job| {
-            let finished = self.finish(&mut job);
-            // The reader may have ended.
+            let sent = self.finish(&mut job);
+            // The readers may have ended.
             let _ = self.free.send(job.buffer);
-            self.results.send(finished).map_err(drop)
+            sent
         });
     }
 
-    fn finish(&self, job: &mut Job) -> Finished {
-        let bytes = &mut job.buffer[..len(&job.range)];
-        job.region.units().clear_unused(&job.range, bytes);
-        let (chunk, action) = if bytes.iter().all(|&byte| byte == 0) {
-            (Chunk::Zero, Action::Nothing)
-        } else {
-            let blob = Blob::new(BlobType::Data, &*bytes, self.chunk_size)
-                .expect("a chunk is neither empty nor longer than the chunk size");
-            let id = blob.id();
-            let action = match self.store.claim(id) {
-                Claim::Store => Action::Store(blob.compress_owned()),
-                Claim::Reused => Action::CountReused,
-                Claim::Duplicate => Action::Nothing,
-                Claim::Failed => Action::Fail,
+    /// Fails if the writer has ended.
+    fn finish(&self, job: &mut Job) -> Result<(), ()> {
+        let Job { request, buffer } = job;
+        let chunks = buffer.chunks_mut(self.chunk_size.bytes() as usize);
+        for (slot, bytes) in request.slots.clone().zip(chunks) {
+            let chunk = request.region.chunk(slot);
+            let len = chunk.end - chunk.start;
+            // It is not longer than a chunk can be.
+            let bytes = &mut bytes[..len as usize];
+            request.region.units().clear_unused(&chunk, bytes);
+            let (chunk, action) = self.examine(bytes);
+            let finished = Finished {
+                region: Arc::clone(&request.region),
+                slot,
+                len,
+                chunk,
+                action,
             };
-            (Chunk::Data(id), action)
-        };
-        Finished {
-            region: Arc::clone(&job.region),
-            slot: job.slot,
-            len: job.range.end - job.range.start,
-            chunk,
-            action,
+            self.results.send(finished).map_err(drop)?;
         }
+        Ok(())
+    }
+
+    fn examine(&self, bytes: &[u8]) -> (Chunk, Action) {
+        if bytes.iter().all(|&byte| byte == 0) {
+            return (Chunk::Zero, Action::Nothing);
+        }
+        let blob = Blob::new(BlobType::Data, bytes, self.chunk_size)
+            .expect("a chunk is neither empty nor longer than the chunk size");
+        let id = blob.id();
+        let action = match self.store.claim(id) {
+            Claim::Store => Action::Store(blob.compress_owned()),
+            Claim::Reused => Action::CountReused,
+            Claim::Duplicate => Action::Nothing,
+            Claim::Failed => Action::Fail,
+        };
+        (Chunk::Data(id), action)
     }
 }
 
 /// Stores the results until the workers have ended or something has failed.
 fn write(mut writer: Writer<'_, '_>, results: Receiver<Finished>, failure: &FirstError) -> Stored {
     for finished in results {
-        // After an error of the reader, the rest is of no use.
+        // After an error of the source, the rest is of no use.
         if failure.is_set() || !failure.keep(writer.add(finished)) {
             break;
         }
@@ -298,13 +270,19 @@ mod tests {
         // Chunk size in KiB, wanted workers, actual workers.
         for (chunk_kib, wanted, expected) in [
             (64, 1, 1),
-            (64, 1000, 217),
+            (64, 16, 16),
+            (64, 1000, 112),
+            (128, 1000, 107),
             (256, 16, 16),
-            (256, 1000, 149),
+            (256, 1000, 98),
+            (512, 1000, 84),
+            (1024, 1000, 65),
+            (2048, 1000, 37),
             (4096, 1, 1),
             (4096, 16, 16),
-            (4096, 20, 20),
-            (4096, 21, 20),
+            (4096, 19, 19),
+            (4096, 20, 19),
+            (4096, 1000, 19),
         ] {
             let chunk_size = ChunkSize::new(chunk_kib << 10).unwrap();
             let count = worker_count(NonZeroUsize::new(wanted).unwrap(), chunk_size);

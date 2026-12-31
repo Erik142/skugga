@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use skugga_format::config::ChunkSize;
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::{ExtentRole, Manifest, ManifestContent, RawExtent, StreamContent};
+use skugga_format::manifest::{
+    ExtentRole, Manifest, ManifestContent, RawExtent, StreamContent, UnreadableRanges,
+};
 use skugga_format::region_map::Chunk;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::reader::BlobReader;
@@ -15,7 +17,7 @@ use crate::Error;
 use crate::backup::Control;
 use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
-use crate::report::{RestoreReport, UnstoredPartition};
+use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
 use crate::target::{BlockTarget, DiskGeometry};
 
 /// Writes a backup to a target, which gets the size of the original disk.
@@ -72,6 +74,7 @@ pub fn restore(
     Ok(RestoreReport {
         written_bytes: restore.written_bytes,
         unstored: unstored(content),
+        unreadable: unreadable(content),
         duration: started.elapsed(),
     })
 }
@@ -204,6 +207,20 @@ fn unstored(content: &ManifestContent) -> Vec<UnstoredPartition> {
             name: partition_name(&stream.name),
         })
         .collect()
+}
+
+fn unreadable(content: &ManifestContent) -> Vec<UnreadablePartition> {
+    let of_stream = |ranges: &UnreadableRanges| {
+        let mut streams = content.streams.iter();
+        let stream = streams.find(|stream| stream.index == ranges.stream_index)?;
+        Some(UnreadablePartition {
+            number: stream.partition_number,
+            name: partition_name(&stream.name),
+            bytes: ranges.total_len(),
+        })
+    };
+    // A valid manifest has the stream of each.
+    content.unreadable.iter().filter_map(of_stream).collect()
 }
 
 /// The UTF-16LE text before the first zero. What is not valid text is replaced.

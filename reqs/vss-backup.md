@@ -31,6 +31,7 @@ Terms: *data volume* = an NTFS volume in a partition of type Basic Data. *Snapsh
 - FR-05 [Must]: The system shall open source disks and volumes for reading only.
 - FR-06 [Must]: If the repository lies on a volume that is to be stored, by BR-08 of [write-guard](write-guard.md) applied to volumes, then the system shall refuse the backup with `InvalidArgument`.
 - FR-07 [Must]: If the partition table, or the place of a volume on the disk, differs at the end of the run from the start, then the system shall fail with `Source` without creating a backup.
+- FR-25 [Must]: The disk source shall serve 4 calls of `read_at` at once, as [parallel-source-reads](parallel-source-reads.md) needs it. One synchronous handle is not enough, because Windows works through its requests one after the other.
 
 **Snapshot**
 - FR-08 [Must]: The system shall take the snapshots of all volumes that it stores in one snapshot set.
@@ -126,6 +127,7 @@ One criterion = one test. Volumes are formatted by Windows on VHDX files of the 
 - AC-12 `excluded_partition_is_recorded_without_content` [R] (FR-04): Given a disk with a FAT32 and an NTFS partition, When backed up with the first excluded, Then the backup succeeds, the report names the first And its stream has no content. Without the option it is refused.
 - AC-13 `repository_on_the_source_is_refused` [R] (FR-06): Given a repository on the volume to be stored, named by drive letter, by volume path, through a junction, through a loopback share and through the administrative share, and one in a VHDX whose file lies on that volume, When backed up, Then each returns `InvalidArgument` And no snapshot was taken.
 - AC-14 `changed_partition_table_creates_no_backup` [R] (FR-07): Given a partition that is added during the run, When it ends, Then `Source` is returned And no backup is listed.
+- AC-31 `disk_source_serves_four_reads_at_once` [R] (FR-25): Given an open disk source and 4 threads that each read other parts of a volume, When they run at once, Then every read returns the bytes of its range And 4 requests were in progress at the device at the same time.
 
 **Snapshot**
 - AC-15 `each_failed_stage_releases_the_snapshot` [P] (FR-10, FR-11): Given a fake provider that fails at each stage in turn, and one that never answers, When backed up, Then `Snapshot` names the stage, within 125 s for the last, no backup exists And everything that was created was released.

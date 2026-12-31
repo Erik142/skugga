@@ -27,10 +27,14 @@ Terms: *freeze* = the commit in which format.md loses the word "experimental". *
 - FR-04 [Must]: If any manifest, index file or tombstone has a newer major version, then forget, prune and `--retire-damaged` shall refuse with `Unsupported` and change nothing. (Q15)
 - FR-05 [Must]: Each rule of format.md that makes a file invalid shall have an id of its own there, and a test that takes a valid file, breaks only this rule, and expects the error of this rule.
 - FR-13 [Must]: For each field of each layout in format.md, the document shall say which values are valid, or that every value is, and the parser shall accept and reject accordingly.
+- FR-14 [Must]: If a region map has the right id but its own bytes break a rule for maps, and the manifest that refers to it has a higher minor version than the reader's, then the system shall report `Unsupported`; otherwise `Corrupt`. `verify` shall print `unsupported` instead of `damaged` for every finding of that kind.
+- FR-15 [Must]: The system shall read, check and write the manifest section of BR-06, which records the parts of a source that could not be read.
+- FR-16 [Must]: If a backup has such parts, then `list` shall mark it with their total size, and `restore` shall complete and warn once for each partition concerned, with its name or number and its size.
+- FR-17 [Won't, milestone 3]: Making a backup of a source with unreadable sectors. Until then such a backup fails as before, and no program writes the section.
 
 **Evidence**
 - FR-06 [Must]: The project shall repeat the chunk size measurement of format.md section 2 on real Windows volumes (BR-02) and record it there.
-- FR-07 [Must]: The source tree shall hold a golden repository that the final code wrote, with a backup of an image file, one of a Windows disk from a snapshot, and one made by the tests that has each optional section, each valid enum value and a tombstone.
+- FR-07 [Must]: The source tree shall hold a golden repository that the final code wrote, with a backup of an image file, one of a Windows disk from a snapshot, and one made by the tests that has each section, each valid enum value and a tombstone.
 - FR-08 [Must]: The system shall read the golden repository on macOS, Linux and Windows with the recorded content.
 - FR-09 [Must]: After the freeze, CI shall fail if a file of the golden repository differs from the one in the git tag `format-1.0`, or is missing.
 
@@ -77,6 +81,23 @@ Terms: *freeze* = the commit in which format.md loses the word "experimental". *
   | 24 | m | Name, UTF-8 |
 
   Entries are ascending by class id (as bytes), then name (as bytes), then code; equal entries are allowed, because a writer can have several instances. The last entry ends with the body. If more than 64 writers failed, the first 64 in this order are recorded. A longer name is cut at the last whole character that fits. A body that breaks a rule makes the manifest invalid.
+- BR-05: What a minor version may change:
+  - A region map has no version of its own. For each manifest that refers to it, it is judged by the minor version of that manifest, also if several manifests share it. A data blob whose raw length is not that of its chunk is damage in either case. A writer gives a manifest at least the minor version that its maps need (not checked by readers), and changes maps only so that older readers reject them.
+  - Packs and directory entries never change with a minor version: no new blob type or encoding, and no use of a reserved field in a blob record, a directory entry or the footer. Such a change needs an incompatible flag, set in each pack concerned and in each index file that lists one. Reserved fields of the footer stay zero even then, unless the end marker changes too.
+  - Consequence, accepted: a reader without that flag refuses the whole repository, including older backups in it, because it cannot do without an index file.
+- BR-06: Section with tag 8, "Unreadable ranges": critical, 0 to 1 per stream, ascending by stream index, absent if everything was read. In the file, tag 7 follows the statistics, and tag 8 follows tag 7.
+
+  | Off | Size | Field |
+  |---|---|---|
+  | 0 | 4 | Stream index, of a stream with content 1 or 2 |
+  | 4 | 4 | Range count n, at least 1 |
+  | 8 | 16 x n | Ranges of {offset u64, length u64}, in bytes from the start of the stream |
+
+  Offset and length are multiples of the logical sector size, and the length is not 0. Each range lies inside the stream. Ranges are ascending and neither overlap nor touch, so that equal losses have one encoding. The last range ends with the body. A manifest that breaks a rule is invalid.
+
+  Rules for writers, which readers do not check: all bytes of a range are stored as zeros; a range may be larger than what was unreadable, but holds only used units. The units stay marked used in the region map, because a restore writes the stored bytes, which are the zeros.
+
+  The section is critical although a restore needs nothing from it: a program that skipped it would present a disk with holes as complete.
 
 ### Inputs
 | Name | Type | Required | Constraints |
@@ -96,6 +117,11 @@ Terms: *freeze* = the commit in which format.md loses the word "experimental". *
 |---|---|
 | Manifest breaks a rule of BR-01 | `Corrupt` when reading, `InvalidArgument` when writing |
 | Reserved value in a manifest of a higher minor version | `Unsupported` |
+| Region map with the right id that breaks a rule, manifest of a higher minor version | `Unsupported`; exit code 1, not 3 |
+| The same with a manifest of the reader's minor version | `Corrupt`, as before |
+| Listed pack with an unknown incompatible flag and a right footer hash | `Unsupported`; exit code 1; no tombstone because of it |
+| Pack with an unknown incompatible flag and a wrong footer hash | `Corrupt`, as before |
+| Section of BR-06 breaks a rule | `Corrupt` when reading; `InvalidArgument` when writing, for the rules that typed content can break |
 | Own file with a damaged repository id | `Corrupt`; forget can delete such a manifest by its full id |
 | Intact file of another repository | `Foreign`, as before |
 | File of a newer major version beside a forget or prune | `Unsupported`; nothing deleted |
@@ -113,18 +139,23 @@ One criterion = one test. The tags are defined in [windows-storage](windows-stor
 - AC-07 `newer_major_version_stops_deletions` [P] (FR-04): Given a manifest, an index file and a tombstone of major version 2, each beside intact backups, When forget, prune and `--retire-damaged` run, Then each returns `Unsupported`, for prune also as the cause of `PruneStopped`, And no file is deleted or added outside `tmp/` and `locks/`.
 - AC-08 `rules_and_tests_match` [P] (FR-05): Given the rule ids in format.md and those in the table of tests, When compared, Then both sets are equal, each valid file is accepted before the change, each changed one gives the error of its rule And no sentence or table row of format.md with "reject", "refuse" or "must" is without an id or a mark that it does not concern files.
 - AC-11 `every_field_has_defined_values` [P] (FR-13): Given a list of all fields of all layouts, with the valid values that format.md gives, When each field in turn is set to the values at, below and above each limit, to each undefined enum value and to a set reserved bit, with corrected checksums, Then the parser accepts exactly the valid ones And the list has each byte of each layout exactly once.
+- AC-12 `newer_region_map_is_unsupported` [P] (FR-14): Given one map with chunk kind 3, referred to by a manifest of minor version 1 and by one of minor version 0, When both are verified in one run and each is restored, Then the first gives `Unsupported` and the second `Corrupt`, in either order And no target was created.
+- AC-13 `pack_with_unknown_flag_is_not_damaged` [P] (FR-14): Given a pack listed by an index of this version, whose header has an unknown incompatible flag and whose footer hash is right, and the same pack with one more changed bit in its directory, When verified and when `--retire-damaged` runs, Then the first is printed as `unsupported`, the exit code is 1 and it gets no tombstone And the second is printed as `damaged`, the exit code is 3 and it gets one.
+- AC-14 `unreadable_ranges_round_trip_in_manifest` [P] (FR-15): Given no range, one range of one sector, a range up to the end of the stream, and ranges in two streams, When written and read, Then the content is equal, there is no section for none, And the bytes equal a committed example.
+- AC-15 `rejects_invalid_unreadable_ranges` [P] (FR-15): Given one manifest for each rule of BR-06 that readers check, with a correct checksum, When parsed, Then each returns `Corrupt` And writing returns `InvalidArgument` for each rule that typed content can break.
+- AC-16 `restore_warns_of_unreadable_ranges` [P] (FR-16): Given a backup of three partitions, with stored zeros and ranges of 512 and 4096 bytes in the first and 1024 bytes in the second, When listed and restored, Then the list shows 5632 bytes, the restore exits with 0 and the target equals the stored content And there are two warnings, for the first partition with 4608 bytes and for the second with 1024.
 - AC-09 `golden_repository_is_readable_everywhere` [P] (FR-07, FR-08): Given the golden repository, When read, verified and restored, Then all content equals the record And its metadata re-encodes to identical bytes.
 - AC-10 `changed_golden_file_fails_even_with_its_record` [P] (FR-09): Given a sample git repository with the tag, and commits that change a golden file, change it together with the recorded content, delete it, and add a new directory for a later version, When the CI check runs on each, Then the first three fail And the last passes.
 
 ### Non-Functional Requirements
-- NFR-01: All ten fuzz targets run 30 minutes each without a finding after the last change to a parser. `fuzz_manifest` covers the section of FR-02.
+- NFR-01: All ten fuzz targets run 30 minutes each without a finding after the last change to a parser. `fuzz_manifest` covers the sections of FR-02 and FR-15.
 - NFR-02: The CI check of FR-09 reads the tag itself and fails if the tag is missing after the freeze. The tag is protected against moving and deleting, if the GitHub plan of the repository offers that.
 - NFR-03: The golden repository totals at most 5 MiB.
 
 ### Verification
 | Requirement | Method |
 |---|---|
-| FR-01 to FR-05, FR-07 to FR-09, FR-13 | Test: the AC naming that FR |
+| FR-01 to FR-05, FR-07 to FR-09, FR-13 to FR-16 | Test: the AC naming that FR |
 | FR-06 | Demonstration: table in format.md, with the program and the machine |
 | FR-10, FR-11 | Inspection of a checklist with the evidence for each item of BR-03 |
 | NFR-01 | Fuzz log |
@@ -138,8 +169,10 @@ One criterion = one test. The tags are defined in [windows-storage](windows-stor
 | Head | "Experimental" goes; FR-11 |
 | 2 | Measurement on real volumes |
 | All | Ids of the rules (FR-05); valid values of each field (FR-13) |
-| 8 | BR-01. New section with tag 7 (BR-04) |
-| 10 | Newer major version and deletions (FR-04); the tag `format-1.0` |
+| 6, 7 | No changes by a minor version (BR-05) |
+| 8 | BR-01. New sections with tag 7 (BR-04) and tag 8 (BR-06) |
+| 9 | Version of a region map (BR-05) |
+| 10 | Newer major version and deletions (FR-04); region maps (FR-14), packs (BR-05); the tag `format-1.0` |
 | 13 | Findings and lock checks of [windows-storage](windows-storage.md) |
 
 **architecture.md** section 7 "Files of another repository": "whatever its checksum says" goes (FR-03). Section 8 "Forget": FR-04. Section 14: the freeze.
@@ -155,6 +188,8 @@ One criterion = one test. The tags are defined in [windows-storage](windows-stor
 - A new major version, and rules for migration - when one is needed.
 - MBR disks - the format reserves a value.
 - Signing backups - until there is encryption, access to the share protects them.
+- Reading around bad sectors, and restoring what is left of a damaged backup - they need no further format change and get their own spec.
+- Losses in the partition tables themselves - such a source is refused, because BR-06 covers streams only.
 
 ### Risks
 - Something that M4 to M6 need may be missing in the format. Known needs were checked: omitted ranges, consistency 2 and 3, and other target sizes are covered. Optional sections can be added later by a minor version.
@@ -170,3 +205,4 @@ One criterion = one test. The tags are defined in [windows-storage](windows-stor
 - [x] Q14 Does the freeze wait for the criteria that need the Windows 11 VM? Yes. - owner: user
 - [x] Q15 Does forget refuse beside a file of a newer major version? Yes, as it does for a newer minor version. - owner: user
 - [x] Q16 Is an own file with a damaged repository id "damaged" or "foreign"? Damaged, as format.md says; architecture.md is corrected. - owner: user
+- [x] Q18 Do a version rule for region maps and packs and the section for unreadable ranges go into 1.0? Yes, both (2026-12-30). - owner: user

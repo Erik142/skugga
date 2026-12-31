@@ -1,8 +1,7 @@
 //! Disk images in regular files, read side. Restore targets are opened in `target_file`.
 
-use std::cell::RefCell;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -18,8 +17,8 @@ use crate::target_file::outside::is_repository_file;
 #[derive(Debug)]
 pub struct ImageFile {
     path: PathBuf,
-    /// Reads move its position, so they must not overlap.
-    file: RefCell<File>,
+    /// Its position is not used, because several threads read at once.
+    file: File,
     opened_as: FileState,
 }
 
@@ -47,7 +46,7 @@ impl ImageFile {
         let opened_as = FileState::new(&file).map_err(source_failed)?;
         Ok(Self {
             path: path.to_owned(),
-            file: RefCell::new(file),
+            file,
             opened_as,
         })
     }
@@ -60,19 +59,13 @@ impl ImageFile {
         // The path does not tell if a mount, another share, a hard link or an open file such as
         // `/dev/stdin` leads there.
         let is_inside =
-            path.starts_with(&repository) || is_repository_file(&self.file.borrow(), &repository)?;
+            path.starts_with(&repository) || is_repository_file(&self.file, &repository)?;
         if is_inside {
             return Err(Error::InvalidArgument {
                 detail: "the image is inside the repository",
             });
         }
         Ok(())
-    }
-
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut file = self.file.borrow_mut();
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buf)
     }
 }
 
@@ -83,12 +76,12 @@ impl BlockSource for ImageFile {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         // An image that was cut off has changed. That says more than where it now ends.
-        self.read_exact_at(offset, buf)
+        read_exact_at(&self.file, offset, buf)
             .map_err(|error| self.check_unchanged().err().unwrap_or(error))
     }
 
     fn check_unchanged(&self) -> io::Result<()> {
-        if FileState::new(&self.file.borrow())? != self.opened_as {
+        if FileState::new(&self.file)? != self.opened_as {
             return Err(io::Error::other(
                 "the image changed while it was read; unmount it and try again",
             ));
@@ -103,6 +96,30 @@ impl BlockSource for ImageFile {
     fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
         Self::expect_outside(self, repository)
     }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Windows works through reads of the same handle one after the other.
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        // It moves the position of the file, but does not read from there.
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(len) => {
+                buf = &mut buf[len..];
+                offset += len as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 impl FileState {
@@ -222,5 +239,33 @@ mod tests {
         write(&[4, 3, 2, 1]);
 
         image.check_unchanged().unwrap_err();
+    }
+
+    #[test]
+    fn image_file_is_read_by_several_threads() {
+        const LEN: usize = 1 << 20;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.img");
+        // An odd factor gives each position another word.
+        let words = (0..LEN as u32 / 4).map(|word| word.wrapping_mul(0x9e37_79b9).to_le_bytes());
+        let bytes: Vec<u8> = words.flatten().collect();
+        fs::write(&path, &bytes).unwrap();
+        let image = ImageFile::open(&path).unwrap();
+
+        let read_range = |thread: usize, step: usize| {
+            let start = (thread * step * 7919 * 13) % LEN;
+            let len = (step * 4099 % (64 << 10)).min(LEN - start);
+            let mut read = vec![0; len];
+            image.read_at(start as u64, &mut read).unwrap();
+            assert!(read == bytes[start..start + len], "{start}, {len}");
+            let beyond = image.read_at((LEN - 1) as u64, &mut [0; 2]);
+            assert_eq!(beyond.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        };
+        let read_ranges = |thread| (1..=1000).for_each(|step| read_range(thread, step));
+
+        std::thread::scope(|scope| {
+            let read_ranges = &read_ranges;
+            (1..=8).for_each(|thread| drop(scope.spawn(move || read_ranges(thread))));
+        });
     }
 }

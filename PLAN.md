@@ -2353,3 +2353,38 @@ Push points (each needs the user's approval):
 - 2026-12-31: P2 run 52825062906 green on all jobs, first try; its Windows log shows AC-06, 07, 09, 10, 12, disk 9999, AC-13 and the T-78 rights tests with `ok`. T-78 and T-79 done.
 - 2026-12-31: P3 run 52964909824 failed only in the mount-point test (it expected one pack; fixed in a5f0f4c). In run 52970973444 every test job is green, with AC-17, AC-18, WS AC-17 and WS AC-09 `ok`; the macOS arm64 build got no hosted runner and was rerun. T-80 and T-81 done.
 - 2026-12-31: T-80 built, gate and CROSS green on the Mac, runner pending (P3). Open for the security review: a ledger VHDX used as a Storage Spaces pool member may not be recognised (not tested); `volume.rs` repeats the `DeviceIoControl` helper of `disk.rs`. For T-82: resolve a repository path before taking it as lying on the volume its name starts with.
+||||||| a26622b
+
+
+## Format rules before the freeze (format-freeze FR-14 to FR-17)
+
+Spec: [format-freeze](reqs/format-freeze.md), BR-05 and BR-06, approved 2026-12-30. Branch `feature/record-unreadable-ranges-and-newer-versions`. The rest of format-freeze is still open.
+
+- [x] Region maps judged by the version of their manifest, `unsupported` in `verify` (AC-12, AC-13). Difficulty: D3
+- [x] Section with tag 8, "Unreadable ranges": read, checked, written (AC-14, AC-15). Difficulty: D3
+- [x] Shown by `list`, warned of by `restore` (AC-16). Difficulty: D2
+- [x] format.md, architecture.md, hostile inputs and fuzz seeds. Difficulty: D1
+
+Open: AC-14 to AC-16 build the section by hand, because no command writes it (FR-17). The golden repository gets it when it is made again (FR-07).
+- [ ] Follow-up, found in review and older than this change: `expect_known_versions` in `crates/skugga-repo/src/versions.rs` drops `Unsupported` for a manifest of a newer version that cannot be read, so forget and `--retire-damaged` go on. format.md section 10 says that they refuse. Belongs to FR-04.
+
+### Metrics
+started: 2026-12-30 | finished: 2026-12-30 | size: feature | difficulty: D3
+dispatches: 4 (requirements-auditor:sonnet/high, qa-verifier:sonnet/high, code-reviewer:opus/high, security-auditor:opus/high) | self-implemented tasks: 4
+gate reds: 4 (fixture, two long tests, golden.rs) | escalations: none | review findings: 0 blockers / 1 major / 13 minor or lower
+spec rounds: 2 | tokens: n/a
+
+## Read the source with several requests in flight
+
+Spec: [parallel-source-reads](reqs/parallel-source-reads.md), approved 2026-12-31. Branch `feature/read-source-in-parallel`.
+
+- [x] `BlockSource` can be read by several threads, image files too (AC-14). Difficulty: D2
+- [x] Planner, readers and workers; order of errors; memory limit (AC-01 to AC-13). Difficulty: D3
+- [x] Measurements before and after (NFR-01, NFR-02). Difficulty: D1
+- [x] architecture.md, and what vss-backup needs from its disk source (FR-25, AC-31). Difficulty: D1
+
+### Metrics
+started: 2026-12-31 | finished: 2026-12-31 | size: feature | difficulty: D3
+dispatches: 4 (requirements-engineer:opus/high, requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) and a second look of the code-reviewer | self-implemented tasks: 4
+gate reds: lints only | escalations: none | review findings: 0 blockers / 2 majors / 5 minor, all fixed
+spec rounds: 1 | tokens: n/a

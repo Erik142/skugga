@@ -194,6 +194,7 @@ fn volume(stream_len: u64, omitted: usize) -> ManifestContent {
             ranges: vec![range; omitted],
         }],
         statistics: None,
+        unreadable: vec![],
     }
 }
 
@@ -277,7 +278,7 @@ fn hostile_manifest(tag: u16, body: &[u8]) -> Vec<u8> {
     let mut file = valid[..HEADER_LEN].to_vec();
     let spec = SectionSpec {
         tag,
-        critical: tag <= 4,
+        critical: tag <= 4 || tag == 8,
         repeatable: false,
     };
     write_section(&mut file, &spec, body);
@@ -303,11 +304,13 @@ fn manifest_cases() {
     stream_body[65] = 2;
     stream_body[152..156].fill(0xff);
     let omitted = words(&[0, u32::MAX]);
+    let unreadable = omitted.clone();
     for (case, tag, body) in [
         ("string lengths", 1, info),
         ("extent length", 3, extent),
         ("region count", 4, stream_body),
         ("omitted count", 5, omitted),
+        ("unreadable count", 8, unreadable),
     ] {
         hostile(case, &hostile_manifest(tag, &body), parse_manifest);
     }

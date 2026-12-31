@@ -9,7 +9,7 @@ use skugga_format::header::{ObjectId, TRAILER_LEN, seal};
 use skugga_format::manifest::{
     BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, Manifest, ManifestContent,
     OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RawExtent, SourceKind, Statistics,
-    Stream, StreamContent,
+    Stream, StreamContent, UnreadableRange, UnreadableRanges,
 };
 use skugga_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
 use skugga_format::section::{SectionSpec, write_section};
@@ -85,6 +85,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         streams,
         omitted: vec![],
         statistics: None,
+        unreadable: vec![],
     };
     // The streams of a volume have no partition number.
     if content.streams.iter().all(|s| s.partition_number > 0) {
@@ -238,6 +239,7 @@ prop_compose! {
         strings in ("\\PC{0,20}", "\\PC{0,20}", "\\PC{0,20}"),
         statistics in proptest::option::of(any::<[u64; 4]>()),
         reasons in vec(select(vec![OmitReason::PageFile, OmitReason::ShadowStorage]), 0..4),
+        has_unreadable: bool,
     ) -> ManifestContent {
         let mut content = content(streams);
         if volume {
@@ -256,6 +258,14 @@ prop_compose! {
             .map(|reason| OmittedRange { offset: 0, len: last.len, reason })
             .collect();
         content.omitted = vec![OmittedRanges { stream_index: last.index, ranges }];
+        // The first and the last sector of a stream that has room for a gap between them.
+        if has_unreadable && last.content != StreamContent::NotStored && last.len > 2 * SECTOR {
+            let ranges = [0, last.len - SECTOR].map(|offset| UnreadableRange { offset, len: SECTOR });
+            content.unreadable = vec![UnreadableRanges {
+                stream_index: last.index,
+                ranges: ranges.to_vec(),
+            }];
+        }
         content
     }
 }

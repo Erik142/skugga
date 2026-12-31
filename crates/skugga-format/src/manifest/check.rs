@@ -2,7 +2,8 @@
 
 use super::{
     BackupInfo, Consistency, Disk, ExtentRole, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
-    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
+    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent, UnreadableRange,
+    UnreadableRanges,
 };
 use crate::config::ChunkSize;
 use crate::gpt::{
@@ -32,6 +33,7 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
     }
     stream_list(&content.streams, disk, disk_len)?;
     omitted(&content.omitted, &content.streams)?;
+    unreadable(&content.unreadable, &content.streams, disk)?;
     match disk.partition_style {
         PartitionStyle::None => require(
             content.raw_extents.is_empty(),
@@ -175,6 +177,53 @@ fn omitted(omitted: &[OmittedRanges], streams: &[Stream]) -> Check {
         )?;
     }
     Ok(())
+}
+
+fn unreadable(unreadable: &[UnreadableRanges], streams: &[Stream], disk: &Disk) -> Check {
+    require(
+        unreadable.is_sorted_by(|a, b| a.stream_index < b.stream_index),
+        "unreadable ranges are repeated or not in ascending order",
+    )?;
+    for UnreadableRanges {
+        stream_index,
+        ranges,
+    } in unreadable
+    {
+        let stream = streams
+            .iter()
+            .find(|stream| stream.index == *stream_index)
+            .ok_or("unreadable ranges belong to no stream")?;
+        require(
+            stream.content != StreamContent::NotStored,
+            "unreadable ranges belong to a stream that is not stored",
+        )?;
+        unreadable_ranges(ranges, stream.len, disk.logical_sector_size.into())?;
+    }
+    Ok(())
+}
+
+fn unreadable_ranges(ranges: &[UnreadableRange], stream_len: u64, sector_size: u64) -> Check {
+    require(!ranges.is_empty(), "list of unreadable ranges is empty")?;
+    // Keeps the count far below 2^32, which encoding relies on.
+    require(
+        ranges.len() < MAX_MANIFEST_LEN,
+        "too many unreadable ranges",
+    )?;
+    for range in ranges {
+        require(range.len > 0, "unreadable range is empty")?;
+        require(
+            range.offset.is_multiple_of(sector_size) && range.len.is_multiple_of(sector_size),
+            "unreadable range does not consist of whole sectors",
+        )?;
+        require(
+            is_inside(range.offset, range.len, stream_len),
+            "unreadable range is outside its stream",
+        )?;
+    }
+    require(
+        ranges.is_sorted_by(|a, b| a.offset + a.len < b.offset),
+        "unreadable ranges overlap, touch or are not in ascending order",
+    )
 }
 
 /// The tables in the raw extents are valid and say the same as the disk and the streams. As

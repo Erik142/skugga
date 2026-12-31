@@ -1,6 +1,6 @@
 //! Section bodies as bytes. The fields are in file order.
 
-use super::{BackupInfo, Disk, OmittedRanges, RawExtent, Statistics, Stream};
+use super::{BackupInfo, Disk, OmittedRanges, RawExtent, Statistics, Stream, UnreadableRanges};
 
 pub(super) fn info(info: &BackupInfo) -> Vec<u8> {
     let strings = [&info.tool_version, &info.host, &info.label];
@@ -69,6 +69,16 @@ pub(super) fn omitted(omitted: &OmittedRanges) -> Vec<u8> {
         out.extend_from_slice(&range.len.to_le_bytes());
         out.extend_from_slice(&range.reason.code().to_le_bytes());
         out.extend_from_slice(&[0; 4]);
+    }
+    out
+}
+
+pub(super) fn unreadable(unreadable: &UnreadableRanges) -> Vec<u8> {
+    let mut out = unreadable.stream_index.to_le_bytes().to_vec();
+    out.extend_from_slice(&count(unreadable.ranges.len()));
+    for range in &unreadable.ranges {
+        out.extend_from_slice(&range.offset.to_le_bytes());
+        out.extend_from_slice(&range.len.to_le_bytes());
     }
     out
 }

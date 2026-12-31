@@ -7,7 +7,7 @@ use std::path::Path;
 use skugga_engine::backup::{BackupOptions, Control, backup};
 use skugga_engine::image::ImageFile;
 use skugga_engine::progress::{Phase, Progress};
-use skugga_engine::report::{Report, RestoreReport, Warning};
+use skugga_engine::report::{Report, RestoreReport, UnreadablePartition, Warning};
 use skugga_engine::restore::restore;
 use skugga_engine::target_file::{Existing, TargetFile};
 use skugga_format::config::ChunkSize;
@@ -131,6 +131,7 @@ fn restore_file(
         cancel: &CancelToken::default(),
     };
     let report = restore(&repository, &backup, &mut target, &control)?;
+    warn_of_unreadable(&mut io::stderr(), &report.unreadable);
     print_restore_report(out, &backup, &report)
         .map_err(|source| Failure::RestoreUnreported { source })
 }
@@ -254,6 +255,23 @@ fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
     Ok(())
 }
 
+fn warn_of_unreadable(err: &mut dyn Write, partitions: &[UnreadablePartition]) {
+    for partition in partitions {
+        let UnreadablePartition {
+            number,
+            name,
+            bytes,
+        } = partition;
+        // The name comes last because it may contain anything.
+        let _ = writeln!(
+            err,
+            "warning: partition {number}: {bytes} bytes could not be read when the backup was \
+             made and are zeros now: {}",
+            escape(name)
+        );
+    }
+}
+
 fn print_restore_report(
     out: &mut dyn Write,
     backup: &ObjectId,
@@ -283,7 +301,11 @@ pub(crate) fn summary(backup: &Backup) -> String {
     };
     let (id, time) = (backup.id, utc(info.created));
     let label = escape(&info.label);
-    format!("{id}  {time}  {source}  {size} bytes  {label}")
+    let unreadable = match backup.unreadable_bytes {
+        0 => String::new(),
+        bytes => format!("  {bytes} bytes unreadable"),
+    };
+    format!("{id}  {time}  {source}  {size} bytes{unreadable}  {label}")
 }
 
 fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
@@ -302,4 +324,27 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let written = out.finish().map_err(Failure::from);
     let verdict = Failure::unless_all_usable(&causes).and_then(|()| expect_manifests(&repository));
     settle(verdict, written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_partitions_with_unreadable_parts_are_escaped() {
+        let partition = UnreadablePartition {
+            number: 1,
+            name: "a\x1b[2J\nb".into(),
+            bytes: 512,
+        };
+        let mut err = Vec::new();
+        warn_of_unreadable(&mut err, &[partition]);
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            err.starts_with("warning: partition 1: 512 bytes "),
+            "{err:?}"
+        );
+        assert_eq!(err.lines().count(), 1, "{err:?}");
+        assert!(!err.contains('\x1b'), "{err:?}");
+    }
 }
