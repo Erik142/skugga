@@ -1,0 +1,21 @@
+# How CI runs the tests. `cargo test` still works locally.
+[profile.ci]
+fail-fast = false
+# Every test is named in the log, so two runs can be compared.
+status-level = "pass"
+final-status-level = "slow"
+slow-timeout = { period = "60s" }
+
+# Tests that attach real disk images take turns. Under nextest each test is its own process, and
+# the binaries run beside each other.
+[test-groups]
+vhdx = { max-threads = 1 }
+
+[[profile.ci.overrides]]
+filter = "binary(/^(vhdx_harness|full_volume|guard_repository|harness_changes|linked_directories|refusals|system_places|writes)$/)"
+test-group = "vhdx"
+
+# The longest test starts first.
+[[profile.ci.overrides]]
+filter = "binary(=maintenance_memory)"
+priority = 50
