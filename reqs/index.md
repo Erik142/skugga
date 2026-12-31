@@ -25,4 +25,6 @@ Questions Q8 to Q17 are shared by the milestone 3 files and all answered. The Wi
 
 Speed, independent of the milestones: [restore-in-pack-order.md](restore-in-pack-order.md): a restore reads the packs front to back in few large requests instead of once per chunk. Status: ready.
 
+[verify-with-read-ahead.md](verify-with-read-ahead.md): verify reads ahead in the same way and checks on several threads. Status: ready.
+
 Milestones 4 to 6 get their own files when each one starts. Design: [architecture](../docs/architecture.md), [format](../docs/format.md), [test plan](../docs/test-plan.md).

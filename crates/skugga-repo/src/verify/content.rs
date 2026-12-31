@@ -1,23 +1,21 @@
 //! Checking packs and reading the blobs in them.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use skugga_format::blob::BlobType;
 use skugga_format::header::ObjectId;
 use skugga_format::index::IndexedPack;
 use skugga_format::pack::PackEntry;
 
-use super::{EntryKey, Error, Extent, ObjectName, Verifier, blame_file, expect_pack, files};
-use crate::mem_index::BlobLocation;
-use crate::reader::read_record;
+use super::{EntryKey, Error, Extent, ObjectName, Verifier, blame_file, expect_pack};
+use crate::mem_index::{BlobLocation, EntrySet};
+use crate::read_ahead::{Packs, Record, Request, Stored, Unusable, requests};
+use crate::reader::read_copy;
 use crate::rebuild::read_pack;
-use crate::storage::ReadFile;
 
 /// The directory of a pack, or `None` if it cannot be used.
 type Directory = Option<(ObjectId, Option<IndexedPack>)>;
-
-/// The pack that was read last, so that it need not be opened for each of its blobs.
-type OpenPack = Option<(ObjectId, Box<dyn ReadFile>)>;
 
 impl Verifier<'_> {
     /// Checks that all indexed packs exist with the right length. The copies in others are bad.
@@ -111,49 +109,80 @@ impl Verifier<'_> {
     }
 
     /// Reads the copies that were not read when the references to maps were followed, with each
-    /// pack opened once.
+    /// pack opened once, unless a read fails.
     pub(super) fn read_blobs(&mut self, extent: Extent) -> Result<(), Error> {
         if extent == Extent::Maps {
             return Ok(());
         }
-        let mut open = None;
-        for key in self.index.keys() {
-            self.read_unread_copy(key, extent, &mut open)?;
+        let mut wanted = EntrySet::new(&self.index);
+        let mut count = 0;
+        for key in self.index.keys().filter(|&key| self.is_unread(key, extent)) {
+            wanted.insert(key);
+            count += 1;
         }
-        Ok(())
+        let index = Arc::clone(&self.index);
+        let keys = index.keys().filter(|&key| wanted.contains(key));
+        let copies = keys.map(|key| {
+            let BlobLocation { pack, entry, .. } = index.location(key);
+            let needed_for = key;
+            Stored {
+                pack,
+                entry,
+                needed_for,
+            }
+        });
+        self.read_all(requests(copies), count)
     }
 
-    fn read_unread_copy(
-        &mut self,
-        key: EntryKey,
-        extent: Extent,
-        open: &mut OpenPack,
-    ) -> Result<(), Error> {
-        let copy = self.index.location(key);
-        let is_wanted = match (copy.entry.info.blob_type, self.referenced.contains(key)) {
+    fn is_unread(&self, key: EntryKey, extent: Extent) -> bool {
+        let blob_type = self.index.location(key).entry.info.blob_type;
+        let is_wanted = match (blob_type, self.referenced.contains(key)) {
             (BlobType::Data, true) => true,
             (BlobType::Map, true) => false,
             (_, false) => extent == Extent::EveryCopy,
         };
-        if !is_wanted || self.bad.contains(key) {
-            return Ok(());
-        }
-        self.cancel.check()?;
-        self.count(&copy);
-        match self.read_copy(&copy, open) {
-            Ok(_) => Ok(()),
-            Err(error) => self.mark_bad(key, error),
-        }
+        is_wanted && !self.bad.contains(key)
     }
 
-    fn read_copy(&self, copy: &BlobLocation, open: &mut OpenPack) -> Result<Vec<u8>, Error> {
-        let mut file = match open.take() {
-            Some((pack, file)) if pack == copy.pack => file,
-            _ => files::open_file(self.repository.storage(), &ObjectName::Pack(copy.pack))?,
+    /// Reads `count` copies. Panics if some were not read, because the report would then call
+    /// them intact.
+    fn read_all(
+        &mut self,
+        requests: impl Iterator<Item = Request<EntryKey>> + Send,
+        count: u64,
+    ) -> Result<(), Error> {
+        let packs = Packs {
+            repository: self.repository,
+            cancel: self.cancel,
         };
-        let raw = read_record(self.repository, file.as_mut(), copy);
-        *open = Some((copy.pack, file));
-        raw
+        let before = self.blobs_read;
+        packs.load(requests, |record, content| self.check_copy(record, content))?;
+        // The reader stops at a cancel without an error.
+        self.cancel.check()?;
+        assert_eq!(self.blobs_read - before, count, "each copy is read");
+        Ok(())
+    }
+
+    fn check_copy(
+        &mut self,
+        record: Record<EntryKey>,
+        content: Result<Vec<u8>, Unusable>,
+    ) -> Result<(), Error> {
+        self.cancel.check()?;
+        // Only the first entry gets it, but an index does not list a record twice.
+        let mut content = Some(content);
+        for key in record.needed_for {
+            let copy = self.index.location(key);
+            self.count(&copy);
+            let result = match content.take() {
+                Some(Ok(_)) => Ok(()),
+                Some(Err(Unusable::Bad(error))) => Err(error),
+                // Something that was read along may be the cause.
+                Some(Err(Unusable::NotRead)) | None => read_copy(self.repository, &copy).map(drop),
+            };
+            result.or_else(|error| self.mark_bad(key, error))?;
+        }
+        Ok(())
     }
 
     /// Reads the copies of a map that were not read before, and returns the content of a good copy
@@ -174,7 +203,7 @@ impl Verifier<'_> {
         if is_new {
             self.count(&copy);
         }
-        match self.read_copy(&copy, &mut None) {
+        match read_copy(self.repository, &copy) {
             Ok(raw) => Ok(Some(raw)),
             Err(error) => self.mark_bad(key, error).map(|()| None),
         }
@@ -207,3 +236,6 @@ fn disagrees(pack: ObjectId) -> Error {
         detail: "the index does not match the pack",
     }
 }
+
+#[cfg(test)]
+mod tests;

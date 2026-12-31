@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
-use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use skugga_format::blob::{BlobId, BlobType};
@@ -32,33 +31,6 @@ pub struct BlobReader<'r> {
     /// Held until drop; `None` inside a session, which the writer lock protects. The mutex keeps
     /// the reader `Sync`, which a lock handle is not.
     lock: Option<Mutex<Box<dyn LockHandle>>>,
-}
-
-/// An open pack. What is read from it is not checked.
-pub struct PackReader {
-    name: ObjectName,
-    file: Box<dyn ReadFile>,
-}
-
-impl fmt::Debug for PackReader {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PackReader")
-            .field("name", &self.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PackReader {
-    /// Reads a range of bytes, for which it needs as much memory.
-    pub fn read(&mut self, range: Range<u64>) -> Result<Vec<u8>, Error> {
-        let len = range.end.saturating_sub(range.start);
-        let len = usize::try_from(len).map_err(|_| Error::InvalidArgument {
-            detail: "the range is larger than the address space",
-        })?;
-        let mut bytes = vec![0; len];
-        read_at(self.file.as_mut(), self.name, range.start, &mut bytes)?;
-        Ok(bytes)
-    }
 }
 
 impl fmt::Debug for BlobReader<'_> {
@@ -133,16 +105,16 @@ pub(crate) fn read_at(
 }
 
 /// Reads a copy of a blob from its pack and checks that it has the right id.
-pub(crate) fn read_record(
+pub(crate) fn read_copy(
     repository: &Repository,
-    pack: &mut dyn ReadFile,
     location: &BlobLocation,
 ) -> Result<Vec<u8>, Error> {
     let name = ObjectName::Pack(location.pack);
+    let mut pack = files::open_file(repository.storage(), &name)?;
     let entry = &location.entry;
     // The index only accepts lengths within the limits, at most a few MiB.
     let mut record = vec![0; entry.info.record_len() as usize];
-    read_at(pack, name, entry.offset.into(), &mut record)?;
+    read_at(pack.as_mut(), name, entry.offset.into(), &mut record)?;
     entry
         .decode_blob(&record, repository.config().chunk_size())
         .map_err(|error| Error::format(name, error))
@@ -264,17 +236,8 @@ impl<'r> BlobReader<'r> {
         copy.ok_or_else(|| self.not_indexed(id))
     }
 
-    /// Opens a pack to read several blobs at once.
-    pub fn open_pack(&self, id: ObjectId) -> Result<PackReader, Error> {
-        let name = ObjectName::Pack(id);
-        let file = files::open_file(self.repository.storage(), &name)?;
-        Ok(PackReader { name, file })
-    }
-
     pub(crate) fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {
-        let name = ObjectName::Pack(location.pack);
-        let mut pack = files::open_file(self.repository.storage(), &name)?;
-        read_record(self.repository, pack.as_mut(), location)
+        read_copy(self.repository, location)
     }
 
     /// Checks that a blob of this type is in a pack that exists with the right length and that no

@@ -18,10 +18,13 @@ use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk};
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::session::Session;
+use skugga_repo::storage::ObjectName;
 
 use common::fixture::{
-    CHUNK_SIZE, chunk_size, content_of, copies_of, create, damage_copy, data_id, region_map,
+    CHUNK_SIZE, chunk_size, content_of, copies_of, create, damage_copy, data_id, pack_files,
+    region_map,
 };
+use common::hooked::open_stalled;
 use common::pruned::{age_tombstones, pack_ids, prune};
 use common::tombstoned::{retire, write_tombstone};
 use common::verified::{damage, verify};
@@ -29,6 +32,9 @@ use counting_alloc::{live_bytes, peak_bytes, reset_peak};
 
 const MAX_FIXED_BYTES: usize = 512 << 20;
 const MAX_BYTES_PER_BLOB: usize = 72;
+/// Two requests that verify reads ahead, once they are decoded. How many are in memory at the peak
+/// differs by almost two between two runs, whatever the number of blobs.
+const MAX_REQUESTS_BYTES: usize = 2 * (16 << 20);
 /// The hash table doubles at 7/8 of a power of two, so both counts fill it equally.
 const FEW: u64 = 250_000;
 const MANY: u64 = 4 * FEW;
@@ -113,6 +119,16 @@ fn new_packs(root: &Path, known: &[ObjectId]) -> Vec<ObjectId> {
     packs
 }
 
+/// The start of each data blob in its pack.
+fn data_places(root: &Path) -> Vec<(ObjectName, u64)> {
+    let packs = pack_files(root).into_iter();
+    let places = packs.flat_map(|(name, _, mut entries)| {
+        entries.retain(|entry| entry.info.blob_type == BlobType::Data);
+        entries.into_iter().map(move |it| (name, it.offset.into()))
+    });
+    places.collect()
+}
+
 /// Runs something with `blobs` in the index, and returns this number and the peak.
 fn measure<T>(case: &str, blobs: u64, run: impl FnOnce() -> T) -> ((usize, usize), T) {
     let blobs = usize::try_from(blobs).unwrap();
@@ -142,10 +158,14 @@ fn peaks(blobs: u64) -> [(usize, usize); 3] {
     let copy = copies_of(root, data_id(&chunk(blobs - 1, CHUNK_SIZE)))[0];
     damage_copy(root, &copy);
 
-    let (verified, report) = measure("verify", blobs, || verify(&repository));
+    // What is read ahead is part of the fixed bytes, so the buffer has to be full for both counts.
+    let data = data_places(root);
+    let stalled = open_stalled(root, data.clone());
+    let (verified, report) = measure("verify", blobs, || verify(&stalled));
     assert_eq!(damage(&report)[0].1, [damaged]);
     assert!(report.blobs_read > blobs - unused);
-    let (retired, report) = measure("retire", blobs, || retire(&repository).unwrap());
+    let stalled = open_stalled(root, data);
+    let (retired, report) = measure("retire", blobs, || retire(&stalled).unwrap());
     assert_eq!(report.retired.len(), 1);
     assert!(report.verified.blobs_read > blobs);
 
@@ -163,12 +183,12 @@ fn peaks(blobs: u64) -> [(usize, usize); 3] {
 fn maintenance_memory_is_bounded() {
     let few = peaks(FEW);
     let many = peaks(MANY);
-    for (case, (few, many)) in ["verify", "retire", "prune"]
-        .iter()
-        .zip(few.iter().zip(&many))
-    {
-        let growth = many.1.saturating_sub(few.1) as f64 / (many.0 - few.0) as f64;
-        println!("{case}: {growth:.2} more bytes per blob");
-        assert!(growth <= MAX_BYTES_PER_BLOB as f64, "{case}: {growth}");
+    let slack = [MAX_REQUESTS_BYTES, MAX_REQUESTS_BYTES, 0];
+    for (at, case) in ["verify", "retire", "prune"].iter().enumerate() {
+        let (few, many) = (few[at], many[at]);
+        let growth = many.1.saturating_sub(few.1);
+        let blobs = many.0 - few.0;
+        println!("{case}: {growth} more bytes for {blobs} more blobs");
+        assert!(growth <= blobs * MAX_BYTES_PER_BLOB + slack[at], "{case}");
     }
 }

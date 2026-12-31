@@ -137,17 +137,23 @@ Backup of an image file of 6 GiB with 256 KiB chunks and 10 workers, median and 
 
 Apple M1 Max (32 GiB, macOS 27.2.1), image and repository on the internal SSD, 2026-12-31. The image holds program files. The source was read past the page cache (`F_NOCACHE`, read-ahead off). Not measured: Windows, and a repository on a mechanical disk, where writing can be what limits a first backup.
 
-A restore has its own threads, because a repository on a hard disk is slow to seek and everything else is fast:
+A restore and a verification read with other threads (`read_ahead` in `skugga-repo`), because a repository on a hard disk is slow to seek and everything else is fast:
 
 ```
-reader (1) -> decoders (at most 4) -> calling thread -> BlockTarget
+reader (1) -> decoders (at most 4) -> calling thread -> BlockTarget, or the findings of verify
               zstd, check of the id    in the order of the requests
 ```
 
-- It plans 16 region maps at a time (4 GiB of the disk with 256 KiB chunks), so the plan stays small whatever the size of the disk. The data chunks of these are sorted by pack and position. The calling thread reads the maps after everything planned before was written.
-- One read spans at most 4 MiB, with gaps of at most 1 MiB, and at most 16 MiB once decoded. A chunk that is needed several times is read once for each plan.
+- One read spans at most 4 MiB, with gaps of at most 1 MiB, and at most 16 MiB once decoded.
 - What is read ahead takes at most 128 MiB, counted as the bytes read and those decoded from them.
-- Only the calling thread uses the target and the progress sink, so `BlockTarget::write_at` can stay `&mut self`. More readers or writers were measured and gained nothing.
+- For a restore, more readers were measured and gained nothing.
+- If a read fails, each of its records is read again alone, because a gap or a neighbour can be the cause.
+
+A restore:
+
+- It plans 16 region maps at a time (4 GiB of the disk with 256 KiB chunks), so the plan stays small whatever the size of the disk. The data chunks of these are sorted by pack and position. The calling thread reads the maps after everything planned before was written.
+- A chunk that is needed several times is read once for each plan. One that cannot be used is looked for in all its copies.
+- Only the calling thread uses the target and the progress sink, so `BlockTarget::write_at` can stay `&mut self`. More writers were measured and gained nothing.
 - The calling thread counts the chunks that it wrote. Without all of them there are no partition tables, also if a thread panicked.
 
 Restore of an image of 2 GiB, mean and range of 3 runs:
@@ -159,10 +165,24 @@ Restore of an image of 2 GiB, mean and range of 3 runs:
 
 Windows PC with 16 threads, repository on a SATA hard disk, target image on an SSD, nothing cached, 2026-12-31. Only reading all packs takes 12.1 s and 18.9 s, so the hard disk is still the limit. Not measured: a repository on an SSD, and a disk as the target.
 
+A verification:
+
+- It follows the order of the index, which is that of the packs, and plans each request when it is due, so the plan does not grow with the repository. Everything before the data blobs, such as pack directories and region maps, is read by the calling thread alone.
+- A record that was read, but is bad, is not read again, so that a disk or cable that returns wrong data now and then is noticed. A read that fails once and then succeeds is not reported.
+- The copies to read are counted first. If not all were checked, it panics rather than give a report, because that would call them intact.
+
+Verification of 1.03 GB as stored (4 GiB of program files, 256 KiB chunks), median and range of 5 runs:
+
+| One blob at a time (eb74a99) | Read ahead |
+|---|---|
+| 5.39 s (5.35 to 5.45) | 1.38 s (1.38 to 1.44) |
+
+Apple M1 Max, repository on the internal SSD and in the page cache, 2026-12-31. Not measured: a repository on a hard disk, which will be the limit there.
+
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
+- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. A verification checks for each blob and before each read ahead. Each returns `Error::Cancelled`, and a cancelled backup never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.
@@ -270,7 +290,7 @@ Terms: a blob is *live* if a manifest refers to it, directly or through a map. I
 
 ### Verify
 
-Verify lists the manifests, then loads the index files, then lists the packs. A backup publishes in the opposite order, so one that runs at the same time causes no false damage. It checks all manifests, index files, tombstones and pack lengths, and reads each copy of each referenced blob once. The maps are walked a second time only if damage was found, to name the affected backups. `--quick` leaves out the data blobs.
+Verify lists the manifests, then loads the index files, then lists the packs. A backup publishes in the opposite order, so one that runs at the same time causes no false damage. It checks all manifests, index files, tombstones and pack lengths, and reads each copy of each referenced blob once, or again if that read failed. Neighbouring blobs are read together and ahead of the check (section 5). The maps are walked a second time only if damage was found, to name the affected backups. `--quick` leaves out the data blobs.
 
 Verify also reads the header, directory and footer of each indexed pack and compares them with the index, because rebuilding the index needs them; damage there affects no backup yet, but is damage. Plain verify writes nothing but lock files. With `--retire-damaged` it reads every indexed copy, referenced or not, and writes a tombstone for the packs with a copy, or with a header, directory or footer, that is bad or cannot be read, so that the next backup stores those blobs again. Packs that a readable tombstone lists already, and packs that are gone, get none. Then it deletes the damaged tombstones, but only if every index file in force could be used, because otherwise some blobs were not read, and only after every pack that no index lists has a tombstone, because a damaged one may be all that marked it. A tombstone that cannot be read may be intact, and stays.
 
