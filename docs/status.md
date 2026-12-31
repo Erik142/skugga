@@ -19,8 +19,8 @@ experimental pre-releases.
 
 - Back up a raw image of a GPT disk, and restore it to an image file.
 - List, verify, forget and prune backups, and rebuild the index.
-- Build and run on macOS, Linux and Windows. CI runs the tests on all three (Windows Server, not
-  Windows 11).
+- Build and run on Linux and Windows. CI runs the tests on both (Windows Server, not Windows 11).
+  macOS is the development machine: it is not covered by CI or releases.
 
 ## What you cannot do
 
