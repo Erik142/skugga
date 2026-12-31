@@ -49,8 +49,14 @@ fn back_up(source: &Synthetic, chunk_size: usize, workers: usize) -> Report {
 #[test]
 fn backup_memory_is_bounded() {
     let source = Synthetic::new();
-    // The last row asks for more threads than there is memory for.
-    for (chunk_size, workers) in [(256 << 10, 16), (4 << 20, 16), (4 << 20, 256)] {
+    // Chunk size, workers, and how many buffers for requests they have. The last two rows ask for
+    // more threads than there is memory for.
+    for (chunk_size, workers, buffers) in [
+        (256 << 10, 16, 36),
+        (4 << 20, 16, 36),
+        (4 << 20, 256, 42),
+        (64 << 10, 1000, 228),
+    ] {
         let case = format!("{} KiB chunks, {workers} workers", chunk_size >> 10);
         let started = Instant::now();
         let before = live_bytes();
@@ -64,8 +70,8 @@ fn backup_memory_is_bounded() {
         assert!(report.new_stored_bytes >= CONTENT_LEN, "{case}: compressed");
         let max_peak = MAX_PEAK_BYTES + chunks * MAX_BYTES_PER_BLOB;
         assert!(peak <= max_peak, "{case}: {peak}");
-        // The buffers for reading take 32 chunks, or 40 in the last row. Only compressed chunks
-        // on their way to the writer can add this much.
-        assert!(peak > 48 * chunk_size, "{case}: {peak}");
+        // Only compressed chunks on their way to the writer can add this much to the buffers.
+        let min_peak = buffers * chunk_size.max(1 << 20) + 16 * chunk_size;
+        assert!(peak > min_peak, "{case}: {peak}");
     }
 }

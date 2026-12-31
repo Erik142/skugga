@@ -61,7 +61,7 @@ Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on oth
 
 Which bytes of a partition are used is not a trait in M2 but the type `Allocation`: everything, or what the NTFS `$Bitmap` says. M3 adds the Windows volume bitmap.
 
-`BlockSource` says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
+`BlockSource` is `Sync`: a backup calls `read_at` from several threads at once (section 5), and a source has to serve these calls in parallel to be read faster. Windows works through the requests on one synchronous handle one after the other, so a disk source needs a handle for each request or overlapped I/O; an image file on Windows has one handle and gains nothing. `BlockSource` also says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
 
 `BlockTarget` is written from scratch and never read. `prepare` gets the size and sector size of the disk, refuses a target that does not fit, and only then removes the old content or creates the target. An error from it means that the target is as it was, unless it is `IncompleteTarget`. A target can still hold old content afterwards, so zero chunks are passed to `write_zeros`. A file is made empty and then given its length, so it leaves them as holes, which take no space where the file system supports sparse files. Unused chunks are skipped.
 
@@ -116,14 +116,26 @@ Up to the end of step 2, any failure or cancel leaves the target as it was, so a
 ## 5. Pipeline
 
 ```
-reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack writer (1) -> Storage
-                                      zero test, hash, dedup, zstd
+planner (1) -> [bounded] -> readers (4) -> [bounded] -> workers (N = cores) -> [bounded] -> pack writer (1) -> Storage
+                            1 MiB requests             zero test, hash, dedup, zstd
 ```
 
 - Plain threads and bounded `crossbeam-channel` queues; no async runtime. Work is CPU and blocking file I/O, and the service in part 2 can wrap it.
-- Buffers come from a fixed pool, so memory is `pool + index`. Target: at most 512 MiB plus 64 bytes per indexed chunk (256 MiB per TiB of unique data at 256 KiB chunks).
+- The planner is the calling thread. It reads which units are used, cuts the used chunks into requests, and reports progress. A request covers consecutive chunks with used units in one region, up to 1 MiB, or one chunk if chunks are larger. Chunks without used units are never read. Both numbers are constants.
+- Four requests are in flight because an SSD that gets one at a time waits most of the time. The repository still has one writer, so a mechanical disk there does not have to seek more.
+- Buffers come from a fixed pool (two for each worker and one for each reader, as long as a request), so memory is `pool + index`. Target: at most 512 MiB plus 64 bytes per indexed chunk (256 MiB per TiB of unique data at 256 KiB chunks).
 - Chunks finish out of order; each carries its (stream, region, slot), so results do not depend on thread timing. A shared "in flight" set stops two workers storing the same chunk.
-- The first error or a cancel closes the queues; all threads are joined before the call returns.
+- After an error of the source, no later request starts, but all earlier ones are still read: the error that comes first in the order of the source is returned, as if one thread had read everything. If a request of several chunks fails, its chunks are read again one by one, and `Source` has the start of the first that fails. If all of them can be read now, the backup fails all the same, with the first error and the start of the request.
+- That makes a source error count only when all earlier requests are done. Of a source error, an error of the repository and a cancel, the first in time is returned. An error of the repository closes the queues. After it or a cancel, each reader starts at most one more read. All threads are joined before the call returns.
+
+Backup of an image file of 6 GiB with 256 KiB chunks and 10 workers, median and range of 5 runs:
+
+| Run | One read at a time (90d3d7e) | 4 requests in flight |
+|---|---|---|
+| First backup | 6.55 s (6.52 to 6.61) | 3.08 s (2.84 to 3.15) |
+| Nothing changed | 5.43 s (5.32 to 5.69) | 1.23 s (1.22 to 1.25) |
+
+Apple M1 Max (32 GiB, macOS 27.2.1), image and repository on the internal SSD, 2026-12-31. The image holds program files. The source was read past the page cache (`F_NOCACHE`, read-ahead off). Not measured: Windows, and a repository on a mechanical disk, where writing can be what limits a first backup.
 
 A restore has its own threads, because a repository on a hard disk is slow to seek and everything else is fast:
 
@@ -141,7 +153,7 @@ reader (1) -> decoders (at most 4) -> calling thread -> BlockTarget
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- Cancel is checked per chunk, and in a restore also before each read ahead. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
+- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. It returns `Error::Cancelled` and never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
 - `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.

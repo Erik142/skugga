@@ -21,19 +21,30 @@ mod ntfs_image;
 mod ntfs_partition;
 #[path = "support/ntfs_volume.rs"]
 mod ntfs_volume;
+#[path = "support/probe.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod probe;
 #[path = "support/stored_units.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod stored_units;
 
+use std::io;
 use std::ops::Range;
+use std::path::Path;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
+use backup_content::StoredStream;
 use backup_run::back_up;
 use images::Image;
 use ntfs_partition::{NtfsPartition, stamped};
+use probe::Probe;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use skugga_engine::source::MemorySource;
+use skugga_engine::Error;
+use skugga_engine::source::{BlockSource, MemorySource, Provenance};
 use skugga_format::manifest::StreamContent;
 use stored_units::Expected;
 
@@ -168,6 +179,32 @@ fn build(
     }
 }
 
+/// Lets the readers in one after the other.
+struct OneAtATime(Mutex<()>, MemorySource);
+
+impl BlockSource for OneAtATime {
+    fn size(&self) -> u64 {
+        self.1.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let _turn = self.0.lock().unwrap();
+        self.1.read_at(offset, buf)
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.1.provenance()
+    }
+
+    fn expect_outside(&self, _: &Path) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -195,5 +232,36 @@ proptest! {
         prop_assert_eq!(report.used_bytes, used.sum::<u64>());
         let dirty = |it: &&Partition| matches!(it, Partition::Ntfs(volume) if volume.dirty);
         prop_assert_eq!(report.warnings.len(), partitions.iter().filter(dirty).count());
+    }
+    /// parallel-source-reads FR-06.
+    #[test]
+    fn result_is_independent_of_read_timing(
+        chunk_shift in 16..=22_u32,
+        partitions in vec(partition(), 1..4),
+        seed in any::<u64>(),
+    ) {
+        let chunk_size = 1 << chunk_shift;
+        let built = partitions.iter().map(|it| build(it, 512, chunk_size));
+        let (contents, expected): (Vec<_>, Vec<_>) = built.unzip();
+        let image = Image::with_types(512, &contents).bytes;
+        let delayed = Probe::new(image.clone(), |range| {
+            // Up to 2 ms, different for each position.
+            let delay = (seed ^ range.start as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 53;
+            thread::sleep(Duration::from_micros(delay));
+            Ok(())
+        });
+
+        let (_, delayed) = back_up(&delayed, chunk_size);
+        let (_, single) = back_up(&OneAtATime(Mutex::default(), MemorySource::new(image)), chunk_size);
+
+        let map_ids = |streams: &[StoredStream]| -> Vec<_> {
+            streams.iter().map(|stored| stored.stream.map_ids.clone()).collect()
+        };
+        prop_assert_eq!(map_ids(&delayed), map_ids(&single));
+        for (number, expected) in expected.iter().enumerate() {
+            let Some(expected) = expected else { continue };
+            expected.check(&delayed[number], &format!("partition {number}, delayed"));
+            expected.check(&single[number], &format!("partition {number}, one at a time"));
+        }
     }
 }

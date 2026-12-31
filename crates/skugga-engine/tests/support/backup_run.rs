@@ -1,11 +1,12 @@
 //! Backs up an image into a new repository, and sources that misbehave or keep a record.
 
 use skugga_engine::source::Provenance;
-use std::cell::{Cell, RefCell};
 use std::io;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use skugga_engine::Error;
 use skugga_engine::backup::{Backup, BackupOptions, Control};
@@ -70,14 +71,14 @@ pub fn back_up(source: &dyn BlockSource, chunk_size: usize) -> (Report, Vec<Stor
 /// Keeps the range of every read.
 pub struct Recording {
     inner: MemorySource,
-    pub reads: RefCell<Vec<Range<usize>>>,
+    pub reads: Mutex<Vec<Range<usize>>>,
 }
 
 impl Recording {
     pub fn new(bytes: Vec<u8>) -> Self {
         Self {
             inner: MemorySource::new(bytes),
-            reads: RefCell::default(),
+            reads: Mutex::default(),
         }
     }
 }
@@ -89,7 +90,7 @@ impl BlockSource for Recording {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let start = offset as usize;
-        self.reads.borrow_mut().push(start..start + buf.len());
+        self.reads.lock().unwrap().push(start..start + buf.len());
         self.inner.read_at(offset, buf)
     }
 
@@ -137,14 +138,17 @@ impl BlockSource for FailingAt {
 /// Has the content of another image after a number of reads, and then says that it changed.
 pub struct Replaced {
     images: [MemorySource; 2],
-    reads_left: Cell<usize>,
+    /// How many reads get the first image.
+    unchanged_reads: usize,
+    reads: AtomicUsize,
 }
 
 impl Replaced {
     pub fn new(images: [Vec<u8>; 2], reads: usize) -> Self {
         Self {
             images: images.map(MemorySource::new),
-            reads_left: Cell::new(reads),
+            unchanged_reads: reads,
+            reads: AtomicUsize::new(0),
         }
     }
 }
@@ -155,13 +159,13 @@ impl BlockSource for Replaced {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let left = self.reads_left.get();
-        self.reads_left.set(left.saturating_sub(1));
-        self.images[usize::from(left == 0)].read_at(offset, buf)
+        let earlier_reads = self.reads.fetch_add(1, Ordering::SeqCst);
+        let is_replaced = earlier_reads >= self.unchanged_reads;
+        self.images[usize::from(is_replaced)].read_at(offset, buf)
     }
 
     fn check_unchanged(&self) -> io::Result<()> {
-        if self.reads_left.get() == 0 {
+        if self.reads.load(Ordering::SeqCst) >= self.unchanged_reads {
             return Err(io::Error::other("changed"));
         }
         Ok(())

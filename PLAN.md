@@ -2075,6 +2075,21 @@ dispatches: 4 (requirements-auditor:sonnet/high, qa-verifier:sonnet/high, code-r
 gate reds: 4 (fixture, two long tests, golden.rs) | escalations: none | review findings: 0 blockers / 1 major / 13 minor or lower
 spec rounds: 2 | tokens: n/a
 
+## Read the source with several requests in flight
+
+Spec: [parallel-source-reads](reqs/parallel-source-reads.md), approved 2026-12-31. Branch `feature/read-source-in-parallel`.
+
+- [x] `BlockSource` can be read by several threads, image files too (AC-14). Difficulty: D2
+- [x] Planner, readers and workers; order of errors; memory limit (AC-01 to AC-13). Difficulty: D3
+- [x] Measurements before and after (NFR-01, NFR-02). Difficulty: D1
+- [x] architecture.md, and what vss-backup needs from its disk source (FR-25, AC-31). Difficulty: D1
+
+### Metrics
+started: 2026-12-31 | finished: 2026-12-31 | size: feature | difficulty: D3
+dispatches: 4 (requirements-engineer:opus/high, requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) and a second look of the code-reviewer | self-implemented tasks: 4
+gate reds: lints only | escalations: none | review findings: 0 blockers / 2 majors / 5 minor, all fixed
+spec rounds: 1 | tokens: n/a
+
 ## Restore in the order of the packs
 
 Spec: [restore-in-pack-order](reqs/restore-in-pack-order.md), approved 2026-12-31. Branch `feature/restore-in-pack-order`. Gates: fmt, clippy, tests, MSRV check as in CI.

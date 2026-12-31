@@ -10,25 +10,28 @@ mod fault_storage;
 mod gpt_builder;
 #[path = "support/images.rs"]
 mod images;
+#[path = "support/probe.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod probe;
 
-use skugga_engine::source::Provenance;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use backup_content::read_streams;
 use fault_storage::{FaultStorage, Faults, Op};
 use images::{Image, noise};
+use probe::Probe;
 use skugga_engine::Error;
 use skugga_engine::backup::{Backup, BackupOptions, Control};
 use skugga_engine::progress::Progress;
 use skugga_engine::report::Report;
-use skugga_engine::source::{BlockSource, MemorySource};
+use skugga_engine::source::BlockSource;
 use skugga_format::header::ObjectId;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::storage::{
@@ -39,55 +42,36 @@ use skugga_repo::{CreateOptions, Repository};
 use tempfile::TempDir;
 
 const CHUNK: usize = 64 << 10;
-/// Chunks of the image whose backup fails. None of them is in the earlier backup.
-const CHUNKS: usize = 64;
+/// Chunks in a full request.
+const REQUEST: usize = 16;
+const REQUESTS: usize = 64;
+/// Chunks in a full pack.
+const PACK: usize = 4 * REQUEST;
+/// Chunks of [`IMAGE`]. All of them need far more buffers than there are.
+const CHUNKS: usize = REQUESTS * REQUEST;
+const READERS: usize = 4;
 /// Room for about half of them.
 const ROOM: u64 = (CHUNKS / 2 * CHUNK) as u64;
 
-/// A source that counts reads of whole chunks and can have a bad sector.
-struct TestSource {
-    inner: MemorySource,
-    bad: Option<u64>,
-    chunks_read: Arc<AtomicUsize>,
-}
+/// The image whose backup fails. Nothing of it is in the earlier backup.
+static IMAGE: LazyLock<Image> = LazyLock::new(|| Image::new(&[noise(1, CHUNKS * CHUNK)]));
 
-impl TestSource {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self {
-            inner: MemorySource::new(bytes),
-            bad: None,
-            chunks_read: Arc::default(),
+/// Counts reads of whole chunks and can have a bad sector.
+fn source(bytes: Vec<u8>, bad: Option<usize>, requests: &Arc<AtomicUsize>) -> Probe<'static> {
+    let requests = Arc::clone(requests);
+    Probe::new(bytes, move |range| {
+        if range.len() >= CHUNK {
+            requests.fetch_add(1, Ordering::SeqCst);
         }
-    }
-}
-
-impl BlockSource for TestSource {
-    fn size(&self) -> u64 {
-        self.inner.size()
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let range = offset..offset + buf.len() as u64;
-        if self.bad.is_some_and(|bad| range.contains(&bad)) {
+        if bad.is_some_and(|bad| range.contains(&bad)) {
             return Err(io::Error::other("bad sector"));
         }
-        if buf.len() == CHUNK {
-            self.chunks_read.fetch_add(1, Ordering::SeqCst);
-        }
-        self.inner.read_at(offset, buf)
-    }
+        Ok(())
+    })
+}
 
-    fn check_unchanged(&self) -> io::Result<()> {
-        self.inner.check_unchanged()
-    }
-
-    fn provenance(&self) -> Provenance {
-        self.inner.provenance()
-    }
-
-    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
-        self.inner.expect_outside(repository)
-    }
+fn intact(bytes: Vec<u8>) -> Probe<'static> {
+    source(bytes, None, &Arc::default())
 }
 
 fn run(source: &dyn BlockSource, repository: &Repository, workers: usize) -> Result<Report, Error> {
@@ -105,7 +89,7 @@ fn run(source: &dyn BlockSource, repository: &Repository, workers: usize) -> Res
 
 /// Like [`run`], but fails the test if the call does not return within 10 s.
 fn run_with_timeout(
-    source: TestSource,
+    source: Probe<'static>,
     storage: Box<dyn Storage>,
     workers: usize,
 ) -> Result<Report, Error> {
@@ -131,14 +115,14 @@ impl Scenario {
         let directory = TempDir::new().unwrap();
         let options = CreateOptions {
             chunk_size: CHUNK as u32,
-            // Two chunks to a pack.
-            target_pack_size: 2 * CHUNK as u32,
+            // Many packs, but not so many that flushing them takes long.
+            target_pack_size: (PACK * CHUNK) as u32,
             ..CreateOptions::default()
         };
         let repository = Repository::create(directory.path(), &options).unwrap();
         let content = noise(1000, 5 * CHUNK);
         let image = Image::new(std::slice::from_ref(&content));
-        let report = run(&TestSource::new(image.bytes), &repository, 2).unwrap();
+        let report = run(&intact(image.bytes), &repository, 2).unwrap();
         Self {
             directory,
             earlier: report.backup_id,
@@ -161,13 +145,9 @@ impl Scenario {
         let streams = read_streams(&repository, &self.earlier);
         assert!(streams[0].bytes == self.content, "{case}");
 
-        let next = run(&TestSource::new(new_image().bytes), &repository, 2);
+        let next = run(&intact(IMAGE.bytes.clone()), &repository, 2);
         assert!(next.is_ok(), "{case}: {next:?}");
     }
-}
-
-fn new_image() -> Image {
-    Image::new(&[noise(1, CHUNKS * CHUNK)])
 }
 
 /// Fails unless the faults hit while chunks were being stored.
@@ -178,19 +158,19 @@ fn expect_mid_run(faults: &Faults, case: &str) {
         log.iter().filter(is_kind).count()
     };
     let packs = published(|name| matches!(name, ObjectName::Pack(_)));
-    assert!((1..CHUNKS / 2).contains(&packs), "{case}: {packs} packs");
+    assert!((1..CHUNKS / PACK).contains(&packs), "{case}: {packs} packs");
     let indexes = published(|name| matches!(name, ObjectName::Index(_)));
     assert_eq!(indexes, 0, "{case}");
 }
 
 #[test]
 fn failed_backup_joins_threads_and_keeps_earlier_backups() {
-    type Expected = fn(&Error, u64) -> bool;
-    let bad_chunk = new_image().partitions[0].start as u64 + (CHUNKS / 2 * CHUNK) as u64;
+    type Expected = fn(&Error, usize) -> bool;
+    let bad_chunk = IMAGE.partitions[0].start + (CHUNKS / 2 + 3) * CHUNK;
     let cases: [(&str, Expected); 3] = [
         (
             "source read error",
-            |error, bad_chunk| matches!(error, Error::Source { offset, .. } if *offset == bad_chunk),
+            |error, bad_chunk| matches!(error, Error::Source { offset, .. } if *offset == bad_chunk as u64),
         ),
         ("full repository", |error, _| {
             matches!(error, Error::StorageFull)
@@ -203,16 +183,17 @@ fn failed_backup_joins_threads_and_keeps_earlier_backups() {
         for (name, is_expected) in cases {
             let case = format!("{name}, {workers} workers");
             let scenario = Scenario::new();
-            let mut source = TestSource::new(new_image().bytes);
+            let mut bad = None;
             let storage = FaultStorage::new(scenario.root());
             let faults = storage.faults();
             match name {
-                "source read error" => source.bad = Some(bad_chunk + 1000),
+                "source read error" => bad = Some(bad_chunk + 1000),
                 "full repository" => faults.full_at(ObjectKind::Pack, ROOM),
                 // After some packs; `expect_mid_run` checks that.
                 _ => faults.stop_after(100),
             }
 
+            let source = source(IMAGE.bytes.clone(), bad, &Arc::default());
             let result = run_with_timeout(source, Box::new(storage), workers);
 
             let error = result.expect_err(&case);
@@ -223,22 +204,43 @@ fn failed_backup_joins_threads_and_keeps_earlier_backups() {
     }
 }
 
-/// Storage in which the first new file fails, but only once nothing is read any more.
+/// Storage in which the first new file fails, but only once no read started for a while.
 #[derive(Debug)]
 struct StallingStorage {
     inner: LocalStorage,
-    chunks_read: Arc<AtomicUsize>,
+    requests: Arc<AtomicUsize>,
+    /// How many of them there were then.
+    before_error: Arc<AtomicUsize>,
+    error: io::ErrorKind,
+    /// How long that is. Zero to fail at once.
+    quiet_time: Duration,
+}
+
+impl StallingStorage {
+    /// Returns the storage and the counter for the source.
+    fn new(scenario: &Scenario, error: io::ErrorKind) -> (Self, Arc<AtomicUsize>) {
+        let requests = Arc::default();
+        let storage = Self {
+            inner: LocalStorage::new(scenario.root()),
+            requests: Arc::clone(&requests),
+            before_error: Arc::default(),
+            error,
+            quiet_time: Duration::from_millis(100),
+        };
+        (storage, requests)
+    }
 }
 
 impl Storage for StallingStorage {
     fn create_tmp(&self, _: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
-        let chunks_read = || self.chunks_read.load(Ordering::SeqCst);
+        let requests = || self.requests.load(Ordering::SeqCst);
         let mut before = None;
-        while before != Some(chunks_read()) {
-            before = Some(chunks_read());
-            thread::sleep(Duration::from_millis(100));
+        while before != Some(requests()) {
+            before = Some(requests());
+            thread::sleep(self.quiet_time);
         }
-        Err(io::ErrorKind::StorageFull.into())
+        self.before_error.store(requests(), Ordering::SeqCst);
+        Err(self.error.into())
     }
 
     fn publish(&self, tmp: &ObjectId, name: &ObjectName) -> io::Result<()> {
@@ -280,36 +282,70 @@ impl Storage for StallingStorage {
 
 /// One worker has the smallest buffer pool.
 #[test]
-fn failed_writer_ends_a_reader_that_waits_for_a_buffer() {
-    let scenario = Scenario::new();
-    let source = TestSource::new(new_image().bytes);
-    let chunks_read = Arc::clone(&source.chunks_read);
-    let storage = StallingStorage {
-        inner: LocalStorage::new(scenario.root()),
-        chunks_read: Arc::clone(&chunks_read),
-    };
+fn failed_writer_ends_readers_that_wait_for_a_buffer() {
+    use io::ErrorKind::{NotConnected, StorageFull};
+    for (workers, kind) in [
+        (1, StorageFull),
+        (4, StorageFull),
+        (1, NotConnected),
+        (4, NotConnected),
+    ] {
+        let case = format!("{kind:?}, {workers} workers");
+        let scenario = Scenario::new();
+        let (storage, requests) = StallingStorage::new(&scenario, kind);
+        let before_error = Arc::clone(&storage.before_error);
+        let source = source(IMAGE.bytes.clone(), None, &requests);
 
-    let result = run_with_timeout(source, Box::new(storage), 1);
+        let result = run_with_timeout(source, Box::new(storage), workers);
+
+        let is_expected = match kind {
+            StorageFull => matches!(result, Err(Error::StorageFull)),
+            _ => matches!(&result, Err(Error::Storage { source, .. }) if source.kind() == kind),
+        };
+        assert!(is_expected, "{case}: {result:?}");
+        // They stopped because no buffer was free, not because the image was read.
+        let before = before_error.load(Ordering::SeqCst);
+        assert!((1..REQUESTS).contains(&before), "{case}: {before}");
+        let late = requests.load(Ordering::SeqCst) - before;
+        assert!(late <= READERS, "{case}: {late} more reads");
+        scenario.check(&case);
+    }
+}
+
+/// With so many workers, the readers never wait for a buffer. Only the error can stop them.
+#[test]
+fn failed_writer_stops_readers_that_have_buffers() {
+    let scenario = Scenario::new();
+    let (mut storage, requests) = StallingStorage::new(&scenario, io::ErrorKind::StorageFull);
+    storage.quiet_time = Duration::ZERO;
+    let before_error = Arc::clone(&storage.before_error);
+    let counter = Arc::clone(&requests);
+    let source = Probe::new(IMAGE.bytes.clone(), move |range| {
+        if range.len() >= CHUNK {
+            counter.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    });
+
+    let result = run_with_timeout(source, Box::new(storage), REQUESTS);
 
     assert!(matches!(result, Err(Error::StorageFull)), "{result:?}");
-    // It stopped because no buffer was free, not because the image was read.
-    let chunks_read = chunks_read.load(Ordering::SeqCst);
-    assert!((1..CHUNKS).contains(&chunks_read), "{chunks_read}");
-    scenario.check("stalled");
+    let before = before_error.load(Ordering::SeqCst);
+    let late = requests.load(Ordering::SeqCst) - before;
+    assert!(late <= READERS, "{late} more reads after {before}");
+    scenario.check("slow source");
 }
 
 /// Zero chunks do not wait for the session, so the worker waits for the writer and only the
-/// closing of a queue can end the reader.
+/// closing of a queue can end the readers.
 #[test]
-fn failed_writer_ends_a_reader_when_the_workers_wait_to_send() {
+fn failed_writer_ends_readers_when_the_workers_wait_to_send() {
     let scenario = Scenario::new();
     let mut content = noise(1, CHUNK);
     content.resize(CHUNKS * CHUNK, 0);
-    let source = TestSource::new(Image::new(&[content]).bytes);
-    let storage = StallingStorage {
-        inner: LocalStorage::new(scenario.root()),
-        chunks_read: Arc::clone(&source.chunks_read),
-    };
+    let (storage, requests) = StallingStorage::new(&scenario, io::ErrorKind::StorageFull);
+    let source = source(Image::new(&[content]).bytes, None, &requests);
 
     let result = run_with_timeout(source, Box::new(storage), 1);
 
