@@ -1,7 +1,6 @@
 //! Restoring a backup to an image of the original disk (`docs/architecture.md` section 4).
 
 mod plan;
-mod read;
 
 use std::time::Instant;
 
@@ -13,6 +12,7 @@ use skugga_format::manifest::{
 };
 use skugga_format::region_map::Chunk;
 use skugga_repo::cancel::CancelToken;
+use skugga_repo::read_ahead::{Record, Stored};
 use skugga_repo::reader::BlobReader;
 use skugga_repo::storage::ObjectName;
 use skugga_repo::{Region, Repository};
@@ -23,8 +23,7 @@ use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
 use crate::target::{BlockTarget, DiskGeometry};
-use plan::{Place, Record, Stored};
-use read::Packs;
+use plan::Place;
 
 /// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
 /// default chunk size, are written in the order in which the packs hold them. This limits the
@@ -144,7 +143,7 @@ struct Restore<'a> {
 #[derive(Default)]
 struct Window {
     zeros: Vec<Place>,
-    data: Vec<Stored>,
+    data: Vec<Stored<Place>>,
 }
 
 impl Restore<'_> {
@@ -187,13 +186,9 @@ impl Restore<'_> {
             self.write_zeros(place)?;
             self.chunk_is_written(place);
         }
-        let packs = Packs {
-            blobs: self.blobs,
-            chunk_size: self.chunk_size,
-            cancel: self.cancel,
-        };
-        packs.load(plan::requests(window.data), |record, content| {
-            self.write_record(record, content)
+        let (blobs, requests) = (self.blobs, plan::requests(window.data));
+        blobs.read_ahead(requests, self.cancel, |record, content| {
+            self.write_record(&record, content.ok())
         })?;
         // The reader stops at a cancel without an error.
         expect_not_cancelled(self.cancel)
@@ -215,12 +210,12 @@ impl Restore<'_> {
         Ok(())
     }
 
-    fn locate(&self, id: &BlobId, place: Place) -> Result<Stored, Error> {
+    fn locate(&self, id: &BlobId, place: Place) -> Result<Stored<Place>, Error> {
         let copy = self.blobs.first_copy(id)?;
         Ok(Stored {
             pack: copy.pack,
             entry: copy.entry,
-            place,
+            needed_for: place,
         })
     }
 
@@ -240,14 +235,18 @@ impl Restore<'_> {
     }
 
     /// Writes a chunk to all its places. `content` was checked against the id of the chunk.
-    fn write_record(&mut self, record: &Record, content: Option<Vec<u8>>) -> Result<(), Error> {
+    fn write_record(
+        &mut self,
+        record: &Record<Place>,
+        content: Option<Vec<u8>>,
+    ) -> Result<(), Error> {
         expect_not_cancelled(self.cancel)?;
         let content = match content {
             Some(content) => content,
             // What was read together with the chunk may be the cause, or there is another copy.
             None => self.blobs.read_blob(&record.entry.info.id)?,
         };
-        for &place in &record.places {
+        for &place in &record.needed_for {
             self.write_chunk(place, &content)?;
         }
         Ok(())

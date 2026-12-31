@@ -1,6 +1,7 @@
 //! Reading a repository back and naming everything that is damaged.
 //!
-//! The maps are walked once to find the referenced copies, which are then read pack by pack.
+//! The maps are walked once to find the referenced copies, which are then read pack by
+//! pack, ahead of the check.
 //! Only if something is damaged, the maps are walked again to name the affected backups. A list
 //! of backups for each blob would need too much memory.
 
@@ -10,6 +11,7 @@ mod findings;
 mod retire;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::ObjectId;
@@ -169,7 +171,8 @@ fn list_ids(repository: &Repository, kind: ObjectKind) -> Result<Vec<ObjectId>, 
 struct Verifier<'a> {
     repository: &'a Repository,
     cancel: &'a CancelToken,
-    index: MemIndex,
+    /// Shared with the thread that reads ahead.
+    index: Arc<MemIndex>,
     /// Copies that a backup refers to.
     referenced: EntrySet,
     /// Copies that were found to be unusable.
@@ -211,6 +214,7 @@ impl MapUse {
 impl<'a> Verifier<'a> {
     fn new(repository: &'a Repository, blobs: BlobReader<'a>, cancel: &'a CancelToken) -> Self {
         let BlobReader { index, damaged, .. } = blobs;
+        let index = Arc::new(index);
         Self {
             repository,
             cancel,

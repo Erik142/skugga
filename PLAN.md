@@ -2106,3 +2106,19 @@ size: feature | difficulty: D3
 dispatches: 4 (requirements-engineer:opus/high, requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) | self-implemented tasks: 4
 gate reds: 0 | escalations: none | review findings: 0 blockers / 0 major / 13 minor or lower
 spec rounds: 1 | tokens: n/a
+
+## Read ahead during verify
+
+Spec: [verify-with-read-ahead](reqs/verify-with-read-ahead.md), approved 2026-12-31. Branch `feature/verify-with-several-threads`. Gates: fmt, clippy, tests, MSRV check, fuzz crate check as in CI.
+
+- [x] Move requests, reader, decoders and memory limit from the engine to the repository crate. Difficulty: D2
+- [x] Verify reads ahead, counts what it checks, single reads after a failure (AC-01 to AC-16). Difficulty: D3
+- [x] Measurement on the Mac (P-01), architecture.md. Difficulty: D1
+- [ ] P-02 on the PC with the hard disk. Difficulty: D1
+
+### Metrics
+
+size: feature | difficulty: D3
+dispatches: 3 (requirements-auditor:sonnet/high, code-reviewer:opus/high, qa-verifier:sonnet/high) | self-implemented tasks: 3, and the spec
+gate reds: 1 (the growth check of `maintenance_memory_is_bounded`, now with a full buffer and one request of slack) | escalations: none | review findings: code 0 blockers / 0 major / 3 minor, all fixed; tests 3 medium (fixed) / 2 low (the memory limit fixed; AC-09 does not watch for storage calls after the end)
+spec rounds: 1 | tokens: n/a

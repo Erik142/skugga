@@ -6,8 +6,8 @@ const HEADER: u64 = RECORD_HEADER_LEN as u64;
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
 
-/// A record of `len` bytes at `start` that decodes to `raw_len` bytes. Its place tells its start.
-pub(super) fn stored(pack: u8, start: u64, len: u64, raw_len: u64) -> Stored {
+/// A record of `len` bytes at `start` that decodes to `raw_len` bytes. It is needed for its start.
+fn stored(pack: u8, start: u64, len: u64, raw_len: u64) -> Stored<u64> {
     let info = BlobInfo {
         blob_type: BlobType::Data,
         encoding: Encoding::Zstd,
@@ -19,22 +19,23 @@ pub(super) fn stored(pack: u8, start: u64, len: u64, raw_len: u64) -> Stored {
     Stored {
         pack: ObjectId::from_bytes([pack; 16]),
         entry: PackEntry { offset, info },
-        place: Place {
-            offset: start,
-            len: raw_len,
-        },
+        needed_for: start,
     }
 }
 
+pub(in crate::read_ahead) fn one_record() -> Request<u64> {
+    Request::new(stored(1, 0, 64 * KIB, 64 * KIB))
+}
+
 /// Start, end and number of records of each request.
-fn planned(chunks: Vec<Stored>) -> Vec<(u64, u64, usize)> {
-    let requests = requests(chunks).into_iter();
+fn planned(chunks: Vec<Stored<u64>>) -> Vec<(u64, u64, usize)> {
+    let requests = requests(chunks);
     requests
         .map(|it| (it.start, it.end, it.records.len()))
         .collect()
 }
 
-type Case = (&'static str, Vec<Stored>, Vec<(u64, u64, usize)>);
+type Case = (&'static str, Vec<Stored<u64>>, Vec<(u64, u64, usize)>);
 
 fn check(cases: impl IntoIterator<Item = Case>) {
     for (case, chunks, expected) in cases {
@@ -123,23 +124,22 @@ fn records_that_fit_nowhere_are_read_alone() {
 }
 
 #[test]
-fn packs_and_their_records_are_in_order_and_repeated_ones_are_joined() {
+fn packs_are_separate_and_repeated_records_are_joined() {
     let len = 64 * KIB;
     let at = |pack, slot: u64| stored(pack, slot * len, len, len);
     let mut repeated = at(1, 1);
-    repeated.place.offset = 7;
+    repeated.needed_for = 7;
 
-    let requests = requests(vec![at(2, 0), at(1, 1), at(1, 0), repeated]);
+    let requests = requests(vec![at(1, 0), repeated, at(1, 1), at(2, 0)]).collect::<Vec<_>>();
 
     let packs: Vec<_> = requests.iter().map(|it| it.pack.as_bytes()[0]).collect();
     assert_eq!(packs, [1, 2]);
     let [first, second] = &requests[0].records[..] else {
         panic!("{requests:?}");
     };
-    assert_eq!((first.entry.offset, first.places.len()), (0, 1));
-    let places: Vec<_> = second.places.iter().map(|it| it.offset).collect();
-    assert_eq!(places, [7, len]);
+    assert_eq!((first.entry.offset, first.needed_for.len()), (0, 1));
+    assert_eq!(second.needed_for, [7, len]);
     // Read once and decoded once.
     assert_eq!(requests[0].memory(), 4 * len);
-    assert!(super::requests(vec![]).is_empty());
+    assert!(super::requests::<u64>(vec![]).next().is_none());
 }

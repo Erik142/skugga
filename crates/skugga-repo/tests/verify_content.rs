@@ -27,8 +27,11 @@ use common::verified::{damage, open_logged, sorted, verify};
 /// Room for all blobs of a session.
 const PACK_SIZE: u32 = 4 << 20;
 
-/// The pack, start and end of all copies of these blobs, sorted.
-fn records_of(root: &Path, blobs: &HashSet<BlobId>) -> Vec<(ObjectName, u64, u64)> {
+/// A file, and the start and end of a part of it.
+type Part = (ObjectName, u64, u64);
+
+/// The parts of the packs with all copies of these blobs, sorted.
+fn records_of(root: &Path, blobs: &HashSet<BlobId>) -> Vec<Part> {
     let mut records = Vec::new();
     for (name, _, entries) in pack_files(root) {
         let copies = entries.iter().filter(|e| blobs.contains(&e.info.id));
@@ -39,6 +42,20 @@ fn records_of(root: &Path, blobs: &HashSet<BlobId>) -> Vec<(ObjectName, u64, u64
     }
     records.sort();
     records
+}
+
+fn sorted_reads(reads: &[Part]) -> Vec<Part> {
+    let mut reads = reads.to_vec();
+    reads.sort();
+    reads
+}
+
+/// Those of the records that exactly one read covers.
+fn covered_once(records: &[Part], reads: &[Part]) -> Vec<Part> {
+    let covers =
+        |read: &Part, record: &Part| read.0 == record.0 && read.1 <= record.1 && record.2 <= read.2;
+    let is_once = |record: &&Part| reads.iter().filter(|read| covers(read, record)).count() == 1;
+    records.iter().filter(is_once).copied().collect()
 }
 
 #[test]
@@ -67,18 +84,25 @@ fn verify_reads_every_referenced_copy_once() {
 
     assert_eq!(damage(&report), []);
     let is_pack = |name: &ObjectName| matches!(name, ObjectName::Pack(_));
-    let mut reads = record_reads(root, faults.reads());
+    let reads = record_reads(root, faults.reads());
     let opened = faults.log().into_iter();
     let opened = opened.filter(|op| matches!(op, Op::OpenRead(name) if is_pack(name)));
     // Once for each pack's directory, once for each map, and then once for each pack with data.
     // One pack has only a map.
     assert_eq!((pack_files(root).len(), opened.count()), (4, 4 + 3 + 3));
-    // The data comes last, in the order of the offsets.
+    // The data comes last, in the order of the offsets. `verify_joins_neighbouring_records` has
+    // several reads of one pack.
     for pair in reads[3..].windows(2) {
-        assert!(pair[0].0 != pair[1].0 || pair[0].1 < pair[1].1, "{reads:?}");
+        assert!(
+            pair[0].0 != pair[1].0 || pair[0].2 <= pair[1].1,
+            "{reads:?}"
+        );
     }
-    reads.sort();
-    assert_eq!(reads, expected);
+    let maps = backups.iter().flat_map(|id| map_ids(&repository, id));
+    assert_eq!(sorted_reads(&reads[..3]), records_of(root, &maps.collect()));
+    // Neighbours are in the same read.
+    assert_eq!(reads.len(), 3 + 3);
+    assert_eq!(covered_once(&expected, &reads), expected);
     assert_eq!(report.backups, 3);
     assert_eq!(report.blobs_read, 12);
     let sizes = expected.iter().map(|(_, start, end)| end - start);
