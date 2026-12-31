@@ -59,7 +59,7 @@ impl Verifier<'_> {
             Some(Err(error)) => {
                 // The next backup that refers to this map here is damaged itself.
                 self.walked.remove(&map_use);
-                let manifest = ObjectName::Manifest(region.backup);
+                let manifest = ObjectName::Manifest(region.backup());
                 return Ok(vec![self.findings.add_file(manifest, error)]);
             }
         };

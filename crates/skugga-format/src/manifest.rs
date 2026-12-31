@@ -17,7 +17,7 @@ use crate::FormatError;
 use crate::blob::BlobId;
 use crate::config::ChunkSize;
 use crate::header::{self, FileHeader, FileKind, ObjectId};
-use crate::region_map::{AllocationUnit, RegionShape, region_len};
+use crate::region_map::{AllocationUnit, RegionMap, RegionShape, region_len};
 use crate::section::{self, SectionSpec};
 
 /// Largest accepted manifest file.
@@ -31,8 +31,12 @@ const RAW_EXTENT: SectionSpec = spec(3, true, true);
 const STREAM: SectionSpec = spec(4, true, true);
 const OMITTED: SectionSpec = spec(5, false, true);
 const STATISTICS: SectionSpec = spec(6, false, false);
+/// Critical, so that no program presents a disk with holes as complete.
+const UNREADABLE: SectionSpec = spec(8, true, true);
 /// In file order.
-const SECTIONS: [SectionSpec; 6] = [INFO, DISK, RAW_EXTENT, STREAM, OMITTED, STATISTICS];
+const SECTIONS: [SectionSpec; 7] = [
+    INFO, DISK, RAW_EXTENT, STREAM, OMITTED, STATISTICS, UNREADABLE,
+];
 
 const fn spec(tag: u16, critical: bool, repeatable: bool) -> SectionSpec {
     SectionSpec {
@@ -59,6 +63,8 @@ pub struct ManifestContent {
     /// At most one per stream, by ascending stream index.
     pub omitted: Vec<OmittedRanges>,
     pub statistics: Option<Statistics>,
+    /// At most one per stream, by ascending stream index.
+    pub unreadable: Vec<UnreadableRanges>,
 }
 
 /// Each string may have up to 1 KiB.
@@ -148,6 +154,30 @@ pub struct OmittedRange {
     pub reason: OmitReason,
 }
 
+/// Parts of one stored stream that could not be read from the source. The backup has zeros there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableRanges {
+    pub stream_index: u32,
+    /// At least one, ascending, with a gap between any two.
+    pub ranges: Vec<UnreadableRange>,
+}
+
+impl UnreadableRanges {
+    /// In bytes.
+    pub fn total_len(&self) -> u64 {
+        // They do not overlap inside a stream, so the sum cannot overflow.
+        self.ranges.iter().map(|range| range.len).sum()
+    }
+}
+
+/// In bytes from the start of the stream, both multiples of the logical sector size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableRange {
+    pub offset: u64,
+    /// Not 0.
+    pub len: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Statistics {
     /// Used bytes in the source.
@@ -214,6 +244,9 @@ impl Manifest {
         if let Some(statistics) = &content.statistics {
             write(&STATISTICS, encode::statistics(statistics));
         }
+        for unreadable in &content.unreadable {
+            write(&UNREADABLE, encode::unreadable(unreadable));
+        }
         header::seal(&mut file);
         file
     }
@@ -229,6 +262,12 @@ impl Manifest {
         header.expect_ids(repository_id, backup_id)?;
         let content = header.judge(Self::parse_content(payload, chunk_size))?;
         Ok(Self { header, content })
+    }
+
+    /// Parses the content of a region map that this manifest refers to. A map has no version of
+    /// its own, so it is judged by the one of the manifest.
+    pub fn parse_map(&self, raw: &[u8], shape: &RegionShape) -> Result<RegionMap, FormatError> {
+        self.header.judge(RegionMap::parse(raw, shape))
     }
 
     fn parse_content(

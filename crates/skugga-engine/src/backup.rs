@@ -112,6 +112,7 @@ impl Backup<'_> {
             streams: planned.into_iter().map(|it| it.stream).collect(),
             omitted: Vec::new(),
             statistics: Some(statistics),
+            unreadable: vec![],
         };
         let backup_id = session.commit(content, self.control.cancel)?;
         let is_lacking = self.repository.lacks_durable_names();

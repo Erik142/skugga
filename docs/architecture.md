@@ -138,7 +138,8 @@ reader (1 per source) -> [bounded] -> workers (N = cores) -> [bounded] -> pack w
 - CLI exit codes: 0 success; 1 other failure; 2 wrong usage or argument (also `init` on a directory that is not empty or on something else than a directory); 3 damaged or missing repository data; 4 repository locked. Errors that wrap another one have the code of the cause.
 - `verify`, `prune` and `rebuild-index` finish their work and then exit with 3 if they reported damage, or with 1 if they only reported files that could not be read, could not be deleted, or need a newer version. Damage because of which no backup is incomplete is a warning and exits with 0: a bad copy of a blob that has an intact one, or a missing pack that no backup needs. A prune or `--retire-damaged` that fails after it found or deleted something prints its report first, and damage outranks the failure in the exit code. A skipped sweep, a prune without backups and a damaged index file that a rebuild replaced exit with 0 too.
 - Verify, prune and the rebuild of the index report no progress. A full verify is silent until its report.
-- `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them.
+- `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them. `RestoreReport` does the same for the parts of a partition that could not be read when the backup was made (format.md section 8): the restore succeeds, and the CLI warns once for each partition. `list` shows their total size.
+- `verify`, `prune` and `rebuild-index` print `unsupported` instead of `damaged` for an object that needs a newer version, because it may be intact.
 
 ## 7. Repository commit protocol
 

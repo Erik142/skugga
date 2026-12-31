@@ -2056,3 +2056,21 @@ Push points (each needs the user's approval):
 started: 2026-12-28 | finished: 2026-12-28 | size: feature | difficulty: D3
 dispatches: about 20 (planner, spike, 11 implementers, docs-writer, 3 reviewers, follow-ups) | self-implemented tasks: 0
 gate reds (CI): P2, P3 (AC-15), P5, billing | escalations: none | review findings: 0 blockers / 3 majors / 11 minor-or-low
+
+## Format rules before the freeze (format-freeze FR-14 to FR-17)
+
+Spec: [format-freeze](reqs/format-freeze.md), BR-05 and BR-06, approved 2026-12-30. Branch `feature/record-unreadable-ranges-and-newer-versions`. The rest of format-freeze is still open.
+
+- [x] Region maps judged by the version of their manifest, `unsupported` in `verify` (AC-12, AC-13). Difficulty: D3
+- [x] Section with tag 8, "Unreadable ranges": read, checked, written (AC-14, AC-15). Difficulty: D3
+- [x] Shown by `list`, warned of by `restore` (AC-16). Difficulty: D2
+- [x] format.md, architecture.md, hostile inputs and fuzz seeds. Difficulty: D1
+
+Open: AC-14 to AC-16 build the section by hand, because no command writes it (FR-17). The golden repository gets it when it is made again (FR-07).
+- [ ] Follow-up, found in review and older than this change: `expect_known_versions` in `crates/skugga-repo/src/versions.rs` drops `Unsupported` for a manifest of a newer version that cannot be read, so forget and `--retire-damaged` go on. format.md section 10 says that they refuse. Belongs to FR-04.
+
+### Metrics
+started: 2026-12-30 | finished: 2026-12-30 | size: feature | difficulty: D3
+dispatches: 4 (requirements-auditor:sonnet/high, qa-verifier:sonnet/high, code-reviewer:opus/high, security-auditor:opus/high) | self-implemented tasks: 4
+gate reds: 4 (fixture, two long tests, golden.rs) | escalations: none | review findings: 0 blockers / 1 major / 13 minor or lower
+spec rounds: 2 | tokens: n/a

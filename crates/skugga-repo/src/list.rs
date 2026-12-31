@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use skugga_format::header::{FileKind, ObjectId};
-use skugga_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest};
+use skugga_format::manifest::{BackupInfo, MAX_MANIFEST_LEN, Manifest, UnreadableRanges};
 
 use crate::error::{Error, StorageOp};
 use crate::reader::{blame_file, check_still_there};
@@ -28,6 +28,8 @@ pub struct Backup {
     pub info: BackupInfo,
     /// The size of the disk that was backed up.
     pub disk_bytes: u64,
+    /// What could not be read from the source and is stored as zeros.
+    pub unreadable_bytes: u64,
 }
 
 impl Backup {
@@ -37,8 +39,14 @@ impl Backup {
             id: manifest.backup_id(),
             info: manifest.content().info.clone(),
             disk_bytes: disk_bytes(manifest),
+            unreadable_bytes: unreadable_bytes(manifest),
         }
     }
+}
+
+fn unreadable_bytes(manifest: &Manifest) -> u64 {
+    let unreadable = manifest.content().unreadable.iter();
+    unreadable.map(UnreadableRanges::total_len).sum()
 }
 
 fn disk_bytes(manifest: &Manifest) -> u64 {

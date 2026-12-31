@@ -3,7 +3,8 @@
 use super::{
     BackupInfo, Consistency, DISK, Disk, Encryption, ExtentRole, FileSystem, INFO, ManifestContent,
     OMITTED, OmitReason, OmittedRange, OmittedRanges, PartitionStyle, RAW_EXTENT, RawExtent,
-    STATISTICS, STREAM, SourceKind, Statistics, Stream, StreamContent,
+    STATISTICS, STREAM, SourceKind, Statistics, Stream, StreamContent, UNREADABLE, UnreadableRange,
+    UnreadableRanges,
 };
 use crate::blob::BlobId;
 use crate::bytes::Reader;
@@ -34,6 +35,9 @@ pub(super) fn content(sections: &[Section<'_>]) -> Result<ManifestContent, Forma
         streams: bodies(STREAM).map(stream).collect::<Result<_, _>>()?,
         omitted: bodies(OMITTED).map(omitted).collect::<Result<_, _>>()?,
         statistics: bodies(STATISTICS).next().map(statistics).transpose()?,
+        unreadable: bodies(UNREADABLE)
+            .map(unreadable)
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -150,6 +154,27 @@ fn omitted_range(mut reader: Reader<'_>) -> Result<OmittedRange, FormatError> {
     };
     reader.zeros(4)?;
     Ok(range)
+}
+
+fn unreadable(mut reader: Reader<'_>) -> Result<UnreadableRanges, FormatError> {
+    let stream_index = reader.u32()?;
+    let count = reader.u32()?;
+    let ranges = entries::<16>(&mut reader, count)?
+        .iter()
+        .map(|entry| unreadable_range(Reader::new(entry)))
+        .collect::<Result<_, _>>()?;
+    end(&reader)?;
+    Ok(UnreadableRanges {
+        stream_index,
+        ranges,
+    })
+}
+
+fn unreadable_range(mut reader: Reader<'_>) -> Result<UnreadableRange, FormatError> {
+    Ok(UnreadableRange {
+        offset: reader.u64()?,
+        len: reader.u64()?,
+    })
 }
 
 fn statistics(mut reader: Reader<'_>) -> Result<Statistics, FormatError> {

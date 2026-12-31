@@ -215,6 +215,7 @@ fn disk_backup() -> Backup {
             new_stored: 100_000,
             duration_ms: 42,
         }),
+        unreadable: vec![],
     };
     with_tables(&mut content, 128);
     Backup {
@@ -250,6 +251,7 @@ fn volume_backup() -> Backup {
         streams: vec![only.stream.clone()],
         omitted: vec![],
         statistics: None,
+        unreadable: vec![],
     };
     Backup {
         content,

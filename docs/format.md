@@ -156,6 +156,8 @@ Records are contiguous: the first starts at offset 64, each next one directly af
 | 24 | 32 | BLAKE3 of file header, directory and footer bytes 0 to 23 |
 | 56 | 8 | `SKUGPKE1` |
 
+Nothing in a pack changes with a minor version (section 10).
+
 The index can be rebuilt from pack footers alone. If a footer is damaged, records can still be found by walking blob headers; no `skugga` command does this yet.
 
 ## 7. Index file
@@ -188,6 +190,7 @@ Header (64; object id = backup id) · sections · trailer (40).
 | 4 | Stream | yes | 1 to 128 |
 | 5 | Omitted ranges | no | 0 to 1 per stream |
 | 6 | Statistics | no | 0 to 1 |
+| 8 | Unreadable ranges | yes | 0 to 1 per stream |
 
 **Backup info**: created u64 (Unix seconds) · source kind u8 (1 disk, 2 volume, 3 disk image file) · reserved 7 · u16 lengths of tool version, host and label · reserved u16 · the three strings. Fixed part: 24 bytes. A disk image file has partition style GPT and follows all rules of a disk; only a volume has style "none".
 
@@ -243,6 +246,16 @@ R = ceil(length / (1024 x chunk size)), or 0 when content = 3.
 
 **Statistics**: used bytes u64 · new raw bytes u64 · new stored bytes u64 · duration ms u64.
 
+**Unreadable ranges**: stream index u32 · count u32 · entries of {offset u64, length u64}, in bytes from the start of the stream. The body is exactly 8 + 16 x count bytes long. The ranges are the parts of the source that could not be read. A manifest is rejected, when writing and when reading, unless all of this holds:
+
+- The stream exists and has content 1 or 2, and there is at least one range. If everything was read, there is no section.
+- Offset and length are multiples of the logical sector size, the length is not 0, and the range is inside the stream.
+- Ranges are ascending and neither overlap nor touch, so that equal losses have one encoding.
+
+Rules for writers, which readers do **not** check: all bytes of a range are stored as zeros. A range may be larger than what was unreadable, but holds only used units, which stay marked as used in the region map. A restore writes the stored bytes and tells the user what is missing.
+
+The section is critical although a restore needs nothing from it: a program that skipped it would present a disk with holes as complete. No `skugga` command writes it yet.
+
 ## 9. Region map (blob type 2)
 
 Describes up to 1024 consecutive chunks (256 MiB at the default size).
@@ -259,6 +272,8 @@ Describes up to 1024 consecutive chunks (256 MiB at the default size).
 | 0 unused | No used units | zero | Not written |
 | 1 data | Stored blob | blob id | The whole chunk written |
 | 2 zero | Used, all bytes zero | zero | The whole chunk reads as zeros |
+
+A map has no version of its own; section 10 says how one from a newer version is judged.
 
 Rules checked on read; a map or blob that breaks one is rejected:
 - Kind 0 if and only if no bitmap bit covers the chunk. Unused trailing bitmap bits and all padding are zero.
@@ -286,6 +301,8 @@ Writers that follow all rules give each region exactly one encoding, so that equ
 - Unknown **major** version or incompatible flag: refuse to open. Never guess.
 - Higher **minor** version: readable. Writing is refused, so an old program cannot drop information. For deleting, this applies to the version of every manifest, index and tombstone, not only of `repo.cfg`.
 - A newer minor version may add enum values and give meaning to reserved fields of a payload. If the trailer hash of a config, index, manifest or tombstone file is right, its minor version is higher than the reader's and its payload cannot be read, the reader reports it as unsupported, not as damaged.
+- A region map has no version of its own. For each manifest that refers to it, it is judged by the minor version of that manifest: if its id is right but its own bytes break a rule that section 9 has for reading, it is unsupported if that version is higher than the reader's, and damaged otherwise. A data blob whose raw length is not that of its chunk is damage in either case. A writer gives a manifest at least the minor version that its maps need, which readers do **not** check. A minor version may change maps only so that older readers reject them, never so that they restore something else.
+- Packs and directory entries never change with a minor version: no new blob type or encoding, and no use of a reserved field in a blob record, a directory entry or a pack footer. Such a change needs an incompatible flag, set in each pack concerned and in each index file that lists one. Reserved fields of the footer stay zero even then, unless the end marker changes too. A reader without that flag refuses the whole repository, including older backups in it, because it cannot do without an index file.
 - A version that adds a compatible flag, an optional section, an enum value or a use of a reserved field raises the minor version.
 - New optional data uses a non-critical section or a compatible flag. Anything that changes how data must be restored uses a critical section, an incompatible flag or a new major version.
 - Enum values not listed here are rejected.
