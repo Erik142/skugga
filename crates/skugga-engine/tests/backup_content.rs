@@ -266,7 +266,7 @@ fn single_used_clusters_are_found_and_the_rest_is_not_read() {
         expected.check(&streams[0], &case);
         assert_eq!(report.used_bytes, expected.used_bytes, "{case}");
         let unused: Vec<_> = expected.unused_chunks(chunk_size).collect();
-        for read in source.reads.borrow().iter() {
+        for read in source.reads.lock().unwrap().iter() {
             let found = unused
                 .iter()
                 .find(|chunk| read.start < start + chunk.end && start + chunk.start < read.end);
@@ -288,7 +288,7 @@ fn bitmap_is_read_for_one_region_at_a_time() {
 
     let region = REGION / 4096 / 8;
     let len = sparse.partition.clusters.div_ceil(8);
-    let reads = source.reads.borrow();
+    let reads = source.reads.lock().unwrap();
     let queries: Vec<_> = reads
         .iter()
         .filter(|read| read.start >= bitmap && read.end <= bitmap + len && read.len() > 1)
@@ -357,7 +357,7 @@ fn image_replaced_at_any_read_gives_no_backup() {
     for [before, after] in [[0, 1], [1, 0]] {
         let source = Recording::new(images[before].clone());
         back_up(&source, CHUNK);
-        let reads = source.reads.borrow().len();
+        let reads = source.reads.lock().unwrap().len();
         for replaced_at in 0..reads {
             let source = Replaced::new([before, after].map(|it| images[it].clone()), replaced_at);
             let (_directory, repository) = new_repository(CHUNK);

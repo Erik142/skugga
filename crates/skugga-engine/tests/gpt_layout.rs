@@ -4,10 +4,10 @@
 mod gpt_builder;
 
 use skugga_engine::source::Provenance;
-use std::cell::RefCell;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Mutex;
 
 use gpt_builder::{
     ALTERNATE_LBA, ENTRIES_LBA, ENTRY_COUNT, ENTRY_SIZE, Entry, GptImage, HEADER_SIZE, name, put,
@@ -129,7 +129,7 @@ fn returns_gpt_tables_verbatim() {
 struct Observed {
     inner: MemorySource,
     fail: Option<usize>,
-    reads: RefCell<Vec<(u64, usize)>>,
+    reads: Mutex<Vec<(u64, usize)>>,
 }
 
 impl Observed {
@@ -137,7 +137,7 @@ impl Observed {
         Self {
             inner: MemorySource::new(image),
             fail,
-            reads: RefCell::default(),
+            reads: Mutex::default(),
         }
     }
 }
@@ -148,7 +148,7 @@ impl BlockSource for Observed {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut reads = self.reads.borrow_mut();
+        let mut reads = self.reads.lock().unwrap();
         reads.push((offset, buf.len()));
         if self.fail == Some(reads.len() - 1) {
             return Err(io::ErrorKind::TimedOut.into());
@@ -174,7 +174,7 @@ fn failed_read_is_reported_with_its_offset() {
     let image = one_partition(512, SECTORS).build();
     let complete = Observed::new(image.clone(), None);
     DiskLayout::read(&complete, None).unwrap();
-    let reads = complete.reads.into_inner();
+    let reads = complete.reads.into_inner().unwrap();
     // Both headers and both tables.
     assert!(reads.len() >= 4, "{reads:?}");
 
@@ -246,7 +246,7 @@ fn assert_refused_early(sector: u64, field: usize, value: &[u8], expected: Refus
     };
 
     assert_eq!(refusal, expected, "{case}");
-    let reads = source.reads.into_inner();
+    let reads = source.reads.into_inner().unwrap();
     assert!(
         reads.iter().all(|&(_, len)| len <= 512),
         "{case}: {reads:?}"

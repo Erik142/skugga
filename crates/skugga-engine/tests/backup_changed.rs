@@ -13,10 +13,12 @@ mod gpt_builder;
 mod images;
 
 use skugga_engine::source::Provenance;
-use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use backup_run::{new_repository, run};
@@ -27,16 +29,28 @@ use skugga_engine::source::BlockSource;
 use tempfile::TempDir;
 
 const CHUNK: usize = 64 << 10;
-const CHUNKS: usize = 16;
+/// Chunks that are read at once.
+const REQUEST: usize = 16;
+const CHUNKS: usize = 4 * REQUEST;
 
 type Change = fn(&mut File) -> io::Result<()>;
 
-/// An image file that something else changes right after the read at a position.
+/// An image file that something else changes right after the content at a position was read. Until
+/// then, the content is read in order, whatever thread asks for it.
 struct ChangedAfter<'a> {
     image: ImageFile,
     path: &'a Path,
     position: u64,
-    change: Cell<Option<Change>>,
+    change: Mutex<Option<Change>>,
+    is_changed: AtomicBool,
+    /// Where the content that was not read yet starts.
+    next: AtomicU64,
+}
+
+impl ChangedAfter<'_> {
+    fn is_changed(&self) -> bool {
+        self.is_changed.load(Ordering::SeqCst)
+    }
 }
 
 impl BlockSource for ChangedAfter<'_> {
@@ -45,11 +59,22 @@ impl BlockSource for ChangedAfter<'_> {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        // Not a read of the tables or of metadata.
+        let is_content = buf.len() >= CHUNK;
+        while is_content && offset > self.next.load(Ordering::SeqCst) && !self.is_changed() {
+            thread::sleep(Duration::from_millis(1));
+        }
         self.image.read_at(offset, buf)?;
-        if offset == self.position
-            && let Some(change) = self.change.take()
+        if is_content
+            && offset == self.position
+            && let Some(change) = self.change.lock().unwrap().take()
         {
             change(&mut File::options().write(true).open(self.path)?)?;
+            self.is_changed.store(true, Ordering::SeqCst);
+        }
+        if is_content {
+            let end = offset + buf.len() as u64;
+            self.next.fetch_max(end, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -93,13 +118,14 @@ fn grow(file: &mut File) -> io::Result<()> {
 fn changed_source_creates_no_backup() {
     let image = Image::new(&[noise(1, CHUNKS * CHUNK)]);
     let chunk = |index: usize| (image.partitions[0].start + index * CHUNK) as u64;
-    // The change, the chunk after which it happens, and the offset of the error.
+    // The change, the start of the request after which it happens, and the offset of the error.
+    let last = CHUNKS - REQUEST;
     let cases: [(&str, Change, usize, u64); 5] = [
-        ("written to", overwrite, 3, 0),
-        ("written to after the last read", overwrite, CHUNKS - 1, 0),
-        ("truncated", truncate, 3, chunk(4)),
-        ("truncated after the last read", truncate, CHUNKS - 1, 0),
-        ("grown", grow, 3, 0),
+        ("written to", overwrite, REQUEST, 0),
+        ("written to after the last read", overwrite, last, 0),
+        ("truncated", truncate, REQUEST, chunk(2 * REQUEST)),
+        ("truncated after the last read", truncate, last, 0),
+        ("grown", grow, REQUEST, 0),
     ];
 
     let directory = TempDir::new().unwrap();
@@ -114,12 +140,14 @@ fn changed_source_creates_no_backup() {
             image: ImageFile::open(&path).unwrap(),
             path: &path,
             position: chunk(after),
-            change: Cell::new(Some(change)),
+            change: Mutex::new(Some(change)),
+            is_changed: AtomicBool::new(false),
+            next: AtomicU64::new(chunk(0)),
         };
 
         let result = run(&source, &repository);
 
-        assert!(source.change.take().is_none(), "{case}: not changed");
+        assert!(source.is_changed(), "{case}: not changed");
         let Err(Error::Source { offset, source }) = result else {
             panic!("{case}: {result:?}");
         };

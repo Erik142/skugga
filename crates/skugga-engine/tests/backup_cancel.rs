@@ -11,26 +11,28 @@ mod gpt_builder;
 #[path = "support/images.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod images;
+#[path = "support/probe.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
+mod probe;
 
-use skugga_engine::source::Provenance;
-use std::cell::Cell;
 use std::env;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use backup_run::{new_repository, run, run_with};
 use images::{Image, noise};
+use probe::Probe;
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::progress::Progress;
 use skugga_engine::report::Report;
-use skugga_engine::source::{BlockSource, MemorySource};
+use skugga_engine::source::MemorySource;
 use skugga_format::header::ObjectId;
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
@@ -41,95 +43,73 @@ use skugga_repo::storage::{
 use tempfile::TempDir;
 
 const CHUNK: usize = 64 << 10;
-/// Chunks of [`test_image`].
-const CHUNKS: usize = 64;
+/// Chunks in a full request.
+const REQUEST: usize = 16;
+const REQUESTS: usize = 64;
+/// Chunks of [`IMAGE`]. All of them need far more buffers than there are.
+const CHUNKS: usize = REQUESTS * REQUEST;
+const READERS: usize = 4;
 const CANCELS: usize = 20;
 /// Repeats a run of the test.
 const SEED: &str = "SKUGGA_CANCEL_SEED";
 
 /// One partition in which every fourth chunk is zero.
-fn test_image() -> Vec<u8> {
+static IMAGE: LazyLock<Image> = LazyLock::new(|| {
     let mut content = noise(1, CHUNKS * CHUNK);
     let zero = content.chunks_mut(CHUNK).skip(3).step_by(4);
     zero.for_each(|chunk| chunk.fill(0));
-    Image::new(&[content]).bytes
+    Image::new(&[content])
+});
+
+/// Reads of whole chunks that a source has seen.
+#[derive(Debug, Default)]
+struct Requests {
+    all: AtomicUsize,
+    /// Those that started after the cancel.
+    late: AtomicUsize,
 }
 
-/// Cancels in the read that exceeds a number of bytes.
-struct CancellingSource {
-    inner: MemorySource,
-    cancel: CancelToken,
-    bytes_left: Cell<Option<usize>>,
-    chunks_read: Arc<AtomicUsize>,
-    /// Another thread can cancel when the reader is just about to read a chunk.
-    reads_last_chunk: Cell<bool>,
-}
-
-impl CancellingSource {
-    /// Never cancels if `after` is `None`.
-    fn new(cancel: &CancelToken, after: Option<usize>) -> Self {
-        Self {
-            inner: MemorySource::new(test_image()),
-            cancel: cancel.clone(),
-            bytes_left: Cell::new(after),
-            chunks_read: Arc::default(),
-            reads_last_chunk: Cell::new(false),
-        }
-    }
-
-    fn count_down(&self, len: usize) {
-        let Some(left) = self.bytes_left.get() else {
+impl Requests {
+    fn count(&self, len: usize, cancel: &CancelToken) {
+        if len < CHUNK {
             return;
-        };
-        self.bytes_left.set(left.checked_sub(len));
-        if left < len {
-            self.cancel.cancel();
+        }
+        self.all.fetch_add(1, Ordering::SeqCst);
+        if cancel.is_cancelled() {
+            self.late.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
 
-impl BlockSource for CancellingSource {
-    fn size(&self) -> u64 {
-        self.inner.size()
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() == CHUNK {
-            let is_last = self.cancel.is_cancelled();
-            let goes_on = self.reads_last_chunk.replace(is_last);
-            assert!(!goes_on, "goes on after the cancel");
-            self.chunks_read.fetch_add(1, Ordering::SeqCst);
+/// Has [`IMAGE`] and cancels in the read that exceeds a number of bytes, or never.
+fn source(cancel: &CancelToken, after: Option<usize>, requests: &Arc<Requests>) -> Probe<'static> {
+    let (cancel, requests) = (cancel.clone(), Arc::clone(requests));
+    let bytes_read = AtomicUsize::new(0);
+    Probe::new(IMAGE.bytes.clone(), move |range| {
+        requests.count(range.len(), &cancel);
+        let read = bytes_read.fetch_add(range.len(), Ordering::SeqCst) + range.len();
+        if after.is_some_and(|after| read > after) {
+            cancel.cancel();
         }
-        self.count_down(buf.len());
-        self.inner.read_at(offset, buf)
-    }
-
-    fn check_unchanged(&self) -> io::Result<()> {
-        self.inner.check_unchanged()
-    }
-
-    fn provenance(&self) -> Provenance {
-        self.inner.provenance()
-    }
-
-    fn expect_outside(&self, repository: &Path) -> Result<(), Error> {
-        self.inner.expect_outside(repository)
-    }
+        Ok(())
+    })
 }
 
 /// Runs a backup and gives up the repository, which no thread can use any more then. Fails the
 /// test if that takes longer than 10 s.
 fn run_with_timeout(
     storage: Box<dyn Storage>,
-    source: CancellingSource,
+    source: Probe<'static>,
+    cancel: &CancelToken,
     on_progress: impl Fn(Progress) + Send + 'static,
 ) -> Result<Report, Error> {
     let (sender, result) = mpsc::channel();
+    let cancel = cancel.clone();
     thread::spawn(move || {
         let repository = Repository::open_in(storage).unwrap();
         let control = Control {
             progress: &on_progress,
-            cancel: &source.cancel,
+            cancel: &cancel,
         };
         let result = run_with(&source, &repository, &control);
         drop(repository);
@@ -181,27 +161,60 @@ fn cancelled_backup_leaves_no_trace_in_list() {
     for (index, word) in noise(seed, CANCELS * 8).as_chunks().0.iter().enumerate() {
         // The run reads more than the partition, so it always gets there.
         let after = (u64::from_le_bytes(*word) % (CHUNKS * CHUNK) as u64) as usize;
-        let source = CancellingSource::new(&CancelToken::default(), Some(after));
+        let (cancel, requests) = <(CancelToken, Arc<Requests>)>::default();
+        let source = source(&cancel, Some(after), &requests);
 
-        let result = run_with_timeout(local(root), source, |_| {});
+        let result = run_with_timeout(local(root), source, &cancel, |_| {});
 
         let case = format!("seed {seed}, cancel {index}: after {after} bytes");
         expect_cancelled(&result, root, earlier, &case);
+        // Each reader can have looked for a cancel just before.
+        let late = requests.late.load(Ordering::SeqCst);
+        assert!(late <= READERS, "{case}: {late} more reads");
     }
 
     let cancel = CancelToken::default();
-    let source = CancellingSource::new(&cancel, None);
+    let token = cancel.clone();
     let on_progress = move |progress: Progress| {
         if progress.done == progress.total {
-            cancel.cancel();
+            token.cancel();
         }
     };
-    let result = run_with_timeout(local(root), source, on_progress);
+    let last = source(&cancel, None, &Arc::default());
+    let result = run_with_timeout(local(root), last, &cancel, on_progress);
     expect_cancelled(&result, root, earlier, "on the last event");
 
-    let source = CancellingSource::new(&CancelToken::default(), None);
-    let next = run_with_timeout(local(root), source, |_| {});
+    let cancel = CancelToken::default();
+    let next = source(&cancel, None, &Arc::default());
+    let next = run_with_timeout(local(root), next, &cancel, |_| {});
     assert!(next.is_ok(), "{next:?}");
+}
+
+/// The chunks of a request that failed are read again one by one.
+#[test]
+fn cancel_ends_the_search_for_a_bad_chunk() {
+    let (directory, earlier) = repository_with_backup();
+    let bad = IMAGE.partitions[0].start + (5 * REQUEST - 1) * CHUNK;
+    let (cancel, requests) = <(CancelToken, Arc<Requests>)>::default();
+    let searched = Arc::new(AtomicUsize::new(0));
+    let (token, counts, singles) = (cancel.clone(), Arc::clone(&requests), Arc::clone(&searched));
+    let source = Probe::new(IMAGE.bytes.clone(), move |range| {
+        counts.count(range.len(), &token);
+        if range.len() == CHUNK && singles.fetch_add(1, Ordering::SeqCst) == 2 {
+            token.cancel();
+        }
+        if range.contains(&bad) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    });
+
+    let result = run_with_timeout(local(directory.path()), source, &cancel, |_| {});
+
+    expect_cancelled(&result, directory.path(), earlier, "search");
+    assert_eq!(searched.load(Ordering::SeqCst), 3);
+    let late = requests.late.load(Ordering::SeqCst);
+    assert!(late <= READERS, "{late} more reads");
 }
 
 /// Storage that cancels the backup that uses it.
@@ -216,7 +229,7 @@ struct CancellingStorage {
 enum Moment {
     /// Before the first new file, once the source, which counts its reads here, is not read any
     /// more.
-    ReaderWaits(Arc<AtomicUsize>),
+    ReadersWait(Arc<Requests>),
     ManifestPublished,
 }
 
@@ -230,8 +243,8 @@ fn wait_until_steady(count: &AtomicUsize) {
 
 impl Storage for CancellingStorage {
     fn create_tmp(&self, id: &ObjectId) -> io::Result<Box<dyn TmpFile>> {
-        if let Moment::ReaderWaits(chunks_read) = &self.moment {
-            wait_until_steady(chunks_read);
+        if let Moment::ReadersWait(requests) = &self.moment {
+            wait_until_steady(&requests.all);
             self.cancel.cancel();
         }
         self.inner.create_tmp(id)
@@ -282,37 +295,38 @@ impl Storage for CancellingStorage {
 }
 
 #[test]
-fn cancel_ends_a_reader_that_waits_for_a_buffer() {
+fn cancel_ends_readers_that_wait_for_a_buffer() {
     let (directory, earlier) = repository_with_backup();
-    let cancel = CancelToken::default();
-    let source = CancellingSource::new(&cancel, None);
-    let chunks_read = Arc::clone(&source.chunks_read);
+    let (cancel, requests) = <(CancelToken, Arc<Requests>)>::default();
+    let source = source(&cancel, None, &requests);
     let storage = CancellingStorage {
         inner: LocalStorage::new(directory.path()),
-        cancel,
-        moment: Moment::ReaderWaits(Arc::clone(&chunks_read)),
+        cancel: cancel.clone(),
+        moment: Moment::ReadersWait(Arc::clone(&requests)),
     };
 
-    let result = run_with_timeout(Box::new(storage), source, |_| {});
+    let result = run_with_timeout(Box::new(storage), source, &cancel, |_| {});
 
     expect_cancelled(&result, directory.path(), earlier, "waiting");
-    // It stopped because no buffer was free, not because the image was read.
-    let chunks_read = chunks_read.load(Ordering::SeqCst);
-    assert!((1..CHUNKS).contains(&chunks_read), "{chunks_read}");
+    // They stopped because no buffer was free, not because the image was read.
+    let count = requests.all.load(Ordering::SeqCst);
+    assert!((1..REQUESTS).contains(&count), "{count}");
+    let late = requests.late.load(Ordering::SeqCst);
+    assert!(late <= READERS, "{late} more reads");
 }
 
 #[test]
 fn cancel_after_the_commit_point_has_no_effect() {
     let (directory, earlier) = repository_with_backup();
     let cancel = CancelToken::default();
-    let source = CancellingSource::new(&cancel, None);
+    let source = source(&cancel, None, &Arc::default());
     let storage = CancellingStorage {
         inner: LocalStorage::new(directory.path()),
         cancel: cancel.clone(),
         moment: Moment::ManifestPublished,
     };
 
-    let report = run_with_timeout(Box::new(storage), source, |_| {}).unwrap();
+    let report = run_with_timeout(Box::new(storage), source, &cancel, |_| {}).unwrap();
 
     assert!(cancel.is_cancelled());
     let repository = Repository::open(directory.path()).unwrap();

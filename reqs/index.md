@@ -18,6 +18,9 @@ Question numbers (Q1 to Q7, all answered) are shared by the milestone 2 files. T
 4. [disk-restore.md](disk-restore.md): restore to a guarded disk, `chkdsk`, interruption, CLI `restore --disk`. Status: ready.
 5. [format-freeze.md](format-freeze.md): gaps in the format, measurement on real volumes, golden repository, conditions for the freeze. Status: ready.
 
+**Speed**, portable engine, before the disk source of [vss-backup.md](vss-backup.md) is built
+- [parallel-source-reads.md](parallel-source-reads.md): reading the source with four requests in flight, position of errors, cancel, image files read by several threads. Status: ready.
+
 Questions Q8 to Q17 are shared by the milestone 3 files and all answered. The Windows 11 VM runs on a rented host, which needs the user's approval before each run (windows-storage.md).
 
 Milestones 4 to 6 get their own files when each one starts. Design: [architecture](../docs/architecture.md), [format](../docs/format.md), [test plan](../docs/test-plan.md).

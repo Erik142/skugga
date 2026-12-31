@@ -9,11 +9,18 @@ use skugga_format::manifest::{Consistency, SourceKind};
 use crate::Error;
 
 /// A disk or an image of one. Its size does not change.
-pub trait BlockSource {
+///
+/// A backup reads the content of partitions with several threads at once.
+pub trait BlockSource: Sync {
     /// In bytes.
     fn size(&self) -> u64;
 
     /// Fills `buf` from `offset`. It fails if the source ends before.
+    ///
+    /// Several threads may call this at once, for any ranges. The source has to serve them in
+    /// parallel to be read faster: Windows, for example, works through the requests on one
+    /// synchronous handle one after the other. A call that fails does not affect later ones.
+    /// Neither the range nor `buf` need be aligned to anything that a device asks for.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
     /// Fails if the content may have changed since the source was opened.

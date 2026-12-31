@@ -30,18 +30,44 @@ impl Region {
     /// The positions of its chunks in the source. Only the last one can be shorter than others.
     pub(super) fn chunks(&self) -> impl ExactSizeIterator<Item = Range<u64>> {
         let range = &self.units.range;
-        let chunk_len = self.chunk_size.bytes();
-        let count = (range.end - range.start).div_ceil(chunk_len.into());
+        let count = (range.end - range.start).div_ceil(self.chunk_size.bytes().into());
         // At most 1024.
-        (0..count as u32).map(move |slot| {
-            let start = range.start + u64::from(slot) * u64::from(chunk_len);
-            start..range.end.min(start + u64::from(chunk_len))
-        })
+        (0..count as usize).map(|slot| self.chunk(slot))
+    }
+
+    /// The position of one of its chunks in the source.
+    pub(super) fn chunk(&self, slot: usize) -> Range<u64> {
+        let range = &self.units.range;
+        let chunk_len = u64::from(self.chunk_size.bytes());
+        let start = range.start + slot as u64 * chunk_len;
+        start..range.end.min(start + chunk_len)
+    }
+
+    /// Cuts the chunks into runs of up to `max_len`, and says of each whether all its chunks have
+    /// used units or none.
+    pub(super) fn runs(&self, max_len: usize) -> Vec<Run> {
+        let is_used = |chunk| self.units.any_used(&chunk);
+        cut(self.chunks().map(is_used), max_len)
     }
 
     pub(super) const fn units(&self) -> &Units {
         &self.units
     }
+}
+
+/// Consecutive slots of the same kind, and whether they are used.
+type Run = (Range<usize>, bool);
+
+/// Cuts a sequence into runs of the same value that are not longer than `max_len`.
+fn cut(values: impl Iterator<Item = bool>, max_len: usize) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (index, value) in values.enumerate() {
+        match runs.last_mut() {
+            Some((run, last)) if *last == value && run.len() < max_len => run.end += 1,
+            _ => runs.push((index..index + 1, value)),
+        }
+    }
+    runs
 }
 
 /// The allocation units of a part of the source, and which of them are used.
@@ -182,6 +208,26 @@ mod tests {
             (16, vec![0xFF, 0xFF]),
         ] {
             assert_eq!(all_used(units), expected, "{units}");
+        }
+    }
+
+    #[test]
+    fn runs_end_with_the_value_and_at_the_greatest_length() {
+        let rows: [(&[u8], &[Run]); 4] = [
+            (&[], &[]),
+            (&[1], &[(0..1, true)]),
+            (
+                &[1, 1, 1, 1, 1],
+                &[(0..2, true), (2..4, true), (4..5, true)],
+            ),
+            (
+                &[0, 1, 1, 0, 0, 0],
+                &[(0..1, false), (1..3, true), (3..5, false), (5..6, false)],
+            ),
+        ];
+        for (values, expected) in rows {
+            let runs = cut(values.iter().map(|&value| value == 1), 2);
+            assert_eq!(runs, expected, "{values:?}");
         }
     }
 

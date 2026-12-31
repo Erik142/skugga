@@ -52,7 +52,7 @@ const NTFS: NtfsPartition = NtfsPartition {
     flags: 0,
 };
 
-/// Takes a while to read a chunk.
+/// Takes a while to read chunks.
 struct Slow {
     inner: MemorySource,
     delay: Duration,
@@ -64,7 +64,7 @@ impl BlockSource for Slow {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() == CHUNK {
+        if buf.len() >= CHUNK {
             thread::sleep(self.delay);
         }
         self.inner.read_at(offset, buf)
@@ -101,10 +101,11 @@ fn events(source: &dyn BlockSource) -> (Report, Vec<(Instant, Progress)>) {
 
 #[test]
 fn progress_is_monotonic_and_rate_limited() {
-    const CHUNKS: usize = 130;
+    // 64 requests of 16 chunks. Four of them at once take the time of one.
+    const CHUNKS: usize = 1024;
     let source = Slow {
         inner: MemorySource::new(Image::new(&[noise(1, CHUNKS * CHUNK)]).bytes),
-        delay: Duration::from_millis(10),
+        delay: Duration::from_millis(100),
     };
 
     let (report, events) = events(&source);
@@ -127,7 +128,7 @@ fn progress_is_monotonic_and_rate_limited() {
         let elapsed = window[10].0 - window[0].0;
         assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
     }
-    // The limit does not hold back more than it has to: the source alone takes 1.3 s.
+    // The limit does not hold back more than it has to: the source alone takes 1.6 s.
     assert!(limited.len() > 5, "{events:?}");
     let is_between = |event: &Progress| (1..total).contains(&event.done) && event.new_bytes > 0;
     assert!(limited.iter().any(|(_, event)| is_between(event)));
