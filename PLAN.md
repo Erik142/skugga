@@ -2600,7 +2600,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-format`; `cargo +nightly fuzz run fuzz_manifest -- -max_total_time=1800`
 - Gate: host [P]
 
-#### T-91 — C++ shim for VSS and the BitLocker state          [ ] built, runner pending
+#### T-91 — C++ shim for VSS and the BitLocker state          [x] done
 - Type: enabling (T-92, T-96)
 - Requirements: FR-08, FR-09, FR-11, FR-20
 - Agent: cpp-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -2616,7 +2616,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS; compiled first at P1
 - Gate: host (build) + [R] at P1    Risk/notes: no C++ compile check on the Mac.
 
-#### T-92 — First real snapshot on the runner          [ ] built, runner pending
+#### T-92 — First real snapshot on the runner          [x] done
 - Type: skeleton
 - Requirements: FR-08, FR-09, FR-10
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2884,3 +2884,4 @@ Push points (Q-L):
 - 2026-12-31: Gate B passed, user approved Q-K, Q-L and the default answers to Q-N to Q-Q. Q-M (mingw-w64) not asked, not installed.
 - 2026-12-31: T-85 done (a627416), T-91 built (79647e3), MSVC build pending P1. Merged gate green.
 - 2026-12-31: P1 pushed (44d5b7d, run 53042370947). T-86 and T-87 done; T-87 goes with the next push.
+- 2026-12-31: P1 green, run 53042370947: AC-21 and the read-and-release test pass; 13 writers, none failed; snapshot after 8 to 9 s; reading a released device gives error 2; longest job about 7 min. T-91 and T-92 done.
