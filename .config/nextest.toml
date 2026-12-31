@@ -17,6 +17,13 @@ test-group = "vhdx"
 # They start first, because the others can run beside them.
 priority = 60
 
+# Tests that take snapshots use such images too. What they print about Windows is shown also if they
+# pass.
+[[profile.ci.overrides]]
+filter = "binary(#vss_*)"
+test-group = "vhdx"
+success-output = "immediate"
+
 # The longest of the others starts first.
 [[profile.ci.overrides]]
 filter = "binary(=maintenance_memory)"

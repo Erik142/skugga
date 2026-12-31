@@ -4,5 +4,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(windows)]
-#[allow(dead_code, reason = "the safe wrapper around it is not built yet")]
 mod ffi;
+#[cfg(windows)]
+pub mod vss;

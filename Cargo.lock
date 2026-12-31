@@ -522,6 +522,9 @@ name = "skugga-windows"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "skugga-guard",
+ "skugga-os",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ pub const SNAPSHOT_IN_PROGRESS: i32 = 0x8004_2316_u32.cast_signed();
 /// `VSS_E_OBJECT_NOT_FOUND`: the snapshot does not exist (any more).
 pub const SNAPSHOT_NOT_FOUND: i32 = 0x8004_2308_u32.cast_signed();
 /// `WBEM_E_INVALID_NAMESPACE`: this Windows does not have BitLocker.
+#[allow(dead_code, reason = "nothing asks about BitLocker yet")]
 pub const NO_BITLOCKER: i32 = 0x8004_100E_u32.cast_signed();
 
 pub const TEXT_CAPACITY: usize = 260;
@@ -62,6 +63,7 @@ pub struct Writer {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "nothing asks about BitLocker yet")]
 pub struct BitLocker {
     pub lock: u32,
     pub protection: u32,
@@ -94,8 +96,10 @@ unsafe extern "C" {
     pub fn skugga_vss_create_snapshots(session: *mut Session) -> i32;
     pub fn skugga_vss_snapshot(session: *mut Session, id: *const Id, out: *mut Snapshot) -> i32;
     pub fn skugga_vss_complete(session: *mut Session) -> i32;
+    #[allow(dead_code, reason = "releasing a session does it too")]
     pub fn skugga_vss_abort(session: *mut Session) -> i32;
     pub fn skugga_vss_release(session: *mut *mut Session);
+    #[allow(dead_code, reason = "nothing asks about BitLocker yet")]
     pub fn skugga_bitlocker_state(volume: *const u16, length: u32, state: *mut BitLocker) -> i32;
 }
 

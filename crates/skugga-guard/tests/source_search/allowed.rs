@@ -82,4 +82,9 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         "crates/skugga-repo/tests/vhdx_harness/images.rs",
         Purpose::Script,
     ),
+    // Reads volumes and snapshots, and asks for their length.
+    (
+        "crates/skugga-windows/tests/vss_lifecycle.rs",
+        Purpose::Read,
+    ),
 ];

@@ -10,5 +10,14 @@ publish.workspace = true
 [build-dependencies]
 cc = { version = "1.15.0", default-features = false }
 
+[target.'cfg(windows)'.dev-dependencies]
+skugga-guard.workspace = true
+skugga-os.workspace = true
+windows-sys = { version = "0.61.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
+
 [lints]
 workspace = true
