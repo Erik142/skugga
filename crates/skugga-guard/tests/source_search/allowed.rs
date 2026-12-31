@@ -46,6 +46,8 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ("crates/skugga-guard/src/windows.rs", Purpose::Guard),
     // Reads disks, to show what is on them.
     ("crates/skugga-guard/tests/common/disk.rs", Purpose::Read),
+    // The text of the names of disks.
+    ("crates/skugga-os/src/answer.rs", Purpose::Read),
     // Queries, and one change on a handle that the caller opened: the sparse flag of a file.
     ("crates/skugga-os/src/windows.rs", Purpose::Read),
     // Sends the control codes that the other files of its folder name.

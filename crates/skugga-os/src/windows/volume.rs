@@ -1,19 +1,29 @@
-//! Where a volume is. Nothing here changes one.
+//! Where a volume is, and what is in use on it. Nothing here changes one.
 
 use std::fs::File;
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::io::AsRawHandle;
+use std::ptr;
 
+use windows_sys::Win32::Foundation::{
+    ERROR_NO_MORE_FILES, ERROR_UNRECOGNIZED_VOLUME, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    GetFinalPathNameByHandleW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
     GetVolumePathNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
-use windows_sys::Win32::System::Ioctl::{DISK_EXTENT, VOLUME_DISK_EXTENTS};
+use windows_sys::Win32::System::Ioctl::{
+    DISK_EXTENT, FSCTL_ALLOW_EXTENDED_DASD_IO, FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_GET_VOLUME_BITMAP,
+    FSCTL_IS_VOLUME_DIRTY, GET_LENGTH_INFORMATION, IOCTL_DISK_GET_LENGTH_INFO,
+    NTFS_VOLUME_DATA_BUFFER, VOLUME_BITMAP_BUFFER, VOLUME_DISK_EXTENTS, VOLUME_IS_DIRTY,
+};
 use windows_sys::core::BOOL;
 
-use super::control::{Answer, request};
-use super::{check, remote_protocol};
+use super::control::{request, request_part};
+use super::{check, has_code, remote_protocol};
+use crate::answer::{self, Answer, BitmapPiece, NtfsVolume, VolumeExtent, at};
 
 /// Of `wnnc.h`. `windows-sys` has it in a feature that this crate does not use.
 const WNNC_NET_SMB: u32 = 0x0002_0000;
@@ -65,6 +75,64 @@ fn final_path_by(file: &File, form: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Resul
     String::from_utf16(path).map_err(io::Error::other)
 }
 
+/// The paths of all volumes, in the form that [`volume_path`] has. Opens none.
+pub fn volume_names() -> io::Result<Vec<String>> {
+    let mut search = Search(INVALID_HANDLE_VALUE);
+    // SAFETY: the buffer is writable for the given number of units.
+    let first = text(|buffer, capacity| unsafe {
+        search.0 = FindFirstVolumeW(buffer, capacity);
+        BOOL::from(search.0 != INVALID_HANDLE_VALUE)
+    })?;
+    let mut names = vec![first.trim_end_matches('\\').to_owned()];
+    loop {
+        // SAFETY: the search is open until the end of this function, and the buffer is writable
+        // for the given number of units.
+        let next = text(|buffer, capacity| unsafe { FindNextVolumeW(search.0, buffer, capacity) });
+        match next {
+            Ok(name) => names.push(name.trim_end_matches('\\').to_owned()),
+            Err(error) if has_code(&error, ERROR_NO_MORE_FILES) => return Ok(names),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// A search for volumes, or `INVALID_HANDLE_VALUE`.
+struct Search(HANDLE);
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        if self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `FindFirstVolumeW` opened it, and it is closed only here.
+            unsafe { FindVolumeClose(self.0) };
+        }
+    }
+}
+
+/// The name of the file system on a volume, such as `NTFS`. `None` if Windows recognises none.
+/// Fails if the volume cannot be read, for example because it is locked. `volume` is a path of
+/// [`volume_names`].
+pub fn file_system(volume: &str) -> io::Result<Option<String>> {
+    let root = with_zero(&format!(r"{volume}\"))?;
+    // SAFETY: `root` ends with a zero, the buffer is writable for the given number of units, and
+    // all other outputs may be null.
+    let name = text(|buffer, capacity| unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            buffer,
+            capacity,
+        )
+    });
+    match name {
+        Err(error) if has_code(&error, ERROR_UNRECOGNIZED_VOLUME) => Ok(None),
+        name => name.map(Some),
+    }
+}
+
 /// The numbers of the disks that hold a part of a volume, one for each part. `volume` needs no
 /// access.
 pub fn volume_disks(volume: &File) -> io::Result<Vec<u32>> {
@@ -73,12 +141,71 @@ pub fn volume_disks(volume: &File) -> io::Result<Vec<u32>> {
 
 /// Fails if the answer is shorter than it says.
 fn read_disks(answer: &Answer) -> io::Result<Vec<u32>> {
-    let first = offset_of!(VOLUME_DISK_EXTENTS, Extents) + offset_of!(DISK_EXTENT, DiskNumber);
-    let count = answer.u32(offset_of!(VOLUME_DISK_EXTENTS, NumberOfDiskExtents))?;
-    let count = usize::try_from(count).map_err(io::Error::other)?;
-    let disks = (0..count).map(|index| answer.u32(first + index * size_of::<DISK_EXTENT>()));
-    disks.collect()
+    let extents = answer::extents(answer)?;
+    Ok(extents.iter().map(|extent| extent.disk).collect())
 }
+
+/// Where the parts of a volume are. `volume` needs no access.
+pub fn volume_extents(volume: &File) -> io::Result<Vec<VolumeExtent>> {
+    answer::extents(&request(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[])?)
+}
+
+/// The length in bytes of a volume, or of the snapshot of one. It must be open for reading, as for
+/// all functions below.
+pub fn volume_length(volume: &File) -> io::Result<u64> {
+    let answer = request(volume, IOCTL_DISK_GET_LENGTH_INFO, &[])?;
+    answer.length(offset_of!(GET_LENGTH_INFORMATION, Length))
+}
+
+/// Fails if there is another file system than NTFS on the volume or snapshot.
+pub fn ntfs_volume(volume: &File) -> io::Result<NtfsVolume> {
+    answer::ntfs_volume(&request(volume, FSCTL_GET_NTFS_VOLUME_DATA, &[])?)
+}
+
+/// Whether the volume is marked for a check.
+pub fn is_volume_dirty(volume: &File) -> io::Result<bool> {
+    let flags = request(volume, FSCTL_IS_VOLUME_DIRTY, &[])?.u32(0)?;
+    Ok(flags & VOLUME_IS_DIRTY != 0)
+}
+
+/// Which clusters of a volume or snapshot are used, from `first_cluster` on. The answer has at
+/// most `max_len` bytes of the bitmap. It has fewer only if the volume ends before.
+///
+/// Windows may start at an earlier cluster. The answer says where, and the caller has to compare.
+pub fn volume_bitmap(volume: &File, first_cluster: u64, max_len: usize) -> io::Result<BitmapPiece> {
+    let first_cluster = i64::try_from(first_cluster).map_err(io::Error::other)?;
+    let capacity = max_len.checked_add(at::BITS);
+    // Windows can refuse a buffer that is smaller than the whole structure with its padding.
+    let capacity = capacity
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .max(size_of::<VOLUME_BITMAP_BUFFER>());
+    let answer = request_part(volume, FSCTL_GET_VOLUME_BITMAP, first_cluster, capacity)?;
+    answer::bitmap_piece(&answer, max_len)
+}
+
+/// Lets this handle read what lies after the last cluster of the file system, up to the end of the
+/// volume. That is where NTFS keeps its second boot sector. Nothing on the volume changes, and
+/// `volume` must not be open for writing.
+pub fn allow_reads_after_the_clusters(volume: &File) -> io::Result<()> {
+    request(volume, FSCTL_ALLOW_EXTENDED_DASD_IO, &[]).map(drop)
+}
+
+/// The places of the fields that `answer` uses are those of the headers.
+const _: () = {
+    assert!(offset_of!(VOLUME_DISK_EXTENTS, NumberOfDiskExtents) == 0);
+    assert!(offset_of!(VOLUME_DISK_EXTENTS, Extents) == at::EXTENTS);
+    assert!(offset_of!(DISK_EXTENT, DiskNumber) == 0);
+    assert!(offset_of!(DISK_EXTENT, StartingOffset) == at::EXTENT_OFFSET);
+    assert!(offset_of!(DISK_EXTENT, ExtentLength) == at::EXTENT_LEN);
+    assert!(size_of::<DISK_EXTENT>() == at::EXTENT_SIZE);
+    assert!(offset_of!(NTFS_VOLUME_DATA_BUFFER, NumberSectors) == at::SECTOR_COUNT);
+    assert!(offset_of!(NTFS_VOLUME_DATA_BUFFER, TotalClusters) == at::CLUSTER_COUNT);
+    assert!(offset_of!(NTFS_VOLUME_DATA_BUFFER, BytesPerSector) == at::SECTOR_SIZE);
+    assert!(offset_of!(NTFS_VOLUME_DATA_BUFFER, BytesPerCluster) == at::CLUSTER_SIZE);
+    assert!(offset_of!(VOLUME_BITMAP_BUFFER, StartingLcn) == 0);
+    assert!(offset_of!(VOLUME_BITMAP_BUFFER, BitmapSize) == at::CLUSTERS_LEFT);
+    assert!(offset_of!(VOLUME_BITMAP_BUFFER, Buffer) == at::BITS);
+};
 
 /// `call` fills a buffer of the given length with a text that ends with a zero.
 fn text(call: impl FnOnce(*mut u16, u32) -> BOOL) -> io::Result<String> {

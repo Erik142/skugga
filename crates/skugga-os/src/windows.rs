@@ -1,6 +1,7 @@
 //! What Windows tells about an open file. Every call here works on a handle that the caller
 //! opened; none opens anything itself.
 
+mod computer;
 mod control;
 pub mod disk;
 mod folder;
@@ -18,7 +19,7 @@ use std::os::windows::io::AsRawHandle;
 use std::{ptr, slice};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, MAX_PATH,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, MAX_PATH, WIN32_ERROR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_COMPRESSION_INFO, FILE_ID_INFO,
@@ -30,11 +31,15 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 use windows_sys::core::{BOOL, PCWSTR};
 
+pub use computer::{computer_name, is_administrator};
 pub use folder::program_data;
 pub use places::{page_files, system_partition, windows_folder};
 pub use security::{create_admin_file, create_admin_folder, rights};
 pub use share::shared_folder;
-pub use volume::{final_path, volume_disks, volume_path};
+pub use volume::{
+    allow_reads_after_the_clusters, file_system, final_path, is_volume_dirty, ntfs_volume,
+    volume_bitmap, volume_disks, volume_extents, volume_length, volume_names, volume_path,
+};
 
 use crate::file_id::{FileId, expect_id};
 
@@ -198,6 +203,10 @@ fn check(result: BOOL) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn has_code(error: &io::Error, code: WIN32_ERROR) -> bool {
+    error.raw_os_error() == Some(code.cast_signed())
 }
 
 /// Copies a text that Windows returned.
