@@ -1,4 +1,4 @@
-//! The disks of this computer. This is the only file of the program that opens one.
+//! The disks and volumes of this computer. This is the only file of the program that opens one.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -8,16 +8,20 @@ use skugga_os::{BackingImage, DiskDescription, DiskGeometry, disk};
 
 use crate::collect::Disk;
 use crate::ledger::{self, Entry};
+use crate::places::{Computer, VolumeName};
 
 /// A disk that was opened without any access. Its handle can neither read nor write.
 pub(crate) struct OpenDisk(File);
 
 impl OpenDisk {
     pub(crate) fn new(number: u32) -> io::Result<Self> {
-        let path = format!(r"\\.\PhysicalDrive{number}");
-        let file = OpenOptions::new().access_mode(0).open(path)?;
-        Ok(Self(file))
+        open(&format!(r"\\.\PhysicalDrive{number}")).map(Self)
     }
+}
+
+/// Without any access, so nothing can be read or changed.
+fn open(path: &str) -> io::Result<File> {
+    OpenOptions::new().access_mode(0).open(path)
 }
 
 impl Disk for OpenDisk {
@@ -51,5 +55,33 @@ impl Disk for OpenDisk {
 
     fn ledger(&self) -> Vec<Entry> {
         ledger::read()
+    }
+}
+
+pub(crate) struct ThisComputer;
+
+impl Computer for ThisComputer {
+    fn windows_folder(&self) -> io::Result<String> {
+        skugga_os::windows_folder()
+    }
+
+    fn system_partition(&self) -> io::Result<String> {
+        skugga_os::system_partition()
+    }
+
+    fn page_files(&self) -> io::Result<Vec<String>> {
+        skugga_os::page_files()
+    }
+
+    fn disks_of(&self, volume: &VolumeName) -> io::Result<Vec<u32>> {
+        let volume = match volume {
+            VolumeName::Device(path) => open(path),
+            VolumeName::Below(path) => open(&skugga_os::volume_path(path)?),
+        };
+        skugga_os::volume_disks(&volume?)
+    }
+
+    fn backing_images(&self, disk: u32) -> io::Result<Vec<BackingImage>> {
+        disk::backing_images(&OpenDisk::new(disk)?.0)
     }
 }

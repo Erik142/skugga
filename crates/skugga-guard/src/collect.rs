@@ -55,13 +55,14 @@ impl Deadline {
         receiver.recv_timeout(left).ok()
     }
 
-    fn query<D: Disk, T: Send + 'static>(
+    /// `asked` is what the query is about.
+    pub(crate) fn query<A: Send + Sync + 'static, T: Send + 'static>(
         &self,
-        disk: &Arc<D>,
-        query: impl FnOnce(&D) -> io::Result<T> + Send + 'static,
+        asked: &Arc<A>,
+        query: impl FnOnce(&A) -> io::Result<T> + Send + 'static,
     ) -> Answer<T> {
-        let disk = Arc::clone(disk);
-        match self.ask(move || query(&disk)) {
+        let asked = Arc::clone(asked);
+        match self.ask(move || query(&asked)) {
             Some(Ok(answer)) => Ok(answer),
             Some(Err(_)) | None => Err(NoAnswer::Failed),
         }
@@ -69,7 +70,7 @@ impl Deadline {
 }
 
 /// Asks in the order in which the decision looks at the answers, so that it names the query that
-/// used up the time.
+/// used up the time. The places are not facts about the disk, and stay unknown here.
 pub(crate) fn collect<D: Disk>(disk: D, requested: u32, deadline: &Deadline) -> Facts {
     let disk = Arc::new(disk);
     let number = deadline.query(&disk, D::number);
@@ -102,7 +103,7 @@ pub(crate) fn collect<D: Disk>(disk: D, requested: u32, deadline: &Deadline) -> 
     }
 }
 
-/// Nothing looks for them yet, so every disk counts as protected.
+/// Protects every disk until somebody finds them out.
 const UNKNOWN_PLACES: Places = Places {
     windows: Err(NoAnswer::Missing),
     boot: Err(NoAnswer::Missing),

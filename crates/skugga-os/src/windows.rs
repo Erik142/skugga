@@ -3,7 +3,9 @@
 
 pub mod disk;
 mod folder;
+mod places;
 mod security;
+mod volume;
 
 use std::ffi::{OsString, c_void};
 use std::fs::File;
@@ -26,7 +28,9 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 use windows_sys::core::{BOOL, PCWSTR};
 
 pub use folder::program_data;
+pub use places::{page_files, system_partition, windows_folder};
 pub use security::{create_admin_file, create_admin_folder, rights};
+pub use volume::{volume_disks, volume_path};
 
 use crate::file_id::{FileId, expect_id};
 

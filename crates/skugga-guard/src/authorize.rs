@@ -4,7 +4,8 @@ use std::io::{self, ErrorKind};
 
 use crate::collect::{Deadline, Disk, collect};
 use crate::decide::{Grant, decide};
-use crate::facts::NoAnswer;
+use crate::facts::{Answer, NoAnswer};
+use crate::places::{Computer, find};
 use crate::refused::{GuardRefused, Query, Reason};
 
 /// Why a disk was not authorised. It was not changed, and never opened for writing.
@@ -20,16 +21,30 @@ pub enum Error {
 
 /// Examines a disk and decides whether it may be written. Takes at most five seconds.
 ///
-/// Where the running Windows and the repository are is not found out yet, so no disk passes.
+/// Nothing finds the repository yet, so no disk passes.
 #[cfg(windows)]
 pub fn authorize(disk: u32) -> Result<Grant, Error> {
-    authorize_opened(disk, move || crate::windows::OpenDisk::new(disk))
+    let open = move || crate::windows::OpenDisk::new(disk);
+    let others = Err(NoAnswer::Missing);
+    decide_about(disk, open, crate::windows::ThisComputer, others)
 }
 
-/// `open` must not ask for write access.
-fn authorize_opened<D: Disk>(
+/// Like [`authorize`], for a change that uses no repository and no source. Success is no access
+/// to the disk.
+#[cfg(windows)]
+pub fn check(disk: u32) -> Result<(), Error> {
+    let open = move || crate::windows::OpenDisk::new(disk);
+    let others = Ok(Vec::new());
+    decide_about(disk, open, crate::windows::ThisComputer, others).map(drop)
+}
+
+/// `open` must not ask for write access. `others` are the disks of the repository and of the
+/// source, and empty only if the operation has neither.
+fn decide_about<D: Disk>(
     disk: u32,
     open: impl FnOnce() -> io::Result<D> + Send + 'static,
+    computer: impl Computer,
+    others: Answer<Vec<u32>>,
 ) -> Result<Grant, Error> {
     let deadline = Deadline::start();
     let opened = match deadline.ask(open) {
@@ -47,7 +62,10 @@ fn authorize_opened<D: Disk>(
             return Err(GuardRefused { disk, reason }.into());
         }
     };
-    Ok(decide(&collect(opened, disk, &deadline))?)
+    let mut facts = collect(opened, disk, &deadline);
+    // Last, so that a query about the disk that used up the time is named first.
+    facts.places = find(computer, others, &deadline);
+    Ok(decide(&facts)?)
 }
 
 #[cfg(test)]

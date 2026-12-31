@@ -9,6 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::ledger::{Entry, FileIdentity};
+use crate::places::VolumeName;
 use crate::refused::Place;
 
 const NUMBER: u32 = 7;
@@ -27,6 +28,9 @@ enum Ask {
     Guid,
     BackingImages,
     Ledger,
+    Windows,
+    Boot,
+    PageFiles,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,15 +47,19 @@ struct Fake {
 }
 
 impl Fake {
-    fn answer<T>(&self, ask: Ask, answer: T) -> io::Result<T> {
-        let trouble = self.troubles.iter().find(|(it, _)| *it == ask);
-        match trouble {
-            None => Ok(answer),
-            Some((_, Trouble::Fails(kind))) => Err((*kind).into()),
-            Some((_, Trouble::Takes(time))) => {
-                thread::sleep(*time);
-                Ok(answer)
-            }
+    fn answer<T>(&self, ask: Ask, value: T) -> io::Result<T> {
+        answer(&self.troubles, ask, value)
+    }
+}
+
+fn answer<T>(troubles: &[(Ask, Trouble)], ask: Ask, value: T) -> io::Result<T> {
+    let trouble = troubles.iter().find(|(it, _)| *it == ask);
+    match trouble {
+        None => Ok(value),
+        Some((_, Trouble::Fails(kind))) => Err((*kind).into()),
+        Some((_, Trouble::Takes(time))) => {
+            thread::sleep(*time);
+            Ok(value)
         }
     }
 }
@@ -99,6 +107,54 @@ impl Disk for Fake {
     }
 }
 
+/// The computer with the disk. Each place is on a disk of its own.
+struct FakeComputer {
+    troubles: Vec<(Ask, Trouble)>,
+    disks: [(Ask, &'static str, u32); 3],
+}
+
+impl FakeComputer {
+    fn new(troubles: &[(Ask, Trouble)]) -> Self {
+        Self {
+            troubles: troubles.to_vec(),
+            disks: [
+                (Ask::Windows, r"C:\Windows", 0),
+                (Ask::Boot, r"S:\", 1),
+                (Ask::PageFiles, r"D:\pagefile.sys", 2),
+            ],
+        }
+    }
+
+    fn name(&self, ask: Ask) -> io::Result<String> {
+        let (_, name, _) = self.disks.iter().find(|(it, ..)| *it == ask).unwrap();
+        answer(&self.troubles, ask, (*name).to_owned())
+    }
+}
+
+impl Computer for FakeComputer {
+    fn windows_folder(&self) -> io::Result<String> {
+        self.name(Ask::Windows)
+    }
+
+    fn system_partition(&self) -> io::Result<String> {
+        self.name(Ask::Boot)
+    }
+
+    fn page_files(&self) -> io::Result<Vec<String>> {
+        self.name(Ask::PageFiles).map(|file| vec![file])
+    }
+
+    fn disks_of(&self, volume: &VolumeName) -> io::Result<Vec<u32>> {
+        let is_there = |name: &str| *volume == VolumeName::Below(name.to_owned());
+        let place = self.disks.iter().find(|(_, name, _)| is_there(name));
+        Ok(vec![place.unwrap().2])
+    }
+
+    fn backing_images(&self, _: u32) -> io::Result<Vec<BackingImage>> {
+        Ok(Vec::new())
+    }
+}
+
 /// The folder of the images, which are real files.
 struct Images(TempDir);
 
@@ -127,14 +183,24 @@ impl Images {
     }
 }
 
-fn request(disk: Fake) -> Error {
+/// As for a change that has no repository and no source.
+fn decide_without_others(disk: Fake, computer: FakeComputer) -> Result<Grant, Error> {
     let open = move || disk.answer(Ask::Open, ()).map(|()| disk);
-    authorize_opened(NUMBER, open).unwrap_err()
+    decide_about(NUMBER, open, computer, Ok(Vec::new()))
+}
+
+fn request(disk: Fake) -> Error {
+    let computer = FakeComputer::new(&disk.troubles);
+    decide_without_others(disk, computer).unwrap_err()
 }
 
 /// The condition that the disk was refused for.
 fn reason(disk: Fake) -> Reason {
-    match request(disk) {
+    reason_of(request(disk))
+}
+
+fn reason_of(error: Error) -> Reason {
+    match error {
         Error::GuardRefused(GuardRefused { disk, reason }) => {
             assert_eq!(disk, NUMBER);
             reason
@@ -148,8 +214,13 @@ const fn failed(query: Query) -> Reason {
     Reason::Unanswered { query, why }
 }
 
+const fn unknown(place: Place) -> Reason {
+    let why = NoAnswer::Failed;
+    Reason::PlaceUnknown { place, why }
+}
+
 /// What is refused if this question has no answer.
-const REFUSALS: [(Ask, Reason); 8] = [
+const REFUSALS: [(Ask, Reason); 11] = [
     (Ask::Open, failed(Query::DiskNumber)),
     (Ask::Number, failed(Query::DiskNumber)),
     (Ask::Description, failed(Query::BusType)),
@@ -158,18 +229,40 @@ const REFUSALS: [(Ask, Reason); 8] = [
     (Ask::SectorSize, failed(Query::SectorSize)),
     (Ask::Guid, failed(Query::DiskGuid)),
     (Ask::BackingImages, failed(Query::BackingFile)),
+    (Ask::Windows, unknown(Place::Windows)),
+    (Ask::Boot, unknown(Place::Boot)),
+    (Ask::PageFiles, unknown(Place::PageFile)),
 ];
 
-/// Holds until the places are found out, and shows that every other condition is met.
-const NO_PLACES: Reason = Reason::PlaceUnknown {
-    place: Place::Windows,
-    why: NoAnswer::Missing,
-};
+#[test]
+fn disk_of_the_ledger_passes_if_the_operation_uses_no_other_disk() {
+    let images = Images::new();
+    let grant = decide_without_others(images.disk(&[]), FakeComputer::new(&[])).unwrap();
+    assert_eq!(grant.disk(), NUMBER);
+}
 
 #[test]
-fn disk_of_the_ledger_is_refused_as_long_as_the_places_are_unknown() {
+fn disk_with_a_part_of_windows_is_protected() {
     let images = Images::new();
-    assert_eq!(reason(images.disk(&[])), NO_PLACES);
+    let places = [Place::Windows, Place::Boot, Place::PageFile];
+    for (at, place) in places.into_iter().enumerate() {
+        let mut computer = FakeComputer::new(&[]);
+        computer.disks[at].2 = NUMBER;
+        let error = decide_without_others(images.disk(&[]), computer).unwrap_err();
+        assert_eq!(reason_of(error), Reason::Protected(place));
+    }
+}
+
+/// As [`authorize`] does until it takes a repository.
+#[test]
+fn disk_is_refused_as_long_as_the_repository_is_unknown() {
+    let images = Images::new();
+    let disk = images.disk(&[]);
+    let why = NoAnswer::Missing;
+    let open = move || Ok(disk);
+    let error = decide_about(NUMBER, open, FakeComputer::new(&[]), Err(why)).unwrap_err();
+    let place = Place::Repository;
+    assert_eq!(reason_of(error), Reason::PlaceUnknown { place, why });
 }
 
 #[test]

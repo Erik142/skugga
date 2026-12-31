@@ -88,19 +88,13 @@ pub struct Diskpart {
 }
 
 impl Diskpart {
-    /// Refuses every computer other than a runner of GitHub, which is deleted after the run.
-    /// `variable` reads an environment variable.
+    /// Refuses every computer other than a hosted runner. `variable` reads an environment variable.
     pub fn new(
         directory: &Path,
         variable: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
-        let is = |name, value| variable(name).as_deref() == Some(value);
-        if !is("GITHUB_ACTIONS", "true") || !is("RUNNER_ENVIRONMENT", "github-hosted") {
-            return Err("disk images are made only on a GitHub-hosted runner".to_owned());
-        }
-        let system = variable("SystemRoot").ok_or("SystemRoot is not set")?;
         Ok(Self {
-            program: Path::new(&system).join("System32").join("diskpart.exe"),
+            program: system_folder_of_runner(variable)?.join("diskpart.exe"),
             directory: directory.to_owned(),
         })
     }
@@ -118,21 +112,86 @@ impl Diskpart {
 
     fn start(&self, script: &[String]) -> io::Result<(Option<ExitStatus>, String)> {
         let script_file = self.directory.join("diskpart.txt");
-        let log = self.directory.join("diskpart.log");
         fs::write(&script_file, script.join("\r\n") + "\r\n")?;
-        let output = File::create(&log)?;
-        let mut child = Command::new(&self.program)
-            .arg("/s")
-            .arg(&script_file)
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .stderr(output)
-            .spawn()?;
-        let status = wait(&mut child);
+        let mut command = Command::new(&self.program);
+        command.arg("/s").arg(&script_file);
+        let result = run(command, &self.directory.join("diskpart.log"));
         thread::sleep(PAUSE);
-        let output = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
-        Ok((status?, output))
+        result
     }
+}
+
+/// What PowerShell is asked, to compare it with the answers of the guard. The scripts are fixed,
+/// take no object and change nothing.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code, reason = "only for tests of the guard")]
+pub enum Query {
+    /// `windows` or `boot`, and the number of a disk with that partition, on each line.
+    SystemDisks,
+    /// The number of the disk of a page file on each line.
+    PageFileDisks,
+}
+
+#[allow(dead_code, reason = "only for tests of the guard")]
+impl Query {
+    /// Refuses every computer other than a hosted runner. `log` is written with the output.
+    pub fn run(
+        self,
+        log: &Path,
+        variable: impl Fn(&str) -> Option<String>,
+    ) -> Result<String, String> {
+        let folder = system_folder_of_runner(variable)?.join("WindowsPowerShell");
+        let mut command = Command::new(folder.join("v1.0").join("powershell.exe"));
+        let script = format!("$ErrorActionPreference = 'Stop'; {}", self.script());
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        // The paths of another version of PowerShell would hide the modules of this one.
+        command.env_remove("PSModulePath");
+        match run(command, log) {
+            Ok((Some(status), output)) if status.success() => Ok(output),
+            result => Err(format!("powershell {self:?}: {result:?}")),
+        }
+    }
+
+    /// Without double quotes, which would have to be escaped.
+    fn script(self) -> &'static str {
+        match self {
+            Query::SystemDisks => {
+                "$letter = $env:SystemDrive.Substring(0, 1); \
+                 Get-Partition -DriveLetter $letter | ForEach-Object { \
+                 'windows {0}' -f $_.DiskNumber }; \
+                 Get-Partition | Where-Object { $_.IsSystem } | ForEach-Object { \
+                 'boot {0}' -f $_.DiskNumber }"
+            }
+            Query::PageFileDisks => {
+                "Get-CimInstance Win32_PageFileUsage | ForEach-Object { \
+                 (Get-Partition -DriveLetter ($_.Name.Substring(0, 1))).DiskNumber }"
+            }
+        }
+    }
+}
+
+/// Refuses every computer other than a runner of GitHub, which is deleted after the run.
+fn system_folder_of_runner(variable: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    let is = |name, value| variable(name).as_deref() == Some(value);
+    if !is("GITHUB_ACTIONS", "true") || !is("RUNNER_ENVIRONMENT", "github-hosted") {
+        return Err("disk images are made only on a GitHub-hosted runner".to_owned());
+    }
+    let system = variable("SystemRoot").ok_or("SystemRoot is not set")?;
+    Ok(Path::new(&system).join("System32"))
+}
+
+/// Returns no status if the program does not end in time. The output goes through a file, because
+/// a pipe can stay open after the program was killed.
+fn run(mut command: Command, log: &Path) -> io::Result<(Option<ExitStatus>, String)> {
+    let output = File::create(log)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(output)
+        .spawn()?;
+    let status = wait(&mut child)?;
+    let output = String::from_utf8_lossy(&fs::read(log)?).into_owned();
+    Ok((status, output))
 }
 
 /// Kills the process and returns `None` if it does not end in time.

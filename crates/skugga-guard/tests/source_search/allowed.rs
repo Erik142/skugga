@@ -24,7 +24,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         "crates/skugga-engine/tests/restore_target.rs",
         Purpose::RefusalTest,
     ),
-    // Opens disks without any access.
+    // The text of the paths of volumes.
+    ("crates/skugga-guard/src/places.rs", Purpose::Read),
+    ("crates/skugga-guard/src/places/tests.rs", Purpose::Read),
+    // Opens disks and volumes without any access.
     ("crates/skugga-guard/src/windows.rs", Purpose::Guard),
     // Also reads disks, to show that they are unchanged.
     (
@@ -34,6 +37,7 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     // Queries, and the sparse flag of a file that the caller opened.
     ("crates/skugga-os/src/windows.rs", Purpose::Read),
     ("crates/skugga-os/src/windows/disk.rs", Purpose::Read),
+    ("crates/skugga-os/src/windows/volume.rs", Purpose::Read),
     (
         "crates/skugga-repo/tests/common/programs.rs",
         Purpose::Harness,
