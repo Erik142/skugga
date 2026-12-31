@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::disks::Checked;
 use super::image::{AttachedDisk, Image};
+use super::names::{Letter, SnapshotId, VolumeName};
 use super::queries::Query;
 use super::volumes::NewVolume;
 #[cfg(windows)]
@@ -22,46 +23,6 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// Microsoft asks for this pause between two scripts of `diskpart`, or the second may fail:
 /// <https://learn.microsoft.com/windows-server/administration/windows-commands/diskpart-scripts-and-examples>
 const PAUSE: Duration = Duration::from_secs(15);
-
-/// A volume by its GUID, which no other volume has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VolumeName(String);
-
-impl VolumeName {
-    /// Understands the forms with and without a backslash at the end.
-    pub fn parse(text: &str) -> Option<Self> {
-        let name = text.strip_suffix('\\').unwrap_or(text);
-        let guid = name.strip_prefix(r"\\?\Volume{")?.strip_suffix('}')?;
-        let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
-        let is_guid = guid.len() == 36 && guid.bytes().all(is_part);
-        is_guid.then(|| Self(format!(r"\\?\Volume{{{}}}", guid.to_ascii_lowercase())))
-    }
-
-    /// The volume itself, and not its root folder.
-    pub fn device(&self) -> &str {
-        &self.0
-    }
-
-    /// The root folder, which exists once the volume is formatted.
-    pub fn root(&self) -> PathBuf {
-        PathBuf::from(format!(r"{}\", self.0))
-    }
-}
-
-/// A drive letter. It is chosen while the test runs, and never written in one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Letter(char);
-
-impl Letter {
-    /// All that a volume may be given, starting with those that are rarely in use.
-    pub fn all() -> impl Iterator<Item = Self> {
-        ('D'..='Z').rev().map(Self)
-    }
-
-    pub fn root(self) -> PathBuf {
-        PathBuf::from(format!(r"{}:\", self.0))
-    }
-}
 
 /// All that is done without a check. Nothing here changes the content of a disk; that is a
 /// [`Change`].
@@ -131,6 +92,14 @@ pub enum Change<'a> {
     Mount(&'a VolumeName, &'a Path),
     AssignLetter(&'a VolumeName, Letter),
     RemoveLetter(Letter),
+    /// Marks the volume for a check.
+    SetDirty(&'a VolumeName),
+    /// Windows mounts the volume again as soon as it is used.
+    Dismount(&'a VolumeName),
+    /// Allows the snapshots of the volume the least space that Windows takes, on the volume itself.
+    LimitShadowStorage(&'a VolumeName),
+    /// The only form of a deletion.
+    DeleteSnapshot(SnapshotId),
 }
 
 /// What is started for a request or a change.
@@ -145,12 +114,15 @@ pub enum Start {
     },
     /// `mountvol` with these arguments.
     MountVol(Vec<OsString>),
+    /// `fsutil` with these arguments.
+    FsUtil(Vec<OsString>),
+    /// `vssadmin` with these arguments.
+    VssAdmin(Vec<OsString>),
     PowerShell(String),
 }
 
 impl Change<'_> {
     pub fn start(&self) -> Start {
-        let letter = |letter: &Letter| OsString::from(format!("{}:", letter.0));
         match self {
             Change::Format(disk) => disk.format(),
             Change::AddVolume(disk, new) => disk.add_volume(*new),
@@ -158,9 +130,34 @@ impl Change<'_> {
                 Start::MountVol(vec![folder.into(), volume.root().into()])
             }
             Change::AssignLetter(volume, it) => {
-                Start::MountVol(vec![letter(it), volume.root().into()])
+                Start::MountVol(vec![it.name().into(), volume.root().into()])
             }
-            Change::RemoveLetter(it) => Start::MountVol(vec![letter(it), "/D".into()]),
+            Change::RemoveLetter(it) => Start::MountVol(vec![it.name().into(), "/D".into()]),
+            Change::SetDirty(volume) => {
+                Start::FsUtil(vec!["dirty".into(), "set".into(), volume.device().into()])
+            }
+            Change::Dismount(volume) => Start::FsUtil(vec![
+                "volume".into(),
+                "dismount".into(),
+                volume.device().into(),
+            ]),
+            Change::LimitShadowStorage(volume) => {
+                let root = volume.root();
+                let root = root.display();
+                Start::VssAdmin(vec![
+                    "add".into(),
+                    "shadowstorage".into(),
+                    format!("/for={root}").into(),
+                    format!("/on={root}").into(),
+                    "/maxsize=320MB".into(),
+                ])
+            }
+            Change::DeleteSnapshot(id) => Start::VssAdmin(vec![
+                "delete".into(),
+                "shadows".into(),
+                format!("/shadow={id}").into(),
+                "/quiet".into(),
+            ]),
         }
     }
 }
@@ -178,6 +175,11 @@ pub trait Machine {
     /// The names of all volumes, one on each line.
     fn volumes(&self) -> Result<String, String> {
         Err("the volumes are not known here".to_owned())
+    }
+
+    /// The list of all snapshots of the computer.
+    fn snapshots(&self) -> Result<String, String> {
+        Err("the snapshots are not known here".to_owned())
     }
 
     /// The number of the disk that the attached image is.
@@ -238,12 +240,16 @@ impl Programs {
             },
             #[cfg(not(windows))]
             Start::NewImage { .. } => Err("only Windows makes such an image".to_owned()),
-            Start::MountVol(arguments) => {
-                let mut command = Command::new(self.system.join("mountvol.exe"));
-                command.args(arguments);
-                finish(command, &self.directory.join("mountvol.log"))
-            }
+            Start::MountVol(arguments) => self.program("mountvol", &arguments),
+            Start::FsUtil(arguments) => self.program("fsutil", &arguments),
+            Start::VssAdmin(arguments) => self.program("vssadmin", &arguments),
         }
+    }
+
+    fn program(&self, name: &str, arguments: &[OsString]) -> Result<String, String> {
+        let mut command = Command::new(self.system.join(format!("{name}.exe")));
+        command.args(arguments);
+        finish(command, &self.directory.join(format!("{name}.log")))
     }
 
     fn diskpart(&self, script: &[String]) -> Result<String, String> {
@@ -280,6 +286,10 @@ impl Machine for Programs {
 
     fn volumes(&self) -> Result<String, String> {
         Query::Volumes.start(&self.system, &self.directory.join("volumes.log"))
+    }
+
+    fn snapshots(&self) -> Result<String, String> {
+        Query::Snapshots.start(&self.system, &self.directory.join("snapshots.log"))
     }
 
     #[cfg(windows)]

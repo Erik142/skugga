@@ -66,6 +66,8 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         "crates/skugga-repo/tests/common/programs.rs",
         Purpose::Harness,
     ),
+    // The text of the names of volumes.
+    ("crates/skugga-repo/tests/common/names.rs", Purpose::Read),
     // Fixed queries that change nothing.
     (
         "crates/skugga-repo/tests/common/queries.rs",
@@ -83,6 +85,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ),
     (
         "crates/skugga-repo/tests/harness_changes/fake.rs",
+        Purpose::Script,
+    ),
+    (
+        "crates/skugga-repo/tests/harness_changes/snapshots.rs",
         Purpose::Script,
     ),
     (

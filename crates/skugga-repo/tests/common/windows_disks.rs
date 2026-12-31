@@ -7,7 +7,7 @@ use std::{fs, io};
 use skugga_guard::ledger::FileIdentity;
 
 use super::image::Image;
-use super::programs::VolumeName;
+use super::names::VolumeName;
 use super::{DISK_LIMIT, explain, retry};
 
 pub fn disk_of(image: &Image) -> Result<u32, String> {

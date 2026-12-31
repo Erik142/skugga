@@ -14,6 +14,7 @@ use super::ledger::{self, Ledger, Making};
 pub mod aside;
 pub mod disks;
 pub mod image;
+pub mod names;
 mod nested;
 pub mod programs;
 pub mod queries;

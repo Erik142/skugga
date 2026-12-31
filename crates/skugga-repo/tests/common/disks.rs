@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use super::Vhdx;
 use super::image::AttachedDisk;
-use super::programs::{Change, Letter, Machine, Request, Start, VolumeName};
+use super::names::{Letter, SnapshotId, VolumeName};
+use super::programs::{Change, Machine, Request, Start};
+use super::queries::volume_of_snapshot;
 use super::volumes::NewVolume;
 
 /// Every kind of change that a test can ask for.
@@ -19,6 +21,13 @@ pub enum Kind<'a> {
     Mount(&'a Path),
     AssignLetter,
     RemoveLetter,
+    /// Marks the volume for a check.
+    SetDirty,
+    Dismount,
+    /// Allows the snapshots of the volume only 320 MiB, which is the least. It must have none yet.
+    LimitShadowStorage,
+    /// Refused unless the snapshot is one of a volume that was made here.
+    DeleteSnapshot(SnapshotId),
     /// Makes a partition in the free space of the disk, and formats that. All other kinds are about
     /// the volume that was made first.
     AddVolume(NewVolume),
@@ -68,6 +77,10 @@ impl<'a> Disk<'a> {
             Kind::Mount(folder) => self.mount(folder),
             Kind::AssignLetter => self.assign_letter(),
             Kind::RemoveLetter => self.remove_letter(),
+            Kind::SetDirty => self.start(Change::SetDirty(&self.volume()?)),
+            Kind::Dismount => self.start(Change::Dismount(&self.volume()?)),
+            Kind::LimitShadowStorage => self.start(Change::LimitShadowStorage(&self.volume()?)),
+            Kind::DeleteSnapshot(id) => self.delete_snapshot(id),
             Kind::AddVolume(new) => self.add_volume(new),
         }
     }
@@ -240,6 +253,14 @@ impl<'a> Disk<'a> {
         self.start(Change::RemoveLetter(letter))?;
         self.letter.set(None);
         Ok(())
+    }
+
+    fn delete_snapshot(&self, id: SnapshotId) -> Result<(), String> {
+        let volume = volume_of_snapshot(&self.machine().snapshots()?, id)?;
+        if !self.volumes.borrow().contains(&volume) {
+            return Err(format!("snapshot {id} is of {volume:?}, not of this disk"));
+        }
+        self.start(Change::DeleteSnapshot(id))
     }
 
     fn expect_volume_at(&self, path: &Path, volume: &VolumeName) -> Result<(), String> {

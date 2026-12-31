@@ -6,6 +6,8 @@ mod fake;
 #[path = "common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
+#[path = "harness_changes/snapshots.rs"]
+mod snapshots;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod vhdx;
@@ -17,11 +19,12 @@ use std::iter;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use fake::{Setup, State, list_of_disks, volume_of};
+use fake::{Setup, State, list_of_disks, snapshot_of, volume_of};
 use vhdx::Harness;
 use vhdx::disks::{Disk, Kind, selected_disk};
 use vhdx::image::{AttachedDisk, Image};
-use vhdx::programs::{Change, Letter, Request, Start, VolumeName, rest_of_pause};
+use vhdx::names::{Letter, VolumeName};
+use vhdx::programs::{Change, Request, Start, rest_of_pause};
 use vhdx::queries::Query;
 use vhdx::volumes::{FileSystem, NewVolume};
 
@@ -38,7 +41,11 @@ fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
         Kind::Format => Some(Kind::Mount(folder)),
         Kind::Mount(_) => Some(Kind::AssignLetter),
         Kind::AssignLetter => Some(Kind::RemoveLetter),
-        Kind::RemoveLetter => Some(Kind::AddVolume(ntfs(None, 4096))),
+        Kind::RemoveLetter => Some(Kind::SetDirty),
+        Kind::SetDirty => Some(Kind::Dismount),
+        Kind::Dismount => Some(Kind::LimitShadowStorage),
+        Kind::LimitShadowStorage => Some(Kind::DeleteSnapshot(snapshot_of(5))),
+        Kind::DeleteSnapshot(_) => Some(Kind::AddVolume(ntfs(None, 4096))),
         Kind::AddVolume(_) => None,
     })
 }
@@ -139,6 +146,10 @@ fn guard_is_asked_right_before_each_change() {
             Kind::Format => &["check 5", "selected", "check 5", "format", "volumes"],
             Kind::Mount(_) | Kind::AssignLetter => &["check 5", "check 5", "mount"],
             Kind::RemoveLetter => &["check 5", "check 5", "remove"],
+            Kind::SetDirty => &["check 5", "check 5", "dirty"],
+            Kind::Dismount => &["check 5", "check 5", "volume"],
+            Kind::LimitShadowStorage => &["check 5", "check 5", "add"],
+            Kind::DeleteSnapshot(_) => &["check 5", "snapshots", "check 5", "delete"],
             Kind::AddVolume(_) => &["check 5", "check 5", "format", "volumes"],
         };
         assert_eq!(setup.take_events(), expected, "{kind:?}");
@@ -166,7 +177,7 @@ fn second_check_stops_the_change() {
         assert_eq!(disk.change(kind).unwrap_err(), "no", "{kind:?}");
         let mut events = setup.take_events();
         assert_eq!(events.pop().unwrap(), "check 5", "{kind:?}");
-        events.retain(|event| event != "selected");
+        events.retain(|event| !["selected", "snapshots"].contains(&&**event));
         assert_eq!(events, ["check 5"], "{kind:?}");
     }
 }
@@ -356,6 +367,7 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
         include_str!("common/vhdx.rs"),
         include_str!("common/nested.rs"),
         include_str!("common/image.rs"),
+        include_str!("common/names.rs"),
         include_str!("common/volumes.rs"),
         include_str!("common/windows_disks.rs"),
         include_str!("common/queries.rs"),
@@ -368,7 +380,12 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
         "Where-Object",
         "ForEach-Object",
     ];
-    for query in [Query::SystemDisks, Query::PageFileDisks, Query::Volumes] {
+    for query in [
+        Query::SystemDisks,
+        Query::PageFileDisks,
+        Query::Volumes,
+        Query::Snapshots,
+    ] {
         let words = query
             .script()
             .split(|it: char| !it.is_alphanumeric() && it != '-');
