@@ -90,6 +90,33 @@ fn a_file_and_a_directory_on_a_share_are_remote() {
 }
 
 #[test]
+fn a_final_path_starts_with_the_volume_or_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let volume = skugga_os::volume_path(dir.path().to_str().unwrap()).unwrap();
+    let local = skugga_os::final_path(&open_directory(dir.path())).unwrap();
+    assert!(local.starts_with(&format!(r"{volume}\")), "{local}");
+
+    let share = skugga_os::final_path(&open_directory(&over_smb(dir.path()))).unwrap();
+    assert!(share.starts_with(r"\\?\UNC\localhost\"), "{share}");
+    let name = |path: &str| path.rsplit('\\').next().unwrap().to_owned();
+    assert_eq!(name(&share), name(&local));
+}
+
+/// Needs an administrator, which the runner is.
+#[test]
+fn a_shared_folder_is_found_by_the_name_of_the_share() {
+    let share = over_smb(&std::env::temp_dir());
+    let share = skugga_os::final_path(&open_directory(&share)).unwrap();
+    // `localhost`, then the letter of the drive with a dollar sign.
+    let share = share.rsplit(r"UNC\").next().unwrap();
+    let share = share.split('\\').nth(1).unwrap();
+    let folder = share.replace('$', r":\");
+    assert_eq!(skugga_os::shared_folder(share).unwrap(), Some(folder));
+    let absent = skugga_os::shared_folder("no-such-share").unwrap();
+    assert_eq!(absent, None);
+}
+
+#[test]
 fn a_sparse_file_allocates_only_what_was_written() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = File::create(dir.path().join("sparse")).unwrap();

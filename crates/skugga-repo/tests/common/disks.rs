@@ -1,0 +1,254 @@
+//! Disks and volumes that a test may change. Right before each change, the write guard has to
+//! accept the disk (write-guard FR-15, BR-06).
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::Vhdx;
+use super::image::AttachedDisk;
+use super::programs::{Change, Letter, Machine, Request, Start, VolumeName};
+
+/// Every kind of change that a test can ask for.
+#[derive(Debug, Clone, Copy)]
+pub enum Kind<'a> {
+    /// Makes one partition of the whole disk, and formats that with NTFS.
+    Format,
+    /// Makes an empty folder a mount point of the volume.
+    Mount(&'a Path),
+    AssignLetter,
+    RemoveLetter,
+}
+
+/// A change whose disk has just passed the check. It is started at once, or not at all. Only
+/// [`Disk`] makes one, so no test can ask for a change of anything else.
+#[derive(Debug)]
+pub struct Checked<'a>(Change<'a>);
+
+impl<'a> Checked<'a> {
+    fn new(change: Change<'a>, disk: &Disk) -> Result<Self, String> {
+        disk.expect_permitted()?;
+        Ok(Self(change))
+    }
+
+    pub fn start(&self) -> Start {
+        self.0.start()
+    }
+}
+
+/// The disk of an image that this test made and attached.
+pub struct Disk<'a> {
+    vhdx: &'a Vhdx<'a>,
+    number: u32,
+    /// Known once the disk is formatted.
+    volume: RefCell<Option<VolumeName>>,
+    letter: Cell<Option<Letter>>,
+}
+
+impl<'a> Disk<'a> {
+    pub fn of(vhdx: &'a Vhdx) -> Result<Self, String> {
+        Ok(Self {
+            vhdx,
+            number: vhdx.disk_number()?,
+            volume: RefCell::default(),
+            letter: Cell::default(),
+        })
+    }
+
+    pub fn change(&self, kind: Kind) -> Result<(), String> {
+        // Also before the programs that only answer a question.
+        self.expect_permitted()?;
+        match kind {
+            Kind::Format => self.format(),
+            Kind::Mount(folder) => self.mount(folder),
+            Kind::AssignLetter => self.assign_letter(),
+            Kind::RemoveLetter => self.remove_letter(),
+        }
+    }
+
+    /// The root folder of the volume, by its GUID.
+    pub fn root(&self) -> Result<PathBuf, String> {
+        self.volume().map(|volume| volume.root())
+    }
+
+    /// The root folder of the volume, by its letter, which was checked to lead there still.
+    pub fn letter_root(&self) -> Result<PathBuf, String> {
+        let root = self.letter.get().ok_or("the disk has no letter")?.root();
+        self.expect_volume_at(&root, &self.volume()?)?;
+        Ok(root)
+    }
+
+    /// Gives the letter of this disk to another one, as somebody else could. This disk still
+    /// takes it for its own. Only for tests of the harness.
+    pub fn lose_letter_to(&self, other: &Disk) -> Result<(), String> {
+        let letter = self.letter.get().ok_or("the disk has no letter")?;
+        self.change(Kind::RemoveLetter)?;
+        self.letter.set(Some(letter));
+        other.expect_permitted()?;
+        if other.adopt_letter()? {
+            other.remove_letter()?;
+        }
+        other.give(letter)
+    }
+
+    fn machine(&self) -> &dyn Machine {
+        self.vhdx.machine()
+    }
+
+    fn volume(&self) -> Result<VolumeName, String> {
+        let volume = self.volume.borrow().clone();
+        volume.ok_or_else(|| "the disk is not formatted".to_owned())
+    }
+
+    /// Whether the image is still attached as the same disk, the volume lies on that disk alone,
+    /// the letter leads to the volume, and the write guard accepts the disk.
+    fn expect_permitted(&self) -> Result<(), String> {
+        let machine = self.machine();
+        let number = machine.disk_of(&self.vhdx.image)?;
+        if number != self.number {
+            let before = self.number;
+            return Err(format!("the image was disk {before}, and is disk {number}"));
+        }
+        if let Some(volume) = &*self.volume.borrow() {
+            self.expect_own(volume)?;
+        }
+        // Last, so that nothing is asked between it and the change.
+        machine.check(number)
+    }
+
+    fn expect_own(&self, volume: &VolumeName) -> Result<(), String> {
+        let number = self.number;
+        let disks = self.machine().disks_with(volume)?;
+        if disks != [number] {
+            return Err(format!(
+                "{volume:?} is on {disks:?}, not only on disk {number}"
+            ));
+        }
+        match self.letter.get() {
+            Some(letter) => self.expect_volume_at(&letter.root(), volume),
+            None => Ok(()),
+        }
+    }
+
+    fn start(&self, change: Change) -> Result<(), String> {
+        let checked = Checked::new(change, self)?;
+        self.machine().change(checked).map(drop)
+    }
+
+    fn format(&self) -> Result<(), String> {
+        if self.volume.borrow().is_some() {
+            return Err("the disk is formatted already".to_owned());
+        }
+        let disk = AttachedDisk::new(&self.vhdx.image, self.number);
+        let selected = self.machine().run(Request::Selected(disk))?;
+        let selected = selected_disk(&selected).map_err(|error| {
+            let attached = self.machine().run(Request::List);
+            format!("{error}; attached: {attached:?}")
+        })?;
+        if selected != self.number {
+            let number = self.number;
+            return Err(format!("disk {selected} is selected, not disk {number}"));
+        }
+        self.start(Change::Format(disk))?;
+        self.volume.replace(Some(self.find_volume()?));
+        Ok(())
+    }
+
+    /// The only volume that lies on this disk, and on no other.
+    fn find_volume(&self) -> Result<VolumeName, String> {
+        let names = self.machine().volumes()?;
+        let volumes = names
+            .lines()
+            .filter_map(|line| VolumeName::parse(line.trim()));
+        // Windows does not name the disks of every volume, such as an empty drive for CDs.
+        let is_here = |volume: &VolumeName| {
+            let disks = self.machine().disks_with(volume);
+            disks.is_ok_and(|disks| disks == [self.number])
+        };
+        match &volumes.filter(is_here).collect::<Vec<_>>()[..] {
+            [volume] => Ok(volume.clone()),
+            found => Err(format!("one volume was expected, not {found:?}: {names}")),
+        }
+    }
+
+    fn mount(&self, folder: &Path) -> Result<(), String> {
+        let volume = self.volume()?;
+        expect_empty(folder)?;
+        self.start(Change::Mount(&volume, folder))?;
+        self.expect_volume_at(folder, &volume)
+    }
+
+    fn assign_letter(&self) -> Result<(), String> {
+        // Windows may have given one, and a volume has only one.
+        if self.adopt_letter()? {
+            return Ok(());
+        }
+        let found: Vec<_> = Letter::all()
+            .map(|letter| (letter, self.machine().volume_at(&letter.root())))
+            .collect();
+        let free = found.iter().find(|(_, volume)| *volume == Ok(None));
+        let (letter, _) = free.ok_or_else(|| format!("no letter is free: {found:?}"))?;
+        self.give(*letter)
+    }
+
+    /// Finds the letter that the volume has already. Returns whether there is one.
+    fn adopt_letter(&self) -> Result<bool, String> {
+        let volume = Some(self.volume()?);
+        let leads_here = |letter: &Letter| {
+            let found = self.machine().volume_at(&letter.root());
+            found.is_ok_and(|found| found == volume)
+        };
+        self.letter.set(Letter::all().find(leads_here));
+        Ok(self.letter.get().is_some())
+    }
+
+    fn give(&self, letter: Letter) -> Result<(), String> {
+        let volume = self.volume()?;
+        self.start(Change::AssignLetter(&volume, letter))?;
+        self.expect_volume_at(&letter.root(), &volume)?;
+        self.letter.set(Some(letter));
+        Ok(())
+    }
+
+    fn remove_letter(&self) -> Result<(), String> {
+        let letter = self.letter.get().ok_or("the disk has no letter")?;
+        self.start(Change::RemoveLetter(letter))?;
+        self.letter.set(None);
+        Ok(())
+    }
+
+    fn expect_volume_at(&self, path: &Path, volume: &VolumeName) -> Result<(), String> {
+        let found = self.machine().volume_at(path)?;
+        if found.as_ref() == Some(volume) {
+            return Ok(());
+        }
+        let path = path.display();
+        Err(format!("{path} leads to {found:?}, not to {volume:?}"))
+    }
+}
+
+/// Refuses a link, and a folder whose content would be hidden.
+fn expect_empty(folder: &Path) -> Result<(), String> {
+    let explain = |error| format!("{}: {error}", folder.display());
+    let is_folder = fs::symlink_metadata(folder).map_err(explain)?.is_dir();
+    if !folder.is_absolute() || !is_folder {
+        return Err(format!("{} is no folder", folder.display()));
+    }
+    match fs::read_dir(folder).map_err(explain)?.next() {
+        None => Ok(()),
+        Some(_) => Err(format!("{} is not empty", folder.display())),
+    }
+}
+
+/// The number of the disk that `diskpart` has selected, from its list of all disks. The mark is a
+/// star at the start of the line; stars at its end say something else.
+pub fn selected_disk(output: &str) -> Result<u32, String> {
+    let marked: Vec<_> = output.lines().filter(|it| it.starts_with('*')).collect();
+    let number = match marked[..] {
+        // The mark, the word for "disk" and the number.
+        [line] => line.split_whitespace().nth(2),
+        _ => None,
+    };
+    let number = number.and_then(|number| number.parse().ok());
+    number.ok_or_else(|| format!("one selected disk was expected: {output}"))
+}

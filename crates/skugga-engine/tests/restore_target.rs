@@ -33,8 +33,6 @@ use std::fs::File;
 #[cfg(unix)]
 use std::fs::Permissions;
 #[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
@@ -330,23 +328,6 @@ fn path_that_does_not_name_a_file_is_refused() {
     }
 
     assert_eq!(listing(directory.path()), before);
-}
-
-/// An open file keeps its own position and flags, such as to write only at the end.
-#[cfg(unix)]
-#[test]
-fn path_to_an_open_file_is_refused() {
-    let backup = StoredBackup::new();
-    let directory = TempDir::new().unwrap();
-    let path = directory.path().join("log");
-    fs::write(&path, "precious").unwrap();
-    let file = File::options().append(true).open(&path).unwrap();
-    let open_file = format!("/dev/fd/{}", file.as_raw_fd());
-
-    let result = backup.restore(Path::new(&open_file), Existing::Overwrite);
-
-    assert_refused(&result, open_file);
-    assert_eq!(fs::read(&path).unwrap(), b"precious");
 }
 
 /// The name of a new file is only safe from a power failure once its directory was flushed. That

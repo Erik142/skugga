@@ -38,17 +38,20 @@ Boot tests use KVM, not Hyper-V. Windows is still the first target platform, but
 crates/
   skugga-format     byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
   skugga-os         the calls std does not offer (macOS fsync fallback and ACL removal; Windows
-                    file identity, link count, change time, volume kind, sparse flag).
-                    The only unsafe in the product code
+                    file identity, link count, change time, volume kind, sparse flag; disk, volume,
+                    share and access-right queries, taking a disk offline). The only unsafe in the
+                    product code
+  skugga-guard      (M3) the only way to a disk that may be written: decision, ledger reader, facts
+                    about disks and places (section 9). No unsafe; depends on skugga-os and thiserror
   skugga-repo       Storage trait, packs, index, commit, locks, (M2) prune
-  skugga-engine     traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser, guard policy
+  skugga-engine     traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser
   skugga-windows    VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
   skugga-cli        thin binary, no backup logic
 fuzz/               cargo-fuzz targets
 tools/              VM harness and WinPE build scripts
 ```
 
-Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `windows`. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
+Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `guard` and `windows` (`windows` does not exist yet). `guard -> os`; it is not part of `engine`, because the VHDX harness of `skugga-repo` needs its function and ledger, and the engine depends on the repository. It also stays free of C code, and one small crate is what a security review has to cover. `skugga-repo` uses it in its tests only. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
 
 ## 3. Traits (signatures are indicative)
 
@@ -357,26 +360,39 @@ On Windows, the same rules hold, with identity and link count read from handles.
 
 Restore to a file needs Unix or Windows.
 
-The guard below arrives in M3 with the Windows backend.
+The disk guard below is built (crate `skugga-guard`). No command of `skugga` calls it yet; restore to a disk will. The file rules above stay as they are: disks are written only through the guard. This replaces the second half of [image-restore](https://github.com/Erik142/skugga/blob/main/reqs/image-restore.md) NFR-02 ("no crate source names a disk or volume device path") with the source search of [write-guard](https://github.com/Erik142/skugga/blob/main/reqs/write-guard.md) BR-07. The first half ("exactly one module opens a file for writing outside the repository") stays for files.
 
 The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
 
-- A writable disk handle is a type with a private constructor. Only `guard::authorize(...)` creates it, from the handle that will be written, so there is no gap between check and use. No other module may open a disk or volume for writing (to be checked by a search in CI, which does not exist yet). So far only the test harness exists: it creates, attaches and detaches VHDX files on GitHub-hosted runners, keeps a ledger of them, and changes no disk content (`crates/skugga-repo/tests/common`).
+**API (Windows).** `authorize(number, &Operation)` returns an `AuthorisedDisk`, which has a private constructor, cannot be copied and gives no handle out. It opens the disk without access, collects the facts and decides; only then it opens the disk for reading and writing, and decides again on that handle, which is the one that is written. `check(number)` makes the same decision for a change that uses no repository and no source, and returns no handle. A decision takes at most 5 s; a query that fails or does not answer in time refuses the disk.
 
-| Build | May write to |
-|---|---|
-| Default (all development and tests) | Only a disk that passes **all** of: bus type `BusTypeFileBackedVirtual` **[V]** exists ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ne-winioctl-storage_bus_type)); backing file reported by `GetStorageDependencyInformation`; that file is in the ledger the test harness writes when it creates a VHDX |
-| `--features physical-writes` (release builds for target machines) | The above, or a physical disk after the runtime checks below |
+**What may be written.** All of this must hold; `GuardRefused` names the first condition that failed:
 
-Runtime checks for a physical disk, all required:
-1. No development marker (`%ProgramData%\skugga\NO-PHYSICAL-WRITES`) on the running system. The harness creates it in every development VM.
-2. Not the disk holding the running Windows, its page file, its EFI partition, the source, or the repository.
+1. Every query about the disk was answered, and no two answers disagree.
+2. Its bus type is `BusTypeFileBackedVirtual` **[V]** (run 53008800097). Every other disk is refused.
+3. Windows names one backing file, and it is no differencing disk.
+4. The ledger (`%ProgramData%\skugga\test-vhdx\ledger.txt`) has its path and its file identity. A ledger that is missing, damaged, a link or has a second hard link, or that others than Administrators and SYSTEM can change (also through its folders), counts as empty.
+5. No partition of it belongs to a storage pool or a dynamic disk.
+6. It does not hold the running Windows, its boot or EFI partition, a page file, the repository, or the source of a clone. If one of these places cannot be found, every disk is refused.
+
+These rules, the protection of repository and source included, apply to every build. The repository is followed from its path with links, mount points and mapped drives resolved, to all disks of its volume, and from a VHDX to the disks of its backing file, down to 8 disks deep. A UNC path counts as local if this computer has a share of the same name with the same repository below it, or if that folder cannot be examined.
+
+**Physical disks.** No program built in M3 can write one, and the crate has no features or settings. The rules for them are part of the pure deciding function and are tested on every system; the build feature `physical-writes` comes in M6. It will require all of:
+1. No development marker (`%ProgramData%\skugga\NO-PHYSICAL-WRITES`) on the running system. The harness creates it on runners, and a development VM needs it too.
+2. None of the places of rule 6, and no storage pool or dynamic disk.
 3. The user has typed the target's serial number (or its size and model if it has none). There is no `--yes` for this.
 4. Identity re-read from the open handle still matches what the user confirmed.
 
-Any query that fails or is ambiguous means refusal. The policy is a pure function over a `DiskIdentity`, so every row is tested on macOS. The feature is off by default and a test asserts it. In WinPE the running system is a RAM disk, so check 2 does not block the internal disk, and the marker is absent.
+In WinPE the running system is a RAM disk, so protecting it does not block the internal disk, and the marker is absent.
 
-Inside a VM the guest's own disks are virtual, but the guest sees them as physical; the default build refuses them, so an error cannot destroy the test VM. The M6 WinPE test is the sole exception: a release build writing a blank virtual disk in a throwaway VM (needs user approval, see section 14).
+**After authorising.** `take_offline` and `write_at` are the only changes. The identity is read again before the disk is taken offline, and before each write until one has succeeded (after that the disk GUID, a part of the content, may differ). Disk restore has to take care of this:
+- The order is the caller's: the guard does not require `take_offline` before `write_at`.
+- Offline is persistent: the disk stays offline after a restart until somebody brings it online.
+- `AuthorisedDisk` has no `flush`, and `identity()` does not include the model.
+
+**Source search.** The test `source_search_finds_violations` (`crates/skugga-guard/tests`) reads every file that git knows except `*.md` and fails if a file that is not listed names what opens or changes a disk. It has more purposes than the four of BR-07 (also *offline*, *script* and *mention*), and reports program names in the middle of a command too. It is a text search, with gaps (see the [test plan](test-plan.md), section 11).
+
+Inside a VM the guest's own disks are virtual, but the guest sees them as physical; the guard refuses them, so an error cannot destroy the test VM. The M6 WinPE test is the sole exception: a release build writing a blank virtual disk in a throwaway VM (needs user approval, see section 14).
 
 ## 10. VSS from Rust
 

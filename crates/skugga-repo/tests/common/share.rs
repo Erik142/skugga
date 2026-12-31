@@ -43,8 +43,31 @@ impl Share {
         share
     }
 
+    /// The share that Windows itself makes of a volume with a letter. If it did not, one with the
+    /// same name and folder stands for it.
+    pub fn administrative(root: &Path) -> Self {
+        expect_hosted_runner();
+        let directory = root.to_str().unwrap().to_owned();
+        let name = directory.replace(r":\", "$");
+        let share = Self {
+            path: PathBuf::from(format!(r"\\localhost\{name}")),
+            directory,
+            name,
+        };
+        if let Err(error) = share.wait() {
+            println!("Windows did not share {}: {error}", share.directory);
+            share.restore();
+        }
+        share
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The path of the same share on another server.
+    pub fn path_on(&self, server: &str) -> PathBuf {
+        PathBuf::from(format!(r"\\{server}\{}", self.name))
     }
 
     /// Ends the share, and with it everything that is open through it.
@@ -59,11 +82,19 @@ impl Share {
         let user = (variable("COMPUTERNAME"), variable("USERNAME"));
         let grant = format!(r"/GRANT:{}\{},FULL", user.0, user.1);
         net(&["share", &what, &grant]).unwrap();
+        self.wait()
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+    }
+
+    /// Waits until the share can be used.
+    fn wait(&self) -> io::Result<()> {
         let started = Instant::now();
-        while let Err(error) = fs::read_dir(&self.path) {
-            assert!(started.elapsed() < READY_LIMIT, "{what}: {error}");
+        let mut result = fs::read_dir(&self.path);
+        while result.is_err() && started.elapsed() < READY_LIMIT {
             thread::sleep(Duration::from_millis(100));
+            result = fs::read_dir(&self.path);
         }
+        result.map(drop)
     }
 
     /// Makes the server close a file that is open through a share. `file` is its path in the
@@ -89,6 +120,36 @@ impl Drop for Share {
     fn drop(&mut self) {
         // Fails if the share was removed already.
         let _ = net(&["share", &self.name, "/delete", "/y"]);
+    }
+}
+
+/// A free drive letter that leads to a share until this is dropped, which must be before the share
+/// is.
+pub struct MappedDrive(String);
+
+impl MappedDrive {
+    pub fn new(share: &Share) -> Self {
+        let is_free = |drive: &String| {
+            let root = fs::metadata(format!(r"{drive}\"));
+            root.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        let drives = ('D'..='Z').rev().map(|letter| format!("{letter}:"));
+        let drive = drives.into_iter().find(is_free).unwrap();
+        let path = share.path.to_str().unwrap();
+        net(&["use", &drive, path, "/persistent:no"]).unwrap();
+        Self(drive)
+    }
+
+    pub fn root(&self) -> PathBuf {
+        PathBuf::from(format!(r"{}\", self.0))
+    }
+}
+
+impl Drop for MappedDrive {
+    fn drop(&mut self) {
+        if let Err(error) = net(&["use", &self.0, "/delete", "/y"]) {
+            eprintln!("{error}");
+        }
     }
 }
 

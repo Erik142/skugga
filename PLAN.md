@@ -2057,6 +2057,314 @@ started: 2026-12-28 | finished: 2026-12-28 | size: feature | difficulty: D3
 dispatches: about 20 (planner, spike, 11 implementers, docs-writer, 3 reviewers, follow-ups) | self-implemented tasks: 0
 gate reds (CI): P2, P3 (AC-15), P5, billing | escalations: none | review findings: 0 blockers / 3 majors / 11 minor-or-low
 
+## Plan: Refuse every disk that may not be written          spec: reqs/write-guard.md, reqs/windows-storage.md (AC-17, mount-point case of AC-09)   planned: 2026-12-30   status: approved
+
+Milestone 3, second part. Design: [architecture](docs/architecture.md) (sections 2, 9), [test plan](docs/test-plan.md) (section 2). Consumer, not planned here: [disk-restore](reqs/disk-restore.md). Engineer: `implementer` (T-84: `docs-writer`). Task ids continue. "WS AC-nn" is an AC of windows-storage; a bare AC is of write-guard.
+
+Built already (T-67) and extended, not rebuilt: create, attach, detach, ledger and cleanup of the harness (FR-11, FR-12, AC-13).
+
+### Questions for the user (answer before the named task)
+- Q-F (before T-75): approve pushes at the points P1 to P5, each with its fix pushes, and a local commit per task? Recommended for runner runs: `gh workflow run build --ref feature/write-guard` (from a branch it only builds artifacts, no tag or release); the alternative is a draft pull request. P1 pushes a separate branch, `feature/probe-what-windows-reports-about-disks`, with its own workflow, never merged. A run on 2026-12-28 was not started because of GitHub billing: is that resolved?
+- Q-G (before T-76): a new workspace crate `skugga-guard` (safe code only, no new external crate) and more features of `windows-sys` 0.61.2 in `skugga-os`: `Win32_Storage_Vhd`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_SystemInformation`, `Win32_UI_Shell`, `Win32_System_Com`, `Win32_NetworkManagement_WNet`. The exact set is [U] until built; anything beyond this list is asked again. Recommended: yes.
+- Q-H (before T-76): run `rustup target add x86_64-pc-windows-gnu` (standard library only, no mingw, check and clippy only)? `skugga-guard` and `skugga-os` have no C dependency, so their `cfg(windows)` code and tests can then be linted on the Mac [U]. Recommended: yes. Without it every Windows compile error costs a push.
+- Q-I (before T-84): the spec's "contract change" replaces half of image-restore NFR-02. May `requirements-engineer` edit reqs/image-restore.md? Default: not edited; recorded in architecture section 9.
+- Q-J (before T-77): BR-07 reports "the name of a program of BR-06 as text". Default: a string that is the name or starts with it as a command (`"chkdsk /f"`, a path ending in `diskpart.exe`). Comments and messages such as "chkdsk is marked as underway" (engine, NTFS) are not reported. Say if every mention must be.
+
+### Spec ambiguities and contradictions (reqs/ unchanged; the plan uses the default until the user says otherwise)
+- S17 AC-11 says "when a restore starts"; no restore to a disk exists before disk-restore. Default: the [P] test takes the authorised disk offline and writes first, in the order of a restore, on a fake disk.
+- S18 AC-16 wants "a share of the same name on the target with another repository"; one computer cannot have two shares of one name. Default: besides the loopback case, the repository is given as a UNC path of a server that does not exist, with the id of the repository on the other disk, while this computer's share of that name lies on the target and holds another repository.
+- S19 (from S13) None of the purposes of BR-07 fits the sparse flag (`skugga-os/src/windows.rs`, `DeviceIoControl`) or the FR-17 refusal (`engine/src/paths.rs`, device paths). Default: both are listed as *read*, as neither asks for write access. The search assembles its own patterns from parts. `restore_target.rs` has both `\\.\NUL` and `append(true)`: the test with `append` moves to another file.
+- S20 A blank disk has no disk GUID, and a VHDX may have no serial number. Default: "the disk has none" is an answer; "the query failed" is not (FR-02).
+- S21 FR-04 "the first condition that failed" has no order. Default: queries and BR-09, bus type, backing file, parent, ledger, protection.
+- S22 (from S14) BR-04 does not say what a ledger that others can write is. Default: it counts as empty, as does one with a second hard link, or in a folder below `%ProgramData%` that is a link or that others can write. Owner and write rights: Administrators and SYSTEM only.
+- S23 BR-05: the places of ledger and marker come from the known-folder call of Windows, not from the variable `ProgramData`.
+- S24 FR-08 names taking the disk offline. Default: the guard gets that one operation now. Online again, reading back and the lock of a target (disk-restore FR-21) stay with disk-restore.
+- S25 "Exit code 1" of `GuardRefused`: no program calls the guard before disk-restore, which maps the error. NOT VERIFIED until then.
+- S26 AC-18 "each kind of change": the harness offers partition, format, mount and drive letter. Encryption and snapshots (vss-backup) extend the same request type, whose exhaustive match makes the test cover them.
+- S27 FR-11 "only in its own directory": for AC-15 the second VHDX lies on the volume of the first, which is mounted to a folder inside the harness directory.
+
+### Assumptions / open risks
+- A57 New crate `skugga-guard`: the pure deciding function, the ledger format and reader, the collection of facts, and the one *guard* file. It depends only on `skugga-os` and `thiserror`. Not `skugga-engine` (architecture section 2): the harness in `skugga-repo` needs the function and the ledger, and the engine depends on the repository. It also stays free of C code (zstd), and one small crate is the scope of the security review. Not `skugga-windows`: it does not exist, and the pure part runs on every system. `unsafe` stays in `skugga-os` (windows-storage NFR-03).
+- A58 The guard reads a repository id through a function that the caller passes; it does not depend on `skugga-repo`.
+- A59 Safe by construction: until T-80 and T-82 are done, unknown places refuse every disk. No code asks for write access to a disk before T-83. A write handle is opened only after the decision passed on a handle without write access, and the decision is taken again on the write handle (FR-06).
+- A60 [U] until the runner shows it: what Windows Server reports for bus type, backing file and parent (T-75); that `diskpart` partitions the right disk after `select vdisk file=` (first tried in T-81, because nothing is formatted before the guard check; fallback `Get-DiskImage -ImagePath` from the same module); whether the runner has an EFI partition or only a system partition.
+- A61 The Windows job took about 27 min of the 90 allowed. Each test with a VHDX adds about a minute (15 s pause per `diskpart` script), perhaps 12 to 20 min in all [U]. A test waits at most 20 min for the ledger.
+- A62 The harness keeps its refusal to run off a hosted runner. From T-81 the guard check is the second, independent protection. Create, attach, detach and delete of its own image need no check.
+- A63 The Mac cannot run Windows code: [R] tests are not observed failing first; [P] parts are written red first.
+
+### Definition of Done (all tasks)
+- Formatted, linted, builds; acceptance tests written first, with exactly the names in the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; functions at most 40 lines, files at most 400; no new dependency, feature or tool without the user's yes; no secrets. No task touches `reqs/**`, `fuzz/**`, `crates/skugga-format/**`, or `docs/**` unless owned.
+- **Hard safety**: no test, tool or program writes to a physical disk (the runner's disks count as physical). Every test that writes to a disk or changes one goes through the guard. Every [R] test of guard or harness refuses to run anywhere but on a hosted runner. A check that cannot be completed refuses.
+- From T-77 on: a task that adds a file with a name of BR-07 lists it with its purpose in the same task, and the source search is green.
+- **GATE** (after every task, on the Mac): `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`.
+- **CROSS** (if Q-H): `cargo clippy --locked --target x86_64-pc-windows-gnu -p skugga-os -p skugga-guard --all-targets -- -D warnings`.
+- **RUNNER** (every [R] criterion): `gate (windows-latest)` is green and its log has each named test with `ok`: `gh run view <run> --job <job> --log | grep -E '<test names>'`. A named test that does not appear is a failure. Until then the task is `built, runner pending`, never `done`.
+- **Security review** (part of done, and required before disk-restore uses the modules): after T-83, `security-auditor` reviews `crates/skugga-guard`, the disk, security and place calls of `skugga-os`, and the harness (`tests/common/{ledger,programs,vhdx,disks,share}.rs`); no open critical, high or medium finding.
+- [VM] items are PENDING / NOT VERIFIED, never done.
+
+### Execution order
+Walking skeleton: T-75 (what the runner reports) beside T-76 (the decision, on the Mac).
+G1 {T-75, T-76} -> T-77 -> T-78 -> T-79 -> T-80 -> T-81 -> T-82 -> T-83 -> T-84.
+Only G1 is parallel (T-75 lives on its own branch). All others share the guard crate, the harness or the list of the source search: run them one after another. Critical path: T-76 -> T-77 -> T-78 -> T-79 -> T-80 -> T-81 -> T-82 -> T-83 -> T-84.
+
+Order for safety: decision (T-76) and source search (T-77) come before any new code that opens a disk (T-79); nothing is partitioned or formatted before the guard check exists (T-80, T-81); the only code that asks for write access to a disk comes last (T-83), after every protection of BR-02.
+
+Push points (each needs the user's approval):
+
+| Point | Content | Proves |
+|---|---|---|
+| P1 | T-75, probe branch | what Windows reports |
+| P2 | T-76 to T-79 | rights of the ledger, refusals on the runner |
+| P3 | T-80, T-81 | system places, harness changes, full volume, mount point |
+| P4 | T-82, T-83 | repository protection, first authorised write |
+| P5 | T-84, merge to `main` | documents, review findings, CI times |
+
+### Tasks
+
+#### T-75 — Spike: what Windows reports about a VHDX and about the machine          [x] done
+- Type: spike (time box one day, at most two pushes)
+- Requirements: enabling FR-01, FR-02, BR-01, BR-02, BR-04, BR-09
+- Agent: implementer    Priority: P0    Size: S    Parallel group: G1
+- Difficulty: D3 — unverified platform behaviour that decides the design
+- Depends on: Q-F
+- Files owned: on branch `feature/probe-what-windows-reports-about-disks` only: `.github/workflows/probe.yml`, `spike/**`. On the feature branch: the answers in the status log of this section. Never merged.
+- Context: the spec marks bus type and backing file as [U] (Risks). Disks are opened with no access. The only changes are create (plain and differencing), attach and detach, by `vdisk file=`. Nothing is partitioned, formatted or written.
+- Questions, each answered by one printed line with the error code:
+  - [x] Q1 For a blank attached VHDX and for each disk of the runner: bus type, serial number, size and sector size from two queries each, disk GUID, device number, and the access each query needs.
+  - [x] Q2 `GetStorageDependencyInformation`: for a VHDX (entries, form of the backing path, whether its file identity can be read), for a differencing child (how the parent shows), for the other disks (which code means "not virtual").
+  - [x] Q3 Disks of the Windows volume, of the EFI or system partition and of each page file, against what PowerShell reports.
+  - [x] Q4 Is a new VHDX online and writable by its attributes; the SAN policy.
+  - [x] Q5 Under `%ProgramData%`: can a folder and a file be given to Administrators so that others cannot write them.
+- Outcome if it fails:
+  - Q1 or Q2 (no file-backed bus type, or no backing file): BR-01 cannot be met, the guard refuses everything. T-79 onwards BLOCKED, back to `requirements-engineer`; T-76 to T-78 go on.
+  - Q2 (parent not visible): BR-01 item 2 BLOCKED unless the backing file itself answers it (`GetVirtualDiskInformation`, [U]).
+  - Q3 (a place cannot be found): BR-02 makes every disk protected; T-80 BLOCKED.
+  - Q5: T-78 BLOCKED for BR-04.
+- Verification: the run log answers Q1 to Q5; answers recorded in the status log.
+- Gate: simulator (runner)
+
+#### T-76 — The pure deciding function and the ledger format          [x] done
+- Type: slice (core, used by every later task)
+- Requirements: FR-01, FR-02, FR-03, FR-04, FR-09, FR-10, BR-01, BR-02, BR-03, BR-05, BR-09, NFR-01
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — the rule that every write to a disk depends on
+- Depends on: Q-G, Q-H
+- Files owned: root `Cargo.toml`, `Cargo.lock`, `crates/skugga-guard/**` (new), `crates/skugga-repo/Cargo.toml` (dev-dependency), `crates/skugga-repo/tests/common/{ledger,vhdx}.rs`, `tests/vhdx_harness.rs`     Must not touch: `repo/src/**`, `skugga-engine/**`, `skugga-os/**`
+- Context: facts about one disk (each answered or failed), ledger entries, protected places (each known or unknown) and the kind of build go in; a grant or the first failed condition comes out. The ledger's `render`, `parse`, `Entry` and file identity move from the harness into the crate; the format stays `skugga vhdx ledger 1`.
+- Acceptance criteria:
+  - [x] AC-01 `each_condition_alone_refuses` [P]: only the identity that meets BR-01 is authorised, and each refusal names its condition.
+  - [x] AC-02 `unknown_answers_refuse` [P]: each answer in turn missing or failed, and each case of BR-09, is refused.
+  - [x] AC-03 `protected_disks_are_refused` [P]: a ledger disk that also holds Windows, an EFI partition in use, a page file, the repository or the source of a clone, and each of these unknown, is refused.
+  - [x] AC-04 `physical_disk_rules` [P]: each item of BR-03 (built for it, marker, BR-02, typed serial or size and model, identity) broken alone refuses.
+  - [x] AC-05 `this_program_cannot_write_physical_disks` [P]: the same good physical disk is refused as built here. No cargo feature, variable or setting changes it.
+  - [x] The function does no input or output; the crate has `#![forbid(unsafe_code)]`; the harness tests pass with the moved format.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; `cargo test --locked -p skugga-repo --test vhdx_harness`
+- Gate: host [P]
+
+#### T-77 — Source search for writes outside the guard          [x] done
+- Type: security
+- Requirements: FR-05, FR-13, BR-07
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — text rules over fixed lists
+- Depends on: T-76, Q-J
+- Files owned: `crates/skugga-guard/tests/source_search.rs`, `tests/source_search/{rules,allowed}.rs`, `crates/skugga-engine/tests/{restore_target,restore_open_file}.rs`
+- Context: a test reads every file that git knows except `*.md` and checks BR-07 against a list of files, each with one purpose. It runs with `cargo test` in the gate job of all three systems, so CI fails on a violation without a workflow change.
+- Acceptance criteria:
+  - [x] AC-14 `source_search_finds_violations` [P]: nothing is reported in the tree; in a sample tree made at test time, one violation of each kind is reported with file and line: each API name, each device-path text (raw and escaped), each request for write access in a *read* and a *refusal test* file, each program name and `Command::new("format")` outside *harness*, a second *guard* file.
+  - [x] A listed file that does not exist is reported.
+  - [x] The existing hits are listed or moved as in S19; no test is dropped.
+- Verification: GATE; `cargo test --locked -p skugga-guard --test source_search`
+- Gate: host [P]
+
+#### T-78 — Ledger and marker where only administrators can write          [x] done
+- Type: slice
+- Requirements: BR-04, BR-05, FR-11, FR-12
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — access rights, `unsafe` calls
+- Depends on: T-75 (Q5), T-77
+- Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{folder,security}.rs,tests/security.rs}`, `crates/skugga-guard/src/{lib.rs,ledger.rs,ledger/**}`, `crates/skugga-repo/tests/common/{ledger,vhdx}.rs`, `tests/vhdx_harness.rs`, `Cargo.lock`, the allowed list
+- Context: the guard reads `%ProgramData%\skugga\test-vhdx\ledger.txt`, found by the known-folder call, and trusts it only as a regular file that administrators alone can write (S22, S23). The harness creates the folders and each new ledger with that owner and access list, and the marker `%ProgramData%\skugga\NO-PHYSICAL-WRITES` on runners. Closes the open security item of T-67.
+- Acceptance criteria:
+  - [x] [P] The verdict over owner and access list passes Administrators and SYSTEM only; another owner, or a write, delete, change-permission or take-ownership grant to anyone else, fails.
+  - [x] [P] A missing, damaged or linked ledger, and one with a second hard link, is empty.
+  - [x] [R] `ledger_that_others_can_write_is_empty`: a grant to Users on the file, or on its folder, makes it empty; with the rights restored it is read again.
+  - [x] [R] Folders and ledger belong to Administrators, the marker exists, and `harness_cleans_up_after_a_failure` (AC-13) passes.
+  - [x] The guard reads no environment variable.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard ledger`; RUNNER
+- Gate: host + [R]
+
+#### T-79 — The guard examines a disk and refuses it          [x] done
+- Type: slice
+- Requirements: FR-01, FR-02, FR-04, FR-06, FR-07, BR-01, BR-09, NFR-02
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — `unsafe` disk queries, the refusal of the machine's disks
+- Depends on: T-75, T-78
+- Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/disk.rs}`, `crates/skugga-guard/src/{lib,authorize,collect,windows}.rs` and their tests, `tests/refusals.rs`, `crates/skugga-repo/tests/common/{programs,vhdx}.rs`, `tests/vhdx_harness.rs`, the allowed list (`windows.rs` is the *guard* file)
+- Context: `authorize(number, operation)` opens the disk without write access, collects the facts and asks the function. The places of BR-02 are reported unknown until T-80 and T-82, so nothing can be authorised yet, and each test asserts the condition named. The harness gains an image without ledger entry, a differencing child and a replaced backing file; cleanup covers them, also after a panic. Split if it does not fit one context.
+- Acceptance criteria:
+  - [x] AC-06 `refuses_every_disk_of_the_machine` [R]: `GuardRefused` for each; attributes and first and last MiB unchanged; each decision within 5 s.
+  - [x] AC-07 `refuses_vhdx_that_is_not_in_the_ledger` [R]: refused for the ledger; content unchanged.
+  - [x] AC-09 `refuses_replaced_backing_file` [R]: detached, deleted and made again under the same path without the ledger.
+  - [x] AC-10 `refuses_differencing_disk` [R]: parent in the ledger; refused for the parent.
+  - [x] AC-12 `ledger_must_be_a_real_file` [R]: missing, damaged and a link to a valid one, each refused; the real ledger is restored also after a failure of the test.
+  - [x] [P] with fake queries: a disk that does not exist is `InvalidArgument`; refused access is `Target` naming administrator rights; a query that fails or takes over 5 s is `GuardRefused` naming it.
+  - [x] [R] disk number 9999 is `InvalidArgument`.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER for AC-06, AC-07, AC-09, AC-10, AC-12
+- Gate: host + [P] + [R]
+
+#### T-80 — Protect the disks that Windows runs from          [x] done
+- Type: slice
+- Requirements: FR-03, BR-02 (Windows, boot or EFI partition, page files)
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — decides which disks are never written
+- Depends on: T-79
+- Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{places,volume}.rs}`, `crates/skugga-guard/src/{lib,places,authorize,collect,windows}.rs`, `places/tests.rs`, `tests/system_places.rs`, `crates/skugga-repo/tests/common/programs.rs` (two fixed PowerShell queries), the allowed list
+- Context: also gives the harness `check(number)`: the same function for a change that has no repository or source. It returns no handle.
+- Acceptance criteria:
+  - [x] AC-17 `system_places_equal_those_of_windows` [R]: the disks of Windows, the EFI partition and each page file equal what PowerShell reports to the test.
+  - [x] [P] A place that cannot be found protects every disk; a volume over several disks protects all of them; a place on a VHDX also protects the disks of its backing file, to the end; a cycle or an endless chain counts as unknown.
+  - [x] [R] `accepts_a_ledger_vhdx_without_a_repository`: `check` passes a blank ledger VHDX.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard places`; RUNNER
+- Gate: host + [P] + [R]
+
+#### T-81 — The harness changes only its own disks; full volume and mount point          [x] done
+- Type: slice
+- Requirements: FR-15, BR-06, FR-11; windows-storage FR-13 (WS AC-17), FR-06 (WS AC-09)
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — runs programs that partition and format
+- Depends on: T-80
+- Files owned: `crates/skugga-repo/tests/common/{programs,vhdx,disks}.rs`, `tests/{harness_changes,vhdx_harness,full_volume,linked_directories}.rs`, the allowed list     Must not touch: `repo/src/**` (if `StorageFull` needs a product change, stop and report)
+- Context: changes take only a disk or volume object made from an attached image of the same test. Before each one, the harness calls `check`. A volume is its GUID path; a letter is assigned by the harness and checked right before each use. Scripts select by `vdisk file=`, never by a number or letter written in a test.
+- Acceptance criteria:
+  - [x] AC-18 `harness_changes_only_its_own_disks` [R]: an unlisted attached image, a detached harness disk and a moved drive letter are refused for each kind of change, and no program was started.
+  - [x] WS AC-17 `full_volume_is_reported` [R]: repository on a VHDX of 64 MiB, a larger backup gives `StorageFull`, the earlier backup has its full content.
+  - [x] WS AC-09 `linked_directories_are_refused_on_windows` [R], mount-point case: a harness volume mounted in place of `packs/` gives `Storage`, nothing changed on that volume. The symlink and junction cases keep running as before.
+  - [x] [P] with a fake check and fake programs: a failed check starts nothing; every program of BR-06 starts in one module; fixed queries are apart and take no object.
+- Verification: GATE; `cargo test --locked -p skugga-repo --test vhdx_harness`; RUNNER for AC-18, `full_volume_is_reported`, `linked_directories_are_refused_on_windows`, `harness_cleans_up_after_a_failure`
+- Gate: host + [R]    Risk/notes: first run of partition and format (A60).
+
+#### T-82 — Protect the disks of the repository          [x] done
+- Type: slice
+- Requirements: FR-03, BR-02 (repository, source), BR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — resolution across links, shares and VHDX chains
+- Depends on: T-81
+- Files owned: `crates/skugga-os/{Cargo.toml,src/lib.rs,src/windows/{volume,share}.rs}`, `crates/skugga-guard/src/{lib,repository,places,authorize,windows}.rs`, `repository/tests.rs`, `crates/skugga-repo/tests/guard_repository.rs`, `tests/common/{disks,share}.rs`, the allowed list
+- Context: the operation that `authorize` takes cannot be built without a repository. From the path: links, mount points and mapped drives resolved; the volume to all its disks; VHDX to the disks of its backing file; a UNC path to this computer's share of the same name if the same repository id lies there.
+- Acceptance criteria:
+  - [x] AC-15 `repository_on_the_target_is_refused` [R]: drive letter, volume GUID path, mount point on another volume, junction, mapped drive, loopback share, administrative share, and a repository in a second VHDX whose file lies on the first; each time the refusal names the repository and the content is unchanged.
+  - [x] AC-16 `repository_elsewhere_does_not_protect_the_target` [R]: by path, through a loopback share, and the case of S18; each time the target is authorised.
+  - [x] [P] with a fake system: same id below a share of the same name counts, also an administrative one; another id does not; a folder that cannot be examined counts; a path that cannot be resolved protects every disk; a source disk of a clone is protected.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard repository`; RUNNER for AC-15, AC-16
+- Gate: host + [P] + [R]    Risk/notes: a DFS path back to this computer is not recognised (spec risk). That a new drive letter gets an administrative share is [U].
+
+#### T-83 — Write through an authorised disk, after a last look at its identity          [x] done
+- Type: slice
+- Requirements: FR-01, FR-05, FR-06, FR-07, FR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — the first code that writes to a disk
+- Depends on: T-77, T-82
+- Files owned: `crates/skugga-guard/src/{lib,authorize,windows}.rs`, `authorize/tests.rs`, `tests/writes.rs`, `crates/skugga-os/src/{lib.rs,windows/disk.rs}` (offline), the allowed list
+- Context: the authorised disk has a private constructor, cannot be copied and gives no handle out. After the decision passed, the guard opens the write handle, decides again on it, and writes through that handle only. Right before going offline and right before the first write it compares the identity again.
+- Acceptance criteria:
+  - [x] AC-11 `changed_identity_stops_before_the_first_write` [P]: size, serial number or backing file changes, before the disk is taken offline and after: `GuardRefused`, 0 writes recorded (S17).
+  - [x] AC-08 `writes_to_a_ledger_vhdx` [R]: one sector reads back, all others are unchanged.
+  - [x] [R] `detached_disk_is_not_written`: detached after it was authorised gives `GuardRefused`.
+  - [x] [R] `authorised_disk_can_be_taken_offline`, on a harness disk.
+  - [x] [P] A refused disk is never opened for writing, locked, taken offline or changed (recorded by the fake).
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER for AC-08, AC-11 and the two others; then the security review
+- Gate: host + [P] + [R]
+
+#### T-84 — Documents and closing checks          [x] done
+- Type: docs
+- Requirements: NFR-01, the spec's "Required document changes"
+- Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D1 — the spec lists the changes
+- Depends on: T-83, its security review, Q-I
+- Files owned: `docs/{architecture,test-plan,status,security}.md`
+- Acceptance criteria:
+  - [x] Architecture section 9: source and repository protected in every build; the ledger holds file identities; differencing disks refused; `physical-writes` moves to M6 (Q12). Section 2: `skugga-guard` and where `unsafe` is.
+  - [x] Test plan section 2: ledger, place and cleanup of the harness; runners get the marker; BR-06 holds for all setup scripts. Section 10: WS AC-17 and the mount-point case of WS AC-09 are no longer pending only if a run showed them, with its number.
+  - [x] The contract change to image-restore NFR-02 is recorded (Q-I).
+  - [x] The pending items below are listed; [U] is resolved only where a run showed it.
+  - [x] CI log: each check under 10 minutes (replaces 90, run 53008800097: slowest 427 s); search: `unsafe` only in `skugga-os` (the test allocator as noted before).
+- Verification: GATE; the CI run of P5
+- Gate: host + [R]    Risk/notes: then final `qa-verifier` and `code-reviewer`.
+
+### Not verified, and not in this plan
+| Item | Environment | State |
+|---|---|---|
+| Every [R] criterion on Windows 11 (bus type and backing file may differ; the guard can only refuse too much) | [VM] | PENDING, NOT VERIFIED (no rented host) |
+| Marker in a development VM; BR-06 for its setup scripts (none exists) | [VM] | PENDING |
+| Refusal without administrator rights on real Windows | - | NOT VERIFIED (fake only; the runner is administrator) |
+| Disk swapped between the last check and the write | [R] | disk-restore AC-13 |
+| Exit code 1 of `GuardRefused` | - | disk-restore (S25) |
+| DFS or other share name leading back to this computer | - | not recognised (spec risk) |
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-01 | T-76, T-79, T-83 | AC-01, AC-06 to AC-10 |
+| FR-02 | T-76, T-79 | AC-02, AC-12 |
+| FR-03 | T-76, T-80, T-82 | AC-03, AC-15 to AC-17 |
+| FR-04 | T-76, T-79 | AC-01; the reason asserted in AC-07, AC-10, AC-15 |
+| FR-05 | T-77, T-83 | AC-14, inspection |
+| FR-06 | T-79, T-83 | AC-08, inspection |
+| FR-07 | T-79, T-83 | AC-06 |
+| FR-08 | T-83 | AC-11 |
+| FR-09, FR-10 | T-76 | AC-01 to AC-05 |
+| FR-11, FR-12 | built (T-67); extended in T-78, T-79, T-81 | AC-13 |
+| FR-13 | T-77 | AC-14 in the CI gate |
+| FR-14 | - | Won't, milestone 3 |
+| FR-15 | T-81 | AC-18 |
+| BR-01 | T-76, T-79 | AC-01, AC-07 to AC-10 |
+| BR-02 | T-76, T-80, T-82 | AC-03, AC-17 |
+| BR-03 | T-76 | AC-04, AC-05 |
+| BR-04 | T-78 | AC-12, `ledger_that_others_can_write_is_empty` |
+| BR-05 | T-76, T-78 | AC-05, inspection |
+| BR-06 | T-81 | AC-18 |
+| BR-07 | T-77 | AC-14 |
+| BR-08 | T-82 | AC-15, AC-16 |
+| BR-09 | T-76, T-79 | AC-02 |
+| NFR-01 | T-76, T-84 | AC-01 to AC-04 on three systems, inspection |
+| NFR-02 | T-79 | AC-06; unit test of the time limit |
+| Error cases of the spec | T-79, T-83 | unit tests of T-79, AC-12, `detached_disk_is_not_written` |
+| windows-storage AC-17, AC-09 (mount point) | T-81 | the two named tests |
+| Required document changes | T-84 | inspection |
+
+| Criterion | Task | Criterion | Task |
+|---|---|---|---|
+| AC-01 to AC-05 | T-76 | AC-13 | built (T-67), rerun at P2 to P5 |
+| AC-06, AC-07, AC-09, AC-10, AC-12 | T-79 | AC-14 | T-77 |
+| AC-08, AC-11 | T-83 | AC-15, AC-16 | T-82 |
+| AC-17 | T-80 | AC-18 | T-81 |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-30: plan created, T-75 to T-84, all todo.
+- 2026-12-30: Gate B passed, user approved Q-F (commit per task, pushes P1 to P5 with fix pushes, runs by workflow_dispatch), Q-G and Q-H; Q-I and Q-J by their defaults.
+- 2026-12-30: T-75 done, probe run 52806725401 (Windows Server, DiskPart 10.0.26100; branch `feature/probe-what-windows-reports-about-disks`, not merged). Nothing blocks T-78 to T-80.
+  - Q1: without any access: bus type, serial, device number, size and sector size (`Geometry`, `PartitionInfo`, `AccessAlignment`), layout with disk GUID. `Length` and `Capacity` need `FILE_READ_DATA` (else error 5). A blank VHDX is bus 15, has no serial and no GUID. A missing disk: open fails with error 2.
+  - Q2: `GetStorageDependencyInformation` needs the flags DISK+HOST (DISK alone: error 87). Not virtual: error 0xC03A0015. A VHDX gives 1 entry, a differencing child 2 (child and parent). Backing paths have the volume GUID form and lead to the file.
+  - Q3: Windows, system partition (registry and kernel) and page files equal PowerShell (disk 0).
+  - Q4: new VHDX online and writable; SAN policy Online All.
+  - Q5: with owner and access list for Administrators and SYSTEM only, a token without Administrators is refused (11 of 11), also when set afterwards; without them it is not.
+- 2026-12-30: T-76 done, gate and CROSS green on the Mac. For T-78/T-79: compare ledger and backing paths in one form (Windows reports the volume GUID form, the harness writes drive letters); pass only the child of a differencing disk, with `has_parent`; make `decide` crate-private once `authorize` and `check` exist; a place that a search did not find is `NoAnswer`, never an empty list.
+- 2026-12-30: T-77 done. T-78 (40584d8) and T-79 built, gate and CROSS green on the Mac, runner pending (P2). `authorize` takes no operation yet; T-82 adds it, and changes the AC-09 and AC-12 checks that expect `PlaceUnknown`.
+- 2026-12-31: P2 run 52825062906 green on all jobs, first try; its Windows log shows AC-06, 07, 09, 10, 12, disk 9999, AC-13 and the T-78 rights tests with `ok`. T-78 and T-79 done.
+- 2026-12-31: P3 run 52964909824 failed only in the mount-point test (it expected one pack; fixed in a5f0f4c). In run 52970973444 every test job is green, with AC-17, AC-18, WS AC-17 and WS AC-09 `ok`; the macOS arm64 build got no hosted runner and was rerun. T-80 and T-81 done.
+- 2026-12-31: T-80 built, gate and CROSS green on the Mac, runner pending (P3). Open for the security review: a ledger VHDX used as a Storage Spaces pool member may not be recognised (not tested); `volume.rs` repeats the `DeviceIoControl` helper of `disk.rs`. For T-82: resolve a repository path before taking it as lying on the volume its name starts with.
+- 2026-12-31: T-82 and T-83 built; reviews on f90b543: code review 2 blockers and 6 minor, security 5 medium and 5 low, QA failed on AC-15 only. All blockers and mediums fixed (69c8d03, d769b8c, 12222e9); security re-check: no critical, high or medium finding.
+- 2026-12-31: red runs: 52987883205 (AC-15, nested image: `diskpart` did not match it through the mount folder; fixed in 69c8d03) and 53002264572 (two fake tests assumed `/`; fixed in f366768).
+- 2026-12-31: run 53008800097 on f366768 green on all jobs, with AC-06 to AC-10 and AC-12 to AC-18 `ok`; Windows shards 253 to 427 s. T-82 and T-83 done.
+- 2026-12-31: T-84 done: documents updated; NOT VERIFIED items and open low findings in test plan section 11. reqs/ unchanged (Q-I). The document commit has no CI run yet, and nothing is merged. Open for the user: whether BR-07 should name the further purposes and matches of the source search.
+
+### Metrics (write-guard)
+started: 2026-12-30 | finished: 2026-12-31 | size: feature | difficulty: D3
+dispatches: task-planner 1, implementer about 11, qa-verifier 1, code-reviewer 1, security-auditor 2, docs-writer 1
+escalations: none | review findings: 2 blockers / 5 medium
+
+
+
 ## Format rules before the freeze (format-freeze FR-14 to FR-17)
 
 Spec: [format-freeze](reqs/format-freeze.md), BR-05 and BR-06, approved 2026-12-30. Branch `feature/record-unreadable-ranges-and-newer-versions`. The rest of format-freeze is still open.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skugga-cli", "crates/skugga-engine", "crates/skugga-format", "crates/skugga-os", "crates/skugga-repo"]
+members = ["crates/skugga-cli", "crates/skugga-engine", "crates/skugga-format", "crates/skugga-guard", "crates/skugga-os", "crates/skugga-repo"]
 # Built by cargo-fuzz with nightly.
 exclude = ["fuzz"]
 
@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 skugga-format = { path = "crates/skugga-format" }
+skugga-guard = { path = "crates/skugga-guard" }
 skugga-os = { path = "crates/skugga-os" }
 blake3 = { version = "1.8.9", default-features = false }
 # Colour is off, so usage errors carry no escape sequences of their own.

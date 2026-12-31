@@ -486,6 +486,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "skugga-guard"
+version = "0.1.0"
+dependencies = [
+ "skugga-os",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "skugga-os"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +511,7 @@ dependencies = [
  "getrandom",
  "proptest",
  "skugga-format",
+ "skugga-guard",
  "skugga-os",
  "tempfile",
  "thiserror",

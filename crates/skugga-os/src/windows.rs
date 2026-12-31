@@ -1,11 +1,21 @@
-//! What Windows tells about an open file. Every call works on a handle that the caller opened;
-//! none opens anything itself.
+//! What Windows tells about an open file. Every call here works on a handle that the caller
+//! opened; none opens anything itself.
 
-use std::ffi::c_void;
+mod control;
+pub mod disk;
+mod folder;
+pub mod offline;
+mod places;
+mod security;
+mod share;
+mod volume;
+
+use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
-use std::ptr;
+use std::{ptr, slice};
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, MAX_PATH,
@@ -18,7 +28,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
-use windows_sys::core::BOOL;
+use windows_sys::core::{BOOL, PCWSTR};
+
+pub use folder::program_data;
+pub use places::{page_files, system_partition, windows_folder};
+pub use security::{create_admin_file, create_admin_folder, rights};
+pub use share::shared_folder;
+pub use volume::{final_path, volume_disks, volume_path};
 
 use crate::file_id::{FileId, expect_id};
 
@@ -102,13 +118,17 @@ pub fn volume(file: &File) -> io::Result<Volume> {
     Ok(Volume::OtherLocal)
 }
 
-/// Only a network file system answers this query.
 fn is_remote(file: &File) -> io::Result<bool> {
+    Ok(remote_protocol(file)?.is_some())
+}
+
+/// The `WNNC_NET_*` number of a network file system. Only one answers this query.
+fn remote_protocol(file: &File) -> io::Result<Option<u32>> {
     // SAFETY: `FileRemoteProtocolInfo` fills in a `FILE_REMOTE_PROTOCOL_INFO`, which consists of
     // integers and unions of them.
     match unsafe { query::<FILE_REMOTE_PROTOCOL_INFO>(file, FileRemoteProtocolInfo) } {
-        Ok(_) => Ok(true),
-        Err(error) if is_unknown_query(&error) => Ok(false),
+        Ok(info) => Ok(Some(info.Protocol)),
+        Err(error) if is_unknown_query(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -178,4 +198,19 @@ fn check(result: BOOL) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Copies a text that Windows returned.
+///
+/// # Safety
+///
+/// `text` must point to UTF-16 that ends with a zero and does not change meanwhile.
+unsafe fn copy_text(text: PCWSTR) -> OsString {
+    let mut length = 0;
+    // SAFETY: the caller guarantees a zero at the end, and no unit after it is read.
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    // SAFETY: these units were all read just now, and do not change.
+    OsString::from_wide(unsafe { slice::from_raw_parts(text, length) })
 }
