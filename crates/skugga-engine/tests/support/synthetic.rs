@@ -30,6 +30,16 @@ pub struct Synthetic {
 
 impl Synthetic {
     pub fn new() -> Self {
+        Self::repeating(noise(1, BLOCK))
+    }
+
+    /// Compresses at least 100 to 1. No chunk is zero.
+    #[allow(dead_code, reason = "each test binary uses only a part")]
+    pub fn compressible() -> Self {
+        Self::repeating(vec![0x55; BLOCK])
+    }
+
+    fn repeating(block: Vec<u8>) -> Self {
         let sector = SECTOR as u64;
         let entry = Entry {
             type_guid: [1; 16],
@@ -42,7 +52,7 @@ impl Synthetic {
         let sectors = (PARTITION.end + MARGIN) / sector;
         Self {
             tables: GptImage::new(SECTOR, sectors, vec![Some(entry)]).extents(),
-            block: noise(1, BLOCK),
+            block,
         }
     }
 

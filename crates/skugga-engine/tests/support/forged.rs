@@ -13,7 +13,7 @@ use skugga_format::region_map::{Chunk, RegionMap};
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::session::SessionOptions;
-use skugga_repo::storage::ObjectName;
+use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 
 pub const FORGED: ObjectId = ObjectId::from_bytes([0xF0; 16]);
 
@@ -81,6 +81,27 @@ pub fn forge_copy(root: &Path, repository: &Repository, id: BlobId, raw_len: u32
     let pack = IndexedPack::new(FORGED, entries, chunk_size(repository)).unwrap();
     let content = vec![0; pack.file_len() as usize];
     write(root, ObjectName::Pack(FORGED), &content);
+    let index = Index::new(repository.id(), FORGED, vec![], vec![pack]).unwrap();
+    write(root, ObjectName::Index(FORGED), &index.encode());
+}
+
+/// Adds a copy of a pack with all its blobs under the id [`FORGED`].
+pub fn copy_pack(root: &Path, repository: &Repository, original: ObjectId) {
+    let content = fs::read(root.join(ObjectName::Pack(original).to_string())).unwrap();
+    write(root, ObjectName::Pack(FORGED), &content);
+    let chunk_size = chunk_size(repository);
+    let indexes = LocalStorage::new(root).list(ObjectKind::Index).unwrap();
+    let packs = indexes.into_iter().flat_map(|file| {
+        let ObjectName::Index(id) = file.name else {
+            unreachable!()
+        };
+        let index = fs::read(root.join(file.name.to_string())).unwrap();
+        let index = Index::parse(&index, repository.id(), id, chunk_size).unwrap();
+        index.packs().to_vec()
+    });
+    let pack = packs.into_iter().find(|pack| pack.id() == original);
+    let entries = pack.unwrap().entries().to_vec();
+    let pack = IndexedPack::new(FORGED, entries, chunk_size).unwrap();
     let index = Index::new(repository.id(), FORGED, vec![], vec![pack]).unwrap();
     write(root, ObjectName::Index(FORGED), &index.encode());
 }

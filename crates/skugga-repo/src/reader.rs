@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use skugga_format::blob::{BlobId, BlobType};
@@ -31,6 +32,33 @@ pub struct BlobReader<'r> {
     /// Held until drop; `None` inside a session, which the writer lock protects. The mutex keeps
     /// the reader `Sync`, which a lock handle is not.
     lock: Option<Mutex<Box<dyn LockHandle>>>,
+}
+
+/// An open pack. What is read from it is not checked.
+pub struct PackReader {
+    name: ObjectName,
+    file: Box<dyn ReadFile>,
+}
+
+impl fmt::Debug for PackReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackReader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PackReader {
+    /// Reads a range of bytes, for which it needs as much memory.
+    pub fn read(&mut self, range: Range<u64>) -> Result<Vec<u8>, Error> {
+        let len = range.end.saturating_sub(range.start);
+        let len = usize::try_from(len).map_err(|_| Error::InvalidArgument {
+            detail: "the range is larger than the address space",
+        })?;
+        let mut bytes = vec![0; len];
+        read_at(self.file.as_mut(), self.name, range.start, &mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 impl fmt::Debug for BlobReader<'_> {
@@ -228,6 +256,19 @@ impl<'r> BlobReader<'r> {
     pub fn read_blob(&self, id: &BlobId) -> Result<Vec<u8>, Error> {
         self.first_usable(id, |location| self.read_copy(location))
             .map_err(|error| check_still_there(self.repository, error))
+    }
+
+    /// The copy of a blob that [`read_blob`](Self::read_blob) tries first.
+    pub fn first_copy(&self, id: &BlobId) -> Result<BlobLocation, Error> {
+        let copy = self.index.locations(id).next();
+        copy.ok_or_else(|| self.not_indexed(id))
+    }
+
+    /// Opens a pack to read several blobs at once.
+    pub fn open_pack(&self, id: ObjectId) -> Result<PackReader, Error> {
+        let name = ObjectName::Pack(id);
+        let file = files::open_file(self.repository.storage(), &name)?;
+        Ok(PackReader { name, file })
     }
 
     pub(crate) fn read_copy(&self, location: &BlobLocation) -> Result<Vec<u8>, Error> {

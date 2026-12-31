@@ -1,7 +1,11 @@
 //! Restoring a backup to an image of the original disk (`docs/architecture.md` section 4).
 
+mod plan;
+mod read;
+
 use std::time::Instant;
 
+use skugga_format::blob::BlobId;
 use skugga_format::config::ChunkSize;
 use skugga_format::header::ObjectId;
 use skugga_format::manifest::{
@@ -19,6 +23,13 @@ use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
 use crate::target::{BlockTarget, DiskGeometry};
+use plan::{Place, Record, Stored};
+use read::Packs;
+
+/// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
+/// default chunk size, are written in the order in which the packs hold them. This limits the
+/// memory for the plan, whatever the size of the disk.
+const MAPS_PER_WINDOW: usize = 16;
 
 /// Writes a backup to a target, which gets the size of the original disk.
 ///
@@ -65,6 +76,7 @@ pub fn restore(
         cancel: control.cancel,
         progress: progress.next_phase(Phase::Write),
         written_bytes: 0,
+        unwritten_chunks: 0,
     };
     restore
         .write_all(tables)
@@ -124,13 +136,27 @@ struct Restore<'a> {
     cancel: &'a CancelToken,
     progress: Reporter<'a>,
     written_bytes: u64,
+    /// Data and zero chunks of the maps read so far that are not in the target yet.
+    unwritten_chunks: usize,
+}
+
+/// The chunks of some region maps that change the target.
+#[derive(Default)]
+struct Window {
+    zeros: Vec<Place>,
+    data: Vec<Stored>,
 }
 
 impl Restore<'_> {
     fn write_all(&mut self, tables: [&RawExtent; 2]) -> Result<(), Error> {
-        for region in Region::all_of(self.manifest, self.chunk_size) {
-            self.write_region(&region)?;
+        let mut regions = Region::all_of(self.manifest, self.chunk_size).peekable();
+        while regions.peek().is_some() {
+            self.write_window(regions.by_ref().take(MAPS_PER_WINDOW))?;
         }
+        assert_eq!(
+            self.unwritten_chunks, 0,
+            "each chunk is written or an error"
+        );
         // Flushing can take long.
         expect_not_cancelled(self.cancel)?;
         self.target
@@ -148,45 +174,105 @@ impl Restore<'_> {
         self.target.flush().map_err(Error::target(TargetOp::Flush))
     }
 
-    fn write_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
+    fn write_window<'r>(&mut self, regions: impl Iterator<Item = Region<'r>>) -> Result<(), Error> {
+        let mut window = Window::default();
+        for region in regions {
+            expect_not_cancelled(self.cancel)?;
+            self.progress.report_if_due();
+            self.plan_region(&region, &mut window)?;
+        }
+        self.unwritten_chunks += window.zeros.len() + window.data.len();
+        for place in window.zeros {
+            self.before_chunk()?;
+            self.write_zeros(place)?;
+            self.chunk_is_written(place);
+        }
+        let packs = Packs {
+            blobs: self.blobs,
+            chunk_size: self.chunk_size,
+            cancel: self.cancel,
+        };
+        packs.load(plan::requests(window.data), |record, content| {
+            self.write_record(record, content)
+        })?;
+        // The reader stops at a cancel without an error.
+        expect_not_cancelled(self.cancel)
+    }
+
+    fn plan_region(&self, region: &Region<'_>, window: &mut Window) -> Result<(), Error> {
         let map = region.parse_map(&self.blobs.read_blob(region.map_id)?)?;
         let mut offset = region.stream.first_lba * self.sector_size() + region.start();
         for (chunk, len) in region.chunks(&map) {
-            expect_not_cancelled(self.cancel)?;
-            self.progress.report_if_due();
-            self.write_chunk(offset, chunk, len)?;
-            self.progress.counts().update(len, 0);
+            let place = Place { offset, len };
+            match chunk {
+                // Holds nothing that anyone reads.
+                Chunk::Unused => self.progress.counts().update(len, 0),
+                Chunk::Zero => window.zeros.push(place),
+                Chunk::Data(id) => window.data.push(self.locate(id, place)?),
+            }
             offset += len;
         }
         Ok(())
+    }
+
+    fn locate(&self, id: &BlobId, place: Place) -> Result<Stored, Error> {
+        let copy = self.blobs.first_copy(id)?;
+        Ok(Stored {
+            pack: copy.pack,
+            entry: copy.entry,
+            place,
+        })
     }
 
     fn sector_size(&self) -> u64 {
         self.manifest.content().disk.logical_sector_size.into()
     }
 
-    fn write_chunk(&mut self, offset: u64, chunk: &Chunk, len: u64) -> Result<(), Error> {
-        let id = match chunk {
-            Chunk::Data(id) => id,
-            // Holds nothing that anyone reads.
-            Chunk::Unused => return Ok(()),
-            Chunk::Zero => return self.write_zeros(offset, len),
+    fn before_chunk(&self) -> Result<(), Error> {
+        expect_not_cancelled(self.cancel)?;
+        self.progress.report_if_due();
+        Ok(())
+    }
+
+    fn chunk_is_written(&mut self, place: Place) {
+        self.unwritten_chunks -= 1;
+        self.progress.counts().update(place.len, 0);
+    }
+
+    /// Writes a chunk to all its places. `content` was checked against the id of the chunk.
+    fn write_record(&mut self, record: &Record, content: Option<Vec<u8>>) -> Result<(), Error> {
+        expect_not_cancelled(self.cancel)?;
+        let content = match content {
+            Some(content) => content,
+            // What was read together with the chunk may be the cause, or there is another copy.
+            None => self.blobs.read_blob(&record.entry.info.id)?,
         };
-        let content = self.blobs.read_blob(id)?;
+        for &place in &record.places {
+            self.write_chunk(place, &content)?;
+        }
+        Ok(())
+    }
+
+    fn write_chunk(&mut self, place: Place, content: &[u8]) -> Result<(), Error> {
+        self.before_chunk()?;
         // A longer blob would overwrite what follows the chunk.
-        if content.len() as u64 != len {
+        if content.len() as u64 != place.len {
             return Err(Error::Corrupt {
                 object: ObjectName::Manifest(self.manifest.backup_id()),
                 detail: "the length of a data blob differs from that of its chunk",
             });
         }
-        self.write(offset, &content)
+        self.write(place.offset, content)?;
+        self.chunk_is_written(place);
+        Ok(())
     }
 
-    fn write_zeros(&mut self, offset: u64, len: u64) -> Result<(), Error> {
+    fn write_zeros(&mut self, place: Place) -> Result<(), Error> {
         self.target
-            .write_zeros(offset, len)
-            .map_err(Error::target(TargetOp::Write { offset }))
+            .write_zeros(place.offset, place.len)
+            .map_err(Error::target(TargetOp::Write {
+                offset: place.offset,
+            }))
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Error> {

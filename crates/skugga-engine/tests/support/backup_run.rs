@@ -19,9 +19,15 @@ use tempfile::TempDir;
 use crate::backup_content::{StoredStream, read_streams};
 
 pub fn new_repository(chunk_size: usize) -> (TempDir, Repository) {
+    new_repository_with(chunk_size, CreateOptions::default().target_pack_size)
+}
+
+/// A pack is closed once it has `pack_size` bytes.
+pub fn new_repository_with(chunk_size: usize, pack_size: u32) -> (TempDir, Repository) {
     let directory = TempDir::new().unwrap();
     let options = CreateOptions {
         chunk_size: chunk_size as u32,
+        target_pack_size: pack_size,
         ..CreateOptions::default()
     };
     let repository = Repository::create(directory.path(), &options).unwrap();
