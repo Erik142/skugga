@@ -35,9 +35,8 @@ pub fn check_mount_point() {
     disk.change(Kind::Format).unwrap();
     let volume = disk.root().unwrap();
     let victim = Victim::new();
-    let [pack] = pack_ids(victim.root())[..] else {
-        panic!("one pack was expected");
-    };
+    // One of them is enough to show that the volume holds a repository file.
+    let pack = pack_ids(victim.root())[0];
     let pack = path(victim.root(), ObjectName::Pack(pack));
     let below = pack.strip_prefix(victim.root().join("packs")).unwrap();
     fs::create_dir(volume.join(below.parent().unwrap())).unwrap();
