@@ -10,8 +10,8 @@ use skugga_guard::ledger::{Entry, FileIdentity, NAME};
 
 use super::ledger::{Ledger, PLAIN};
 use super::vhdx::aside::LedgerAside;
-use super::vhdx::image::Image;
-use super::vhdx::programs::{Request, Start};
+use super::vhdx::image::{AttachedDisk, Image};
+use super::vhdx::programs::{Change, Request, Start};
 use super::{Disks, LIMIT, harness, is_listed, ledger, links};
 
 #[test]
@@ -45,15 +45,57 @@ fn scripts_name_a_disk_only_by_its_image() {
 fn images_are_attached_and_detached_by_the_path_of_the_file() {
     let directory = Path::new("/it's");
     let image = Image::nested(directory, directory.join("a.vhdx")).unwrap();
+    // The separator differs between systems.
+    let path = directory.join("a.vhdx").display().to_string();
+    let path = path.replace('\'', "''");
     let cases = [
         (Request::Attach(&image), "Mount"),
         (Request::Detach(&image), "Dismount"),
     ];
     for (request, verb) in cases {
-        let script = format!("{verb}-DiskImage -ImagePath '/it''s/a.vhdx' -StorageType VHDX");
+        let script = format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHDX");
         assert_eq!(request.start(), Start::PowerShell(script));
     }
     assert!(Image::nested(directory, PathBuf::from("/other/a.vhdx")).is_err());
+}
+
+/// The rest of a script that starts by finding the image.
+fn after(script: &str, image: &str, find: &str) -> String {
+    let (start, rest) = script.split_once(find).unwrap();
+    assert!(start.starts_with(image), "{start}");
+    rest.to_owned()
+}
+
+/// The number of a disk is never what selects it, only what is expected.
+#[test]
+fn nested_image_is_formatted_only_through_its_file() {
+    let directory = Path::new("/it's");
+    let nested = Image::nested(directory, directory.join("a.vhdx")).unwrap();
+    let disk = AttachedDisk::new(&nested, 5);
+    // Up to the separator, which differs between systems.
+    let image = "$image = Get-DiskImage -ImagePath '/it''s";
+    let find = "a.vhdx' -StorageType VHDX; $disk = @(if ($image.Attached) { $image | Get-Disk }); ";
+    let [selected, format] = [
+        Request::Selected(disk).start(),
+        Change::Format(disk).start(),
+    ]
+    .map(|start| match start {
+        Start::PowerShell(script) => after(&script, image, find),
+        other => panic!("{other:?}"),
+    });
+    assert!(selected.starts_with("$disk | ForEach-Object { '* Disk {0}' -f $_.Number }"));
+    let (condition, change) = format.split_once("; $disk[0] | ").unwrap();
+    let refused = "if ($disk.Count -ne 1 -or $disk[0].Number -ne 5 \
+                   -or $disk[0].BusType -ne 'File Backed Virtual') { throw ";
+    assert!(condition.starts_with(refused), "{condition}");
+    assert_eq!(
+        change,
+        "Initialize-Disk -PartitionStyle MBR -PassThru -Confirm:$false \
+         | New-Partition -UseMaximumSize \
+         | Format-Volume -FileSystem NTFS -NewFileSystemLabel TEST -Confirm:$false"
+    );
+    // They would have to be escaped.
+    assert!(!selected.contains('"') && !format.contains('"'));
 }
 
 #[test]

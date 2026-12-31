@@ -291,37 +291,6 @@ fn changes_name_disks_and_volumes_only_by_their_objects() {
     }
 }
 
-/// The number of a disk is never what selects it, only what is expected.
-#[test]
-fn nested_image_is_formatted_only_through_its_file() {
-    let directory = Path::new("/it's");
-    let nested = Image::nested(directory, directory.join("a.vhdx")).unwrap();
-    let disk = AttachedDisk::new(&nested, 5);
-    let find = "$image = Get-DiskImage -ImagePath '/it''s/a.vhdx' -StorageType VHDX; \
-                $disk = @(if ($image.Attached) { $image | Get-Disk }); ";
-    let [selected, format] = [
-        Request::Selected(disk).start(),
-        Change::Format(disk).start(),
-    ]
-    .map(|start| match start {
-        Start::PowerShell(script) => script.strip_prefix(find).unwrap().to_owned(),
-        other => panic!("{other:?}"),
-    });
-    assert!(selected.starts_with("$disk | ForEach-Object { '* Disk {0}' -f $_.Number }"));
-    let (condition, change) = format.split_once("; $disk[0] | ").unwrap();
-    let refused = "if ($disk.Count -ne 1 -or $disk[0].Number -ne 5 \
-                   -or $disk[0].BusType -ne 'File Backed Virtual') { throw ";
-    assert!(condition.starts_with(refused), "{condition}");
-    assert_eq!(
-        change,
-        "Initialize-Disk -PartitionStyle MBR -PassThru -Confirm:$false \
-         | New-Partition -UseMaximumSize \
-         | Format-Volume -FileSystem NTFS -NewFileSystemLabel TEST -Confirm:$false"
-    );
-    // They would have to be escaped.
-    assert!(!selected.contains('"') && !format.contains('"'));
-}
-
 /// The time is kept in a file, because each test can be a process of its own.
 #[test]
 fn next_script_waits_only_for_the_rest_of_the_pause() {
