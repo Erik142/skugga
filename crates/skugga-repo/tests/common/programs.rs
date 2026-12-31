@@ -11,40 +11,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::disks::Checked;
+use super::image::{AttachedDisk, Image};
+use super::queries::Query;
+#[cfg(windows)]
+use super::windows_disks;
+
 const LIMIT: Duration = Duration::from_secs(90);
-/// Microsoft asks for this pause between two scripts, or the second may fail:
+/// Microsoft asks for this pause between two scripts of `diskpart`, or the second may fail:
 /// <https://learn.microsoft.com/windows-server/administration/windows-commands/diskpart-scripts-and-examples>
 const PAUSE: Duration = Duration::from_secs(15);
-
-/// The path of a disk image that lies directly in a directory of the harness, and cannot end the
-/// quotes or the line of a script.
-#[derive(Debug, Clone)]
-pub struct Image(PathBuf);
-
-impl Image {
-    pub fn new(directory: &Path, path: PathBuf) -> Result<Self, String> {
-        let stem = path.file_stem().and_then(|stem| stem.to_str());
-        let plain = |stem: &str| {
-            stem.chars()
-                .all(|it| it.is_ascii_alphanumeric() || it == '-')
-        };
-        let is_safe =
-            |path: &str| !path.contains(|it: char| !(' '..='~').contains(&it) || it == '"');
-        if path.parent() == Some(directory)
-            && path.extension().is_some_and(|it| it == "vhdx")
-            && stem.is_some_and(plain)
-            && path.to_str().is_some_and(is_safe)
-        {
-            Ok(Self(path))
-        } else {
-            Err(format!("{} is no image of the harness", path.display()))
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
 
 /// A volume by its GUID, which no other volume has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +62,8 @@ impl Letter {
     }
 }
 
-/// All that `diskpart` is asked to do without a check. Nothing here changes the content of a
-/// disk; that is a [`Change`].
+/// All that is done without a check. Nothing here changes the content of a disk; that is a
+/// [`Change`].
 #[derive(Debug, Clone, Copy)]
 pub enum Request<'a> {
     /// Makes an image of 64 MiB, which is not attached.
@@ -105,32 +81,23 @@ pub enum Request<'a> {
     /// Lists the attached images of the computer with their paths.
     List,
     /// Selects the disk of an attached image, and lists all disks with a mark at the selected one.
-    Selected(&'a Image),
-}
-
-fn select(image: &Image) -> String {
-    format!("select vdisk file=\"{}\"", image.0.display())
-}
-
-fn create(image: &Image, mib: u32) -> String {
-    let path = image.0.display();
-    format!("create vdisk file=\"{path}\" maximum={mib} type=expandable")
+    Selected(AttachedDisk<'a>),
 }
 
 impl Request<'_> {
-    pub fn script(self) -> Vec<String> {
-        match self {
-            Request::Create(image) => vec![create(image, 64)],
-            Request::CreateLarge(image) => vec![create(image, 256)],
+    pub fn start(self) -> Start {
+        Start::Diskpart(match self {
+            Request::Create(image) => vec![image.create(64)],
+            Request::CreateLarge(image) => vec![image.create(256)],
             Request::CreateChild { child, parent } => {
-                let (child, parent) = (child.0.display(), parent.0.display());
+                let (child, parent) = (child.path().display(), parent.path().display());
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]
             }
-            Request::Attach(image) => vec![select(image), "attach vdisk".to_owned()],
-            Request::Detach(image) => vec![select(image), "detach vdisk".to_owned()],
+            Request::Attach(image) => return Start::PowerShell(image.disk_image("Mount")),
+            Request::Detach(image) => return Start::PowerShell(image.disk_image("Dismount")),
             Request::List => vec!["list vdisk".to_owned()],
-            Request::Selected(image) => vec![select(image), "list disk".to_owned()],
-        }
+            Request::Selected(disk) => return disk.selected(),
+        })
     }
 }
 
@@ -138,32 +105,27 @@ impl Request<'_> {
 #[derive(Debug)]
 pub enum Change<'a> {
     /// Makes one partition of the whole disk, and formats that with NTFS.
-    Format(&'a Image),
+    Format(AttachedDisk<'a>),
     /// The folder is empty and becomes a mount point.
     Mount(&'a VolumeName, &'a Path),
     AssignLetter(&'a VolumeName, Letter),
     RemoveLetter(Letter),
 }
 
-/// What is started for a change.
+/// What is started for a request or a change.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start {
     Diskpart(Vec<String>),
     /// `mountvol` with these arguments.
     MountVol(Vec<OsString>),
+    PowerShell(String),
 }
 
-impl<'a> Change<'a> {
+impl Change<'_> {
     pub fn start(&self) -> Start {
         let letter = |letter: &Letter| OsString::from(format!("{}:", letter.0));
         match self {
-            // `diskpart` stops at the first line that fails, so only a partition that it has just
-            // made on the selected disk is formatted.
-            Change::Format(image) => Start::Diskpart(vec![
-                select(image),
-                "create partition primary".to_owned(),
-                "format fs=ntfs quick label=TEST".to_owned(),
-            ]),
+            Change::Format(disk) => disk.format(),
             Change::Mount(volume, folder) => {
                 Start::MountVol(vec![folder.into(), volume.root().into()])
             }
@@ -172,23 +134,6 @@ impl<'a> Change<'a> {
             }
             Change::RemoveLetter(it) => Start::MountVol(vec![letter(it), "/D".into()]),
         }
-    }
-
-    /// The only way to a change that can be started. `check` must show that all objects belong to
-    /// one disk, and that the write guard accepts it.
-    pub fn check(self, check: impl FnOnce() -> Result<(), String>) -> Result<Checked<'a>, String> {
-        check()?;
-        Ok(Checked(self))
-    }
-}
-
-/// A change whose disk has just passed the check. It is started at once, or not at all.
-#[derive(Debug)]
-pub struct Checked<'a>(Change<'a>);
-
-impl Checked<'_> {
-    pub fn start(&self) -> Start {
-        self.0.start()
     }
 }
 
@@ -228,7 +173,7 @@ pub trait Machine {
     }
 }
 
-/// The real programs of a runner.
+/// The runner that the test runs on, with its real programs.
 pub struct Programs {
     system: PathBuf,
     /// Where the script and the output are written. Two runs must not use it at the same time.
@@ -237,7 +182,7 @@ pub struct Programs {
 
 impl Programs {
     /// Refuses every computer other than a hosted runner. `variable` reads an environment variable.
-    pub fn new(
+    pub(super) fn new(
         directory: &Path,
         variable: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
@@ -247,24 +192,19 @@ impl Programs {
         })
     }
 
-    /// Returns the output, or an error with exit code and output if the program fails.
-    pub fn run(&self, request: Request) -> Result<String, String> {
-        self.diskpart(&request.script())
-    }
-
-    pub fn change(&self, change: &Checked) -> Result<String, String> {
-        match change.start() {
+    fn start(&self, start: Start) -> Result<String, String> {
+        match start {
+            Start::PowerShell(script) => {
+                let log = self.directory.join("powershell.log");
+                powershell(&self.system, &script, &log)
+            }
             Start::Diskpart(script) => self.diskpart(&script),
             Start::MountVol(arguments) => {
                 let mut command = Command::new(self.system.join("mountvol.exe"));
                 command.args(arguments);
-                self.finish(command, "mountvol.log")
+                finish(command, &self.directory.join("mountvol.log"))
             }
         }
-    }
-
-    pub fn volumes(&self) -> Result<String, String> {
-        Query::Volumes.start(&self.system, &self.directory.join("volumes.log"))
     }
 
     fn diskpart(&self, script: &[String]) -> Result<String, String> {
@@ -273,77 +213,95 @@ impl Programs {
             .map_err(|error| format!("{script:?}: {error}"))?;
         let mut command = Command::new(self.system.join("diskpart.exe"));
         command.arg("/s").arg(&file);
-        let result = self.finish(command, "diskpart.log");
-        thread::sleep(PAUSE);
+        let ended = self.directory.join("diskpart.ended");
+        thread::sleep(rest_of_pause(&ended));
+        let result = finish(command, &self.directory.join("diskpart.log"));
+        fs::write(&ended, "The last script ended when this was written.")
+            .map_err(|error| format!("{}: {error}", ended.display()))?;
         result.map_err(|error| format!("{script:?}: {error}"))
     }
+}
 
-    fn finish(&self, command: Command, log: &str) -> Result<String, String> {
-        let what = format!("{command:?}");
-        match run(command, &self.directory.join(log)) {
-            Ok((Some(status), output)) if status.success() => Ok(output),
-            Ok((Some(status), output)) => Err(format!("{what}, {status}: {output}")),
-            Ok((None, output)) => Err(format!("{what}, time limit: {output}")),
-            Err(error) => Err(format!("{what}: {error}")),
+/// The questions are answered only on Windows.
+impl Machine for Programs {
+    fn run(&self, request: Request) -> Result<String, String> {
+        let output = self.start(request.start())?;
+        #[cfg(windows)]
+        match request {
+            Request::Attach(image) => windows_disks::wait_for_disks(image, 1),
+            Request::Detach(image) => windows_disks::wait_for_disks(image, 0),
+            _ => {}
         }
+        Ok(output)
+    }
+
+    fn change(&self, change: Checked) -> Result<String, String> {
+        self.start(change.start())
+    }
+
+    fn volumes(&self) -> Result<String, String> {
+        Query::Volumes.start(&self.system, &self.directory.join("volumes.log"))
+    }
+
+    #[cfg(windows)]
+    fn disk_of(&self, image: &Image) -> Result<u32, String> {
+        windows_disks::disk_of(image)
+    }
+
+    #[cfg(windows)]
+    fn check(&self, disk: u32) -> Result<(), String> {
+        skugga_guard::check(disk).map_err(|error| error.to_string())
+    }
+
+    #[cfg(windows)]
+    fn disks_with(&self, volume: &VolumeName) -> Result<Vec<u32>, String> {
+        windows_disks::disks_with(volume)
+    }
+
+    #[cfg(windows)]
+    fn volume_at(&self, path: &Path) -> Result<Option<VolumeName>, String> {
+        windows_disks::volume_at(path)
     }
 }
 
-/// What PowerShell is asked. The scripts are fixed, take no object and change nothing.
-#[derive(Debug, Clone, Copy)]
-pub enum Query {
-    /// `windows` or `boot`, and the number of a disk with that partition, on each line.
-    SystemDisks,
-    /// The number of the disk of a page file on each line.
-    PageFileDisks,
-    /// The name of a volume on each line.
-    Volumes,
+/// How long the next script has to wait. `ended` was written when the last one ended, maybe by
+/// another process.
+pub fn rest_of_pause(ended: &Path) -> Duration {
+    match fs::metadata(ended).and_then(|metadata| metadata.modified()) {
+        // A time in the future has no age, and so the pause is not shortened.
+        Ok(time) => PAUSE.saturating_sub(time.elapsed().unwrap_or_default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Duration::ZERO,
+        Err(_) => PAUSE,
+    }
 }
 
-impl Query {
-    /// Refuses every computer other than a hosted runner. `log` is written with the output.
-    pub fn run(
-        self,
-        log: &Path,
-        variable: impl Fn(&str) -> Option<String>,
-    ) -> Result<String, String> {
-        self.start(&system_folder_of_runner(variable)?, log)
-    }
+/// `log` is written with the output. The script must have no double quotes, which would have to be
+/// escaped.
+pub(super) fn powershell(system: &Path, script: &str, log: &Path) -> Result<String, String> {
+    let folder = system.join("WindowsPowerShell");
+    let mut command = Command::new(folder.join("v1.0").join("powershell.exe"));
+    let stop = format!("$ErrorActionPreference = 'Stop'; {script}");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &stop]);
+    // The paths of another version of PowerShell would hide the modules of this one.
+    command.env_remove("PSModulePath");
+    finish(command, log)
+}
 
-    fn start(self, system: &Path, log: &Path) -> Result<String, String> {
-        let folder = system.join("WindowsPowerShell");
-        let mut command = Command::new(folder.join("v1.0").join("powershell.exe"));
-        let script = format!("$ErrorActionPreference = 'Stop'; {}", self.script());
-        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-        // The paths of another version of PowerShell would hide the modules of this one.
-        command.env_remove("PSModulePath");
-        match run(command, log) {
-            Ok((Some(status), output)) if status.success() => Ok(output),
-            result => Err(format!("powershell {self:?}: {result:?}")),
-        }
-    }
-
-    /// Without double quotes, which would have to be escaped.
-    pub fn script(self) -> &'static str {
-        match self {
-            Query::SystemDisks => {
-                "$letter = $env:SystemDrive.Substring(0, 1); \
-                 Get-Partition -DriveLetter $letter | ForEach-Object { \
-                 'windows {0}' -f $_.DiskNumber }; \
-                 Get-Partition | Where-Object { $_.IsSystem } | ForEach-Object { \
-                 'boot {0}' -f $_.DiskNumber }"
-            }
-            Query::PageFileDisks => {
-                "Get-CimInstance Win32_PageFileUsage | ForEach-Object { \
-                 (Get-Partition -DriveLetter ($_.Name.Substring(0, 1))).DiskNumber }"
-            }
-            Query::Volumes => "Get-CimInstance Win32_Volume | ForEach-Object { $_.DeviceID }",
-        }
+/// Returns the output, or an error with exit code and output if the program fails.
+fn finish(command: Command, log: &Path) -> Result<String, String> {
+    let what = format!("{command:?}");
+    match run(command, log) {
+        Ok((Some(status), output)) if status.success() => Ok(output),
+        Ok((Some(status), output)) => Err(format!("{what}, {status}: {output}")),
+        Ok((None, output)) => Err(format!("{what}, time limit: {output}")),
+        Err(error) => Err(format!("{what}: {error}")),
     }
 }
 
 /// Refuses every computer other than a runner of GitHub, which is deleted after the run.
-fn system_folder_of_runner(variable: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+pub(super) fn system_folder_of_runner(
+    variable: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
     let is = |name, value| variable(name).as_deref() == Some(value);
     if !is("GITHUB_ACTIONS", "true") || !is("RUNNER_ENVIRONMENT", "github-hosted") {
         return Err("disk images are made only on a GitHub-hosted runner".to_owned());

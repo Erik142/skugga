@@ -4,15 +4,9 @@
 #![cfg(windows)]
 
 mod common;
-#[path = "common/disks.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod disks;
 #[path = "common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
-#[path = "common/programs.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod programs;
 #[path = "common/share.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod share;
@@ -30,8 +24,8 @@ use skugga_repo::Repository;
 
 use common::fixture::{back_up, create, files, noise_chunks};
 use common::links::junction;
-use disks::{Disk, Kind};
 use share::{MappedDrive, Share};
+use vhdx::disks::{Disk, Kind};
 use vhdx::{Harness, Vhdx};
 
 type Id = [u8; 16];

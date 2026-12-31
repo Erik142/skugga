@@ -3,15 +3,9 @@
 #![cfg(windows)]
 
 mod common;
-#[path = "common/disks.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod disks;
 #[path = "common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
-#[path = "common/programs.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod programs;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod vhdx;
@@ -19,8 +13,8 @@ mod vhdx;
 use skugga_repo::{Error, Repository};
 
 use common::fixture::{back_up, backup_ids, create, noise_chunks, read_chunks};
-use disks::{Disk, Kind};
 use vhdx::Harness;
+use vhdx::disks::{Disk, Kind};
 
 /// Windows-storage AC-17.
 #[test]

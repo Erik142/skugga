@@ -1,14 +1,8 @@
 //! A mount point instead of a directory of the repository (windows-storage AC-09).
 
-#[path = "../common/disks.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod disks;
 #[path = "../common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
-#[path = "../common/programs.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod programs;
 #[path = "../common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod vhdx;
@@ -23,8 +17,8 @@ use super::common::fixture::files;
 use super::common::pruned::pack_ids;
 use super::common::tombstoned::path;
 use super::{Victim, assert_refused, without_blobs};
-use disks::{Disk, Kind};
 use vhdx::Harness;
+use vhdx::disks::{Disk, Kind};
 
 /// The volume of a disk image in place of `packs/`, with the packs of another repository.
 pub fn check_mount_point() {

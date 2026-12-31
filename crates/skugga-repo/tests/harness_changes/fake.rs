@@ -9,7 +9,9 @@ use std::{fs, mem};
 use tempfile::TempDir;
 
 use super::ledger::{self, PLAIN};
-use super::programs::{Checked, Image, Letter, Machine, Request, Start, VolumeName};
+use super::vhdx::disks::Checked;
+use super::vhdx::image::Image;
+use super::vhdx::programs::{Letter, Machine, Request, Start, VolumeName};
 use super::vhdx::{Harness, Vhdx};
 
 /// The volume that the fake has on a disk.
@@ -70,6 +72,15 @@ impl Fake {
     fn note(&self, event: &str) {
         self.0.borrow_mut().events.push(event.to_owned());
     }
+
+    /// `image` is what the script has in its first quotes.
+    fn format(&self, image: Option<&str>) -> Result<(), String> {
+        self.note("format");
+        let mut state = self.0.borrow_mut();
+        let disk = state.disk_of(Path::new(image.unwrap()))?;
+        state.volumes.push((volume_of(disk), vec![disk]));
+        Ok(())
+    }
 }
 
 impl Machine for Fake {
@@ -80,26 +91,23 @@ impl Machine for Fake {
             }
             Request::Attach(image) => self.0.borrow_mut().attach(image.path()),
             Request::Detach(image) => self.0.borrow_mut().detach(image.path()),
-            Request::Selected(image) => {
+            Request::Selected(disk) => {
                 self.note("selected");
                 let state = self.0.borrow();
-                let own = [state.disk_of(image.path())?];
+                let own = [state.disk_of(disk.image().path())?];
                 return Ok(list_of_disks(state.marked.unwrap_or(&own)));
             }
-            Request::CreateChild { .. } | Request::List => panic!("{request:?}"),
+            // A failure asks for it.
+            Request::List => {}
+            Request::CreateChild { .. } => panic!("{request:?}"),
         }
         Ok(String::new())
     }
 
     fn change(&self, change: Checked) -> Result<String, String> {
         match change.start() {
-            Start::Diskpart(script) => {
-                self.note("format");
-                let path = script[0].split('"').nth(1).unwrap();
-                let mut state = self.0.borrow_mut();
-                let disk = state.disk_of(Path::new(path))?;
-                state.volumes.push((volume_of(disk), vec![disk]));
-            }
+            Start::Diskpart(script) => self.format(script[0].split('"').nth(1))?,
+            Start::PowerShell(script) => self.format(script.split('\'').nth(1))?,
             Start::MountVol(arguments) => {
                 let volume = arguments[1].to_str().and_then(VolumeName::parse);
                 self.note(volume.as_ref().map_or("remove", |_| "mount"));
@@ -128,8 +136,10 @@ impl Machine for Fake {
             return answer;
         }
         let (image, _) = state.disks.iter().find(|(_, it)| *it == disk).unwrap();
-        let entries = ledger::read(image.parent().unwrap()).unwrap();
-        if entries.iter().any(|entry| entry.path == *image) {
+        // A nested image is one folder below the ledger.
+        let folders = image.ancestors().skip(1).take(2);
+        let mut entries = folders.flat_map(|folder| ledger::read(folder).unwrap());
+        if entries.any(|entry| entry.path == *image) {
             Ok(())
         } else {
             Err("not in the ledger".to_owned())

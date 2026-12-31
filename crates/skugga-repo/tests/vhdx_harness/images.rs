@@ -9,8 +9,9 @@ use std::{fs, mem};
 use skugga_guard::ledger::{Entry, FileIdentity, NAME};
 
 use super::ledger::{Ledger, PLAIN};
-use super::programs::{Image, Request};
-use super::vhdx::LedgerAside;
+use super::vhdx::aside::LedgerAside;
+use super::vhdx::image::Image;
+use super::vhdx::programs::{Request, Start};
 use super::{Disks, LIMIT, harness, is_listed, ledger, links};
 
 #[test]
@@ -21,7 +22,6 @@ fn scripts_name_a_disk_only_by_its_image() {
     let other = directory.path().join("b.vhdx");
     let parent = Image::new(directory.path(), other.clone()).unwrap();
     let file = format!("vdisk file=\"{}\"", path.display());
-    let select = format!("select {file}");
     let create = format!("create {file} maximum=64 type=expandable");
     let create_large = format!("create {file} maximum=256 type=expandable");
     let create_child = format!("create {file} parent=\"{}\"", other.display());
@@ -33,19 +33,27 @@ fn scripts_name_a_disk_only_by_its_image() {
         (Request::Create(&image), vec![create]),
         (Request::CreateLarge(&image), vec![create_large]),
         (child, vec![create_child]),
-        (
-            Request::Attach(&image),
-            vec![select.clone(), "attach vdisk".to_owned()],
-        ),
-        (
-            Request::Detach(&image),
-            vec![select, "detach vdisk".to_owned()],
-        ),
         (Request::List, vec!["list vdisk".to_owned()]),
     ];
     for (request, expected) in cases {
-        assert_eq!(request.script(), expected);
+        assert_eq!(request.start(), Start::Diskpart(expected));
     }
+}
+
+/// `diskpart` takes an image on another one for detached.
+#[test]
+fn images_are_attached_and_detached_by_the_path_of_the_file() {
+    let directory = Path::new("/it's");
+    let image = Image::nested(directory, directory.join("a.vhdx")).unwrap();
+    let cases = [
+        (Request::Attach(&image), "Mount"),
+        (Request::Detach(&image), "Dismount"),
+    ];
+    for (request, verb) in cases {
+        let script = format!("{verb}-DiskImage -ImagePath '/it''s/a.vhdx' -StorageType VHDX");
+        assert_eq!(request.start(), Start::PowerShell(script));
+    }
+    assert!(Image::nested(directory, PathBuf::from("/other/a.vhdx")).is_err());
 }
 
 #[test]
@@ -82,9 +90,9 @@ fn failure_removes_the_images_for_tests_of_the_guard() {
     let failure = panic::catch_unwind(AssertUnwindSafe(|| {
         let unlisted = harness.create_unlisted("unlisted").unwrap();
         assert!(!is_listed(unlisted.path()));
-        // The fake refuses to attach it.
-        let path = unlisted.path().to_owned();
-        disks.borrow_mut().attached.push(path);
+        disks.borrow_mut().accepts_unlisted = true;
+        unlisted.attach().unwrap();
+        disks.borrow_mut().accepts_unlisted = false;
 
         let replaced = harness.create("replaced").unwrap();
         replaced.attach().unwrap();

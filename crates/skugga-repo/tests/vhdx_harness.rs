@@ -8,9 +8,8 @@ mod ledger;
 #[path = "common/links.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod links;
-#[path = "common/programs.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod programs;
+#[path = "vhdx_harness/start.rs"]
+mod start;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with the tests of the guard")]
 mod vhdx;
@@ -22,11 +21,11 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::{fs, mem, slice, thread};
 
-use ledger::{Ledger, Making, PLAIN};
-use programs::{Machine, Request};
+use ledger::{Ledger, PLAIN};
 use skugga_guard::MARKER;
 use skugga_guard::ledger::{Entry, FOLDERS, FileIdentity, NAME};
 use vhdx::Harness;
+use vhdx::programs::{Machine, Request};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -36,7 +35,10 @@ struct Disks {
     attached: Vec<PathBuf>,
     /// In this order.
     detached: Vec<PathBuf>,
+    failed: usize,
     detach_fails: bool,
+    /// Attaches also what is not in the ledger.
+    accepts_unlisted: bool,
 }
 
 impl Disks {
@@ -50,7 +52,7 @@ impl Disks {
                 fs::write(child.path(), "child").unwrap();
             }
             Request::Attach(image) => {
-                let listed = is_listed(image.path());
+                let listed = self.accepts_unlisted || is_listed(image.path());
                 assert!(listed, "attached before it was recorded");
                 self.attached.push(image.path().to_owned());
             }
@@ -68,7 +70,10 @@ impl Disks {
                 self.detached.push(self.attached.remove(index));
                 Ok(())
             }
-            _ => Err("detach fails".to_owned()),
+            _ => {
+                self.failed += 1;
+                Err("detach fails".to_owned())
+            }
         }
     }
 }
@@ -102,7 +107,9 @@ fn is_listed(image: &Path) -> bool {
 
 fn is_attached(harness: &Harness, path: &Path) -> bool {
     let path = path.to_str().unwrap().to_lowercase();
-    harness.attached().unwrap().to_lowercase().contains(&path)
+    let attached = harness.attached().unwrap();
+    println!("{attached}");
+    attached.to_lowercase().contains(&path)
 }
 
 /// Write-guard AC-13, for the real `diskpart` and for the one of this file.
@@ -224,17 +231,20 @@ fn next_start_removes_only_images_of_the_ledger() {
 }
 
 #[test]
-fn folder_that_others_can_change_is_refused() {
+fn only_an_attached_image_is_detached() {
     let directory = tempfile::tempdir().unwrap();
-    let image = leave_an_image(harness(directory.path(), &Rc::default()).unwrap());
-    let making = Making {
-        is_protected: |_| Ok(false),
-        ..PLAIN
-    };
-    let harness = Harness::new(directory.path(), making, Box::new(NoPrograms));
-    let error = harness.err().unwrap();
-    assert!(error.contains("others can change"), "{error}");
-    assert!(image.exists() && is_listed(&image));
+    let disks = Rc::<RefCell<Disks>>::default();
+    let harness = harness(directory.path(), &disks).unwrap();
+    // It would fail, but is not asked for.
+    drop(harness.create("never").unwrap());
+    let image = harness.create("twice").unwrap();
+    image.attach().unwrap();
+    image.detach().unwrap();
+    let path = image.path().to_owned();
+    drop(image);
+    assert_eq!(disks.borrow().detached, slice::from_ref(&path));
+    assert_eq!(disks.borrow().failed, 0);
+    assert!(!path.exists());
 }
 
 #[test]

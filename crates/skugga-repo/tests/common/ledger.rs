@@ -49,10 +49,7 @@ pub struct Ledger {
 impl Ledger {
     /// Waits for whoever has the ledger, but not longer than `limit`.
     pub fn open(directory: &Path, making: Making, limit: Duration) -> io::Result<Self> {
-        let mut options = File::options();
-        // Not truncated, which Windows may refuse while another process has the lock.
-        options.write(true).create(true).truncate(false);
-        let lock = options.open(directory.join("lock"))?;
+        let lock = open_lock(&directory.join("lock"))?;
         wait_for(&lock, limit)?;
         Ok(Self {
             directory: directory.to_owned(),
@@ -85,6 +82,31 @@ impl Ledger {
         (self.making.file)(&new)?.write_all(render(entries).as_bytes())?;
         fs::rename(&new, self.directory.join(NAME))
     }
+}
+
+/// Makes the file if there is none. Refuses a link, and changes nothing behind it.
+fn open_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    // Not truncated, which Windows may refuse while another process has the lock.
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        /// Opens a link itself.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+    }
+    // `std` cannot open a link itself on other systems, where only tests of the harness run.
+    if !cfg!(windows) && path.is_symlink() {
+        return Err(io::Error::other("the lock is a link"));
+    }
+    let lock = options.open(path)?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::Error::other("the lock is no file"));
+    }
+    Ok(lock)
 }
 
 fn wait_for(lock: &File, limit: Duration) -> io::Result<()> {

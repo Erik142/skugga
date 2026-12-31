@@ -5,8 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::programs::{Change, Letter, Machine, Request, VolumeName};
-use super::vhdx::Vhdx;
+use super::Vhdx;
+use super::image::AttachedDisk;
+use super::programs::{Change, Letter, Machine, Request, Start, VolumeName};
 
 /// Every kind of change that a test can ask for.
 #[derive(Debug, Clone, Copy)]
@@ -17,6 +18,22 @@ pub enum Kind<'a> {
     Mount(&'a Path),
     AssignLetter,
     RemoveLetter,
+}
+
+/// A change whose disk has just passed the check. It is started at once, or not at all. Only
+/// [`Disk`] makes one, so no test can ask for a change of anything else.
+#[derive(Debug)]
+pub struct Checked<'a>(Change<'a>);
+
+impl<'a> Checked<'a> {
+    fn new(change: Change<'a>, disk: &Disk) -> Result<Self, String> {
+        disk.expect_permitted()?;
+        Ok(Self(change))
+    }
+
+    pub fn start(&self) -> Start {
+        self.0.start()
+    }
 }
 
 /// The disk of an image that this test made and attached.
@@ -87,7 +104,7 @@ impl<'a> Disk<'a> {
     /// the letter leads to the volume, and the write guard accepts the disk.
     fn expect_permitted(&self) -> Result<(), String> {
         let machine = self.machine();
-        let number = machine.disk_of(self.vhdx.image())?;
+        let number = machine.disk_of(&self.vhdx.image)?;
         if number != self.number {
             let before = self.number;
             return Err(format!("the image was disk {before}, and is disk {number}"));
@@ -114,7 +131,7 @@ impl<'a> Disk<'a> {
     }
 
     fn start(&self, change: Change) -> Result<(), String> {
-        let checked = change.check(|| self.expect_permitted())?;
+        let checked = Checked::new(change, self)?;
         self.machine().change(checked).map(drop)
     }
 
@@ -122,13 +139,17 @@ impl<'a> Disk<'a> {
         if self.volume.borrow().is_some() {
             return Err("the disk is formatted already".to_owned());
         }
-        let image = self.vhdx.image();
-        let selected = selected_disk(&self.machine().run(Request::Selected(image))?)?;
+        let disk = AttachedDisk::new(&self.vhdx.image, self.number);
+        let selected = self.machine().run(Request::Selected(disk))?;
+        let selected = selected_disk(&selected).map_err(|error| {
+            let attached = self.machine().run(Request::List);
+            format!("{error}; attached: {attached:?}")
+        })?;
         if selected != self.number {
             let number = self.number;
             return Err(format!("disk {selected} is selected, not disk {number}"));
         }
-        self.start(Change::Format(image))?;
+        self.start(Change::Format(disk))?;
         self.volume.replace(Some(self.find_volume()?));
         Ok(())
     }

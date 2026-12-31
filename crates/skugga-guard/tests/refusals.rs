@@ -7,9 +7,6 @@ mod disk;
 #[path = "../../skugga-repo/tests/common/ledger.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod ledger;
-#[path = "../../skugga-repo/tests/common/programs.rs"]
-#[allow(dead_code, reason = "shared with the tests of the harness")]
-mod programs;
 #[path = "../../skugga-repo/tests/common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod vhdx;
@@ -20,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use disk::{content, restore, state};
 use skugga_guard::{AuthorisedDisk, Error, GuardRefused, Reason, authorize};
-use vhdx::{Harness, existing_disks};
+use vhdx::Harness;
+use vhdx::windows_disks::existing_disks;
 
 /// Of a decision (write-guard NFR-02).
 const LIMIT: Duration = Duration::from_secs(5);

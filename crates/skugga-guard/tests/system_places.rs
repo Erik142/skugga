@@ -5,18 +5,15 @@
 #[path = "../../skugga-repo/tests/common/ledger.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod ledger;
-#[path = "../../skugga-repo/tests/common/programs.rs"]
-#[allow(dead_code, reason = "shared with the tests of the harness")]
-mod programs;
 #[path = "../../skugga-repo/tests/common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod vhdx;
 
 use std::collections::BTreeSet;
 
-use programs::Query;
 use skugga_guard::{Answer, check, system_places};
 use vhdx::Harness;
+use vhdx::queries::Query;
 
 /// What PowerShell reports, line by line.
 fn ask(query: Query) -> Vec<String> {

@@ -9,7 +9,7 @@ const FOLDER: &str = "volume";
 impl Harness {
     /// Like [`Self::create`], with room for another image on its volume.
     pub fn create_large(&self, name: &str) -> Result<Vhdx<'_>, String> {
-        let vhdx = self.name_image(&self.directory, name)?;
+        let vhdx = self.name_image(name)?;
         self.machine.run(Request::CreateLarge(&vhdx.image))?;
         self.record(&vhdx)?;
         Ok(vhdx)
@@ -34,7 +34,7 @@ impl Harness {
     /// and writes it down in the ledger. It must be dropped before `outer`.
     pub fn create_inside<'a>(&'a self, name: &str, outer: &'a Vhdx) -> Result<Vhdx<'a>, String> {
         let folder = self.directory.join(FOLDER);
-        let inner = self.name_image(&folder, name)?;
+        let inner = self.vhdx(self.image_at(folder.join(file_name(name)?))?);
         self.expect_volume_of(outer, &folder)?;
         self.machine.run(Request::Create(&inner.image))?;
         self.record(&inner)?;
@@ -52,13 +52,13 @@ impl Harness {
         }
     }
 
-    /// The folder that an image of the ledger must lie in.
-    pub(super) fn folder_of(&self, image: &Path) -> PathBuf {
-        let nested = self.directory.join(FOLDER);
-        if image.parent() == Some(&nested) {
-            nested
+    /// Knows an image on another one by its folder.
+    pub(super) fn image_at(&self, path: PathBuf) -> Result<Image, String> {
+        let folder = self.directory.join(FOLDER);
+        if path.parent() == Some(&folder) {
+            Image::nested(&folder, path)
         } else {
-            self.directory.clone()
+            Image::new(&self.directory, path)
         }
     }
 }

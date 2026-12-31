@@ -8,9 +8,6 @@ mod disk;
 #[path = "../../skugga-repo/tests/common/ledger.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod ledger;
-#[path = "../../skugga-repo/tests/common/programs.rs"]
-#[allow(dead_code, reason = "shared with the tests of the harness")]
-mod programs;
 #[path = "../../skugga-repo/tests/common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod vhdx;

@@ -41,7 +41,11 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         "crates/skugga-repo/tests/common/programs.rs",
         Purpose::Harness,
     ),
-    ("crates/skugga-repo/tests/common/vhdx.rs", Purpose::Harness),
+    // Opens disks and volumes without any access.
+    (
+        "crates/skugga-repo/tests/common/windows_disks.rs",
+        Purpose::Read,
+    ),
     // The names of the volumes of a fake computer.
     ("crates/skugga-repo/tests/harness_changes.rs", Purpose::Read),
     (

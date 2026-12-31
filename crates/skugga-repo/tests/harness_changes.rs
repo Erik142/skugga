@@ -1,27 +1,26 @@
 //! The harness changes only disks that this test made and the write guard accepts (write-guard
 //! FR-15, BR-06). Except for the first test, a fake stands for the computer.
 
-#[path = "common/disks.rs"]
-mod disks;
 #[path = "harness_changes/fake.rs"]
 mod fake;
 #[path = "common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
-#[path = "common/programs.rs"]
-#[allow(dead_code, reason = "shared with other tests")]
-mod programs;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod vhdx;
 
+use std::fs::{self, File};
+use std::iter;
 use std::path::Path;
-use std::{fs, iter};
+use std::time::{Duration, SystemTime};
 
-use disks::{Disk, Kind, selected_disk};
 use fake::{Setup, State, list_of_disks, volume_of};
-use programs::{Change, Image, Letter, Query, Request, Start, VolumeName};
 use vhdx::Harness;
+use vhdx::disks::{Disk, Kind, selected_disk};
+use vhdx::image::{AttachedDisk, Image};
+use vhdx::programs::{Change, Letter, Request, Start, VolumeName, rest_of_pause};
+use vhdx::queries::Query;
 
 /// Every kind of change. A new one does not compile before it has a place here.
 fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
@@ -74,7 +73,7 @@ fn check_only_own_disks_are_changed(harness: &Harness, started: &dyn Fn() -> usi
 #[test]
 fn harness_changes_only_its_own_disks() {
     let harness = Harness::start().unwrap();
-    check_only_own_disks_are_changed(&harness, &programs::started);
+    check_only_own_disks_are_changed(&harness, &vhdx::programs::started);
 }
 
 #[test]
@@ -229,6 +228,14 @@ fn image_is_made_inside_only_on_the_volume_of_the_outer_one() {
     assert_eq!(path.parent(), Some(&*folder));
     let entries = ledger::read(folder.parent().unwrap()).unwrap();
     assert_eq!(entries.last().unwrap().path, path);
+    inner.attach().unwrap();
+    let inner_disk = Disk::of(&inner).unwrap();
+    setup.state.borrow_mut().marked = Some(&[5]);
+    let error = inner_disk.change(Kind::Format).unwrap_err();
+    assert!(error.contains("disk 5 is selected"), "{error}");
+    setup.state.borrow_mut().marked = None;
+    inner_disk.change(Kind::Format).unwrap();
+    assert_eq!(inner_disk.root().unwrap(), volume_of(7).root());
     drop(inner);
     assert!(!path.exists());
 }
@@ -261,15 +268,17 @@ fn changes_name_disks_and_volumes_only_by_their_objects() {
     let letter = Letter::all().next().unwrap();
     let mount_vol = |arguments: [&str; 2]| Start::MountVol(arguments.map(Into::into).into());
 
-    let selected = Request::Selected(&image).script();
-    assert_eq!(selected, [select.clone(), "list disk".to_owned()]);
+    let disk = AttachedDisk::new(&image, 5);
+    let script = |lines: &[&str]| Start::Diskpart(lines.iter().map(|&it| it.to_owned()).collect());
+    let selected = Request::Selected(disk).start();
+    assert_eq!(selected, script(&[&select, "list disk"]));
     let format = [
+        &*select,
         "create partition primary",
         "format fs=ntfs quick label=TEST",
     ];
-    let format = iter::once(select).chain(format.map(str::to_owned));
     let cases = [
-        (Change::Format(&image), Start::Diskpart(format.collect())),
+        (Change::Format(disk), script(&format)),
         (
             Change::Mount(&own, Path::new("/folder")),
             mount_vol(["/folder", root]),
@@ -280,6 +289,58 @@ fn changes_name_disks_and_volumes_only_by_their_objects() {
     for (change, expected) in cases {
         assert_eq!(change.start(), expected);
     }
+}
+
+/// The number of a disk is never what selects it, only what is expected.
+#[test]
+fn nested_image_is_formatted_only_through_its_file() {
+    let directory = Path::new("/it's");
+    let nested = Image::nested(directory, directory.join("a.vhdx")).unwrap();
+    let disk = AttachedDisk::new(&nested, 5);
+    let find = "$image = Get-DiskImage -ImagePath '/it''s/a.vhdx' -StorageType VHDX; \
+                $disk = @(if ($image.Attached) { $image | Get-Disk }); ";
+    let [selected, format] = [
+        Request::Selected(disk).start(),
+        Change::Format(disk).start(),
+    ]
+    .map(|start| match start {
+        Start::PowerShell(script) => script.strip_prefix(find).unwrap().to_owned(),
+        other => panic!("{other:?}"),
+    });
+    assert!(selected.starts_with("$disk | ForEach-Object { '* Disk {0}' -f $_.Number }"));
+    let (condition, change) = format.split_once("; $disk[0] | ").unwrap();
+    let refused = "if ($disk.Count -ne 1 -or $disk[0].Number -ne 5 \
+                   -or $disk[0].BusType -ne 'File Backed Virtual') { throw ";
+    assert!(condition.starts_with(refused), "{condition}");
+    assert_eq!(
+        change,
+        "Initialize-Disk -PartitionStyle MBR -PassThru -Confirm:$false \
+         | New-Partition -UseMaximumSize \
+         | Format-Volume -FileSystem NTFS -NewFileSystemLabel TEST -Confirm:$false"
+    );
+    // They would have to be escaped.
+    assert!(!selected.contains('"') && !format.contains('"'));
+}
+
+/// The time is kept in a file, because each test can be a process of its own.
+#[test]
+fn next_script_waits_only_for_the_rest_of_the_pause() {
+    let directory = tempfile::tempdir().unwrap();
+    let ended = directory.path().join("ended");
+    assert_eq!(rest_of_pause(&ended), Duration::ZERO, "no script before");
+    let file = File::create(&ended).unwrap();
+    let whole = Duration::from_secs(15);
+    let now = SystemTime::now();
+    let rest = |time| {
+        file.set_modified(time).unwrap();
+        rest_of_pause(&ended)
+    };
+    let part = rest(now - Duration::from_secs(5));
+    assert!(part <= Duration::from_secs(10), "{part:?}");
+    assert!(part > Duration::from_secs(5), "{part:?}");
+    assert_eq!(rest(now - whole), Duration::ZERO);
+    // The clock was set back.
+    assert_eq!(rest(now + Duration::from_secs(3600)), whole);
 }
 
 #[test]
@@ -312,6 +373,10 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
     for source in [
         include_str!("common/disks.rs"),
         include_str!("common/vhdx.rs"),
+        include_str!("common/nested.rs"),
+        include_str!("common/image.rs"),
+        include_str!("common/windows_disks.rs"),
+        include_str!("common/queries.rs"),
     ] {
         assert!(!source.contains("Command"));
     }
