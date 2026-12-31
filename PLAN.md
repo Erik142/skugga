@@ -2585,7 +2585,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_reads`
 - Gate: host [P]
 
-#### T-90 — Record failed writers in the manifest; list shows them and the computer          [ ] todo
+#### T-90 — Record failed writers in the manifest; list shows them and the computer          [x] done
 - Type: slice
 - Requirements: BR-02 (manifest), FR-23 (list); format-freeze FR-02, BR-04, BR-06 (order)
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track A
@@ -2885,3 +2885,5 @@ Push points (Q-L):
 - 2026-12-31: T-85 done (a627416), T-91 built (79647e3), MSVC build pending P1. Merged gate green.
 - 2026-12-31: P1 pushed (44d5b7d, run 53042370947). T-86 and T-87 done; T-87 goes with the next push.
 - 2026-12-31: P1 green, run 53042370947: AC-21 and the read-and-release test pass; 13 writers, none failed; snapshot after 8 to 9 s; reading a released device gives error 2; longest job about 7 min. T-91 and T-92 done.
+- 2027-01-01: T-89 and T-90 done. P2 run 53057646717: snapshot devices answer the dirty flag and the bitmap; two test bugs (4K physical sectors on 512 B disks, case of COMPUTERNAME), fixed, run 53058581626.
+- 2027-01-01: the 30-minute fuzz run of T-90 is still open (ran 10 minutes).
