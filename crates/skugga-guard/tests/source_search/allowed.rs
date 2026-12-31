@@ -52,6 +52,11 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ("crates/skugga-os/src/windows.rs", Purpose::Read),
     // Sends the control codes that the other files of its folder name.
     ("crates/skugga-os/src/windows/control.rs", Purpose::Read),
+    // Makes the file of a virtual disk for the harness. Attaches none.
+    (
+        "crates/skugga-os/src/windows/create_image.rs",
+        Purpose::Harness,
+    ),
     ("crates/skugga-os/src/windows/disk.rs", Purpose::Read),
     ("crates/skugga-os/src/windows/offline.rs", Purpose::Offline),
     ("crates/skugga-os/src/windows/volume.rs", Purpose::Read),

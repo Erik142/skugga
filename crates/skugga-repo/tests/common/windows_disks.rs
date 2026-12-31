@@ -78,7 +78,8 @@ pub fn existing_disks() -> Result<Vec<u32>, String> {
     Ok(existing)
 }
 
-fn open_disk(number: u32) -> io::Result<fs::File> {
+/// The handle can neither read nor write.
+pub fn open_disk(number: u32) -> io::Result<fs::File> {
     open(&format!(r"\\.\PhysicalDrive{number}"))
 }
 

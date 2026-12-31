@@ -14,7 +14,7 @@ use super::vhdx::image::Image;
 use super::vhdx::programs::{Letter, Machine, Request, Start, VolumeName};
 use super::vhdx::{Harness, Vhdx};
 
-/// The volume that the fake has on a disk.
+/// The first volume that the fake has on a disk. The number of a further one is 100 higher each.
 pub fn volume_of(disk: u32) -> VolumeName {
     let name = format!(r"\\?\Volume{{0a000000-0000-0000-0000-{disk:012}}}");
     VolumeName::parse(&name).unwrap()
@@ -78,7 +78,11 @@ impl Fake {
         self.note("format");
         let mut state = self.0.borrow_mut();
         let disk = state.disk_of(Path::new(image.unwrap()))?;
-        state.volumes.push((volume_of(disk), vec![disk]));
+        let known = state.volumes.iter().filter(|(_, on)| *on == [disk]);
+        let number = known
+            .zip(1..)
+            .fold(disk, |_, (_, index)| disk + 100 * index);
+        state.volumes.push((volume_of(number), vec![disk]));
         Ok(())
     }
 }
@@ -86,9 +90,9 @@ impl Fake {
 impl Machine for Fake {
     fn run(&self, request: Request) -> Result<String, String> {
         match request {
-            Request::Create(image) | Request::CreateLarge(image) => {
-                fs::write(image.path(), "").unwrap()
-            }
+            Request::Create(image)
+            | Request::CreateLarge(image)
+            | Request::CreateSized { image, .. } => fs::write(image.path(), "").unwrap(),
             Request::Attach(image) => self.0.borrow_mut().attach(image.path()),
             Request::Detach(image) => self.0.borrow_mut().detach(image.path()),
             Request::Selected(disk) => {
@@ -108,6 +112,7 @@ impl Machine for Fake {
         match change.start() {
             Start::Diskpart(script) => self.format(script[0].split('"').nth(1))?,
             Start::PowerShell(script) => self.format(script.split('\'').nth(1))?,
+            start @ Start::NewImage { .. } => panic!("{start:?}"),
             Start::MountVol(arguments) => {
                 let volume = arguments[1].to_str().and_then(VolumeName::parse);
                 self.note(volume.as_ref().map_or("remove", |_| "mount"));

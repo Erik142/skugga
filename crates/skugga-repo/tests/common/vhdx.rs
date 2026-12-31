@@ -17,6 +17,7 @@ pub mod image;
 mod nested;
 pub mod programs;
 pub mod queries;
+pub mod volumes;
 #[cfg(windows)]
 pub mod windows_disks;
 

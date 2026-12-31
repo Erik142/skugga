@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use super::disks::Checked;
 use super::image::{AttachedDisk, Image};
 use super::queries::Query;
+use super::volumes::NewVolume;
 #[cfg(windows)]
 use super::windows_disks;
 
@@ -71,6 +72,13 @@ pub enum Request<'a> {
     /// Makes an image of 1 GiB, which takes that much only once it is full. Its volume has room for
     /// another image, and for what Windows keeps for a snapshot, which is at least 320 MiB.
     CreateLarge(&'a Image),
+    /// Makes an image of any size and with logical sectors of 512 or 4096 bytes, which `diskpart`
+    /// cannot. It takes that much only once it is full.
+    CreateSized {
+        image: &'a Image,
+        gib: u32,
+        sector_size: u32,
+    },
     /// Makes an image that holds only the differences to another one. It is not attached.
     CreateChild {
         child: &'a Image,
@@ -89,6 +97,17 @@ impl Request<'_> {
         Start::Diskpart(match self {
             Request::Create(image) => vec![image.create(64)],
             Request::CreateLarge(image) => vec![image.create(1024)],
+            Request::CreateSized {
+                image,
+                gib,
+                sector_size,
+            } => {
+                return Start::NewImage {
+                    path: image.path().to_owned(),
+                    size: u64::from(gib) << 30,
+                    sector_size,
+                };
+            }
             Request::CreateChild { child, parent } => {
                 let (child, parent) = (child.path().display(), parent.path().display());
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]
@@ -106,6 +125,8 @@ impl Request<'_> {
 pub enum Change<'a> {
     /// Makes one partition of the whole disk, and formats that with NTFS.
     Format(AttachedDisk<'a>),
+    /// Makes a further partition, and formats that.
+    AddVolume(AttachedDisk<'a>, NewVolume),
     /// The folder is empty and becomes a mount point.
     Mount(&'a VolumeName, &'a Path),
     AssignLetter(&'a VolumeName, Letter),
@@ -116,6 +137,12 @@ pub enum Change<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start {
     Diskpart(Vec<String>),
+    /// No program, but a call that makes a file.
+    NewImage {
+        path: PathBuf,
+        size: u64,
+        sector_size: u32,
+    },
     /// `mountvol` with these arguments.
     MountVol(Vec<OsString>),
     PowerShell(String),
@@ -126,6 +153,7 @@ impl Change<'_> {
         let letter = |letter: &Letter| OsString::from(format!("{}:", letter.0));
         match self {
             Change::Format(disk) => disk.format(),
+            Change::AddVolume(disk, new) => disk.add_volume(*new),
             Change::Mount(volume, folder) => {
                 Start::MountVol(vec![folder.into(), volume.root().into()])
             }
@@ -199,6 +227,17 @@ impl Programs {
                 powershell(&self.system, &script, &log)
             }
             Start::Diskpart(script) => self.diskpart(&script),
+            #[cfg(windows)]
+            Start::NewImage {
+                path,
+                size,
+                sector_size,
+            } => match skugga_os::create_image(&path, size, sector_size) {
+                Ok(()) => Ok(String::new()),
+                Err(error) => Err(format!("{}: {error}", path.display())),
+            },
+            #[cfg(not(windows))]
+            Start::NewImage { .. } => Err("only Windows makes such an image".to_owned()),
             Start::MountVol(arguments) => {
                 let mut command = Command::new(self.system.join("mountvol.exe"));
                 command.args(arguments);

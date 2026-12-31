@@ -3,6 +3,7 @@
 
 mod computer;
 mod control;
+mod create_image;
 pub mod disk;
 mod folder;
 pub mod offline;
@@ -32,6 +33,7 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 use windows_sys::core::{BOOL, PCWSTR};
 
 pub use computer::{computer_name, is_administrator};
+pub use create_image::create_image;
 pub use folder::program_data;
 pub use places::{page_files, system_partition, windows_folder};
 pub use security::{create_admin_file, create_admin_folder, rights};

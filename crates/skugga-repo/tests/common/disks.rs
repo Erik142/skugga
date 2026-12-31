@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::Vhdx;
 use super::image::AttachedDisk;
 use super::programs::{Change, Letter, Machine, Request, Start, VolumeName};
+use super::volumes::NewVolume;
 
 /// Every kind of change that a test can ask for.
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +19,9 @@ pub enum Kind<'a> {
     Mount(&'a Path),
     AssignLetter,
     RemoveLetter,
+    /// Makes a partition in the free space of the disk, and formats that. All other kinds are about
+    /// the volume that was made first.
+    AddVolume(NewVolume),
 }
 
 /// A change whose disk has just passed the check. It is started at once, or not at all. Only
@@ -40,8 +44,9 @@ impl<'a> Checked<'a> {
 pub struct Disk<'a> {
     vhdx: &'a Vhdx<'a>,
     number: u32,
-    /// Known once the disk is formatted.
-    volume: RefCell<Option<VolumeName>>,
+    /// Those that were made here, in this order.
+    volumes: RefCell<Vec<VolumeName>>,
+    /// Of the first volume.
     letter: Cell<Option<Letter>>,
 }
 
@@ -50,7 +55,7 @@ impl<'a> Disk<'a> {
         Ok(Self {
             vhdx,
             number: vhdx.disk_number()?,
-            volume: RefCell::default(),
+            volumes: RefCell::default(),
             letter: Cell::default(),
         })
     }
@@ -63,12 +68,18 @@ impl<'a> Disk<'a> {
             Kind::Mount(folder) => self.mount(folder),
             Kind::AssignLetter => self.assign_letter(),
             Kind::RemoveLetter => self.remove_letter(),
+            Kind::AddVolume(new) => self.add_volume(new),
         }
     }
 
-    /// The root folder of the volume, by its GUID.
+    /// The root folder of the volume that was made first, by its GUID.
     pub fn root(&self) -> Result<PathBuf, String> {
         self.volume().map(|volume| volume.root())
+    }
+
+    /// Those of all volumes, in the order in which they were made.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.volumes.borrow().iter().map(VolumeName::root).collect()
     }
 
     /// The root folder of the volume, by its letter, which was checked to lead there still.
@@ -96,12 +107,12 @@ impl<'a> Disk<'a> {
     }
 
     fn volume(&self) -> Result<VolumeName, String> {
-        let volume = self.volume.borrow().clone();
+        let volume = self.volumes.borrow().first().cloned();
         volume.ok_or_else(|| "the disk is not formatted".to_owned())
     }
 
-    /// Whether the image is still attached as the same disk, the volume lies on that disk alone,
-    /// the letter leads to the volume, and the write guard accepts the disk.
+    /// Whether the image is still attached as the same disk, every volume lies on that disk alone,
+    /// the letter leads to its volume, and the write guard accepts the disk.
     fn expect_permitted(&self) -> Result<(), String> {
         let machine = self.machine();
         let number = machine.disk_of(&self.vhdx.image)?;
@@ -109,8 +120,11 @@ impl<'a> Disk<'a> {
             let before = self.number;
             return Err(format!("the image was disk {before}, and is disk {number}"));
         }
-        if let Some(volume) = &*self.volume.borrow() {
+        for volume in &*self.volumes.borrow() {
             self.expect_own(volume)?;
+        }
+        if let Some(letter) = self.letter.get() {
+            self.expect_volume_at(&letter.root(), &self.volume()?)?;
         }
         // Last, so that nothing is asked between it and the change.
         machine.check(number)
@@ -124,10 +138,7 @@ impl<'a> Disk<'a> {
                 "{volume:?} is on {disks:?}, not only on disk {number}"
             ));
         }
-        match self.letter.get() {
-            Some(letter) => self.expect_volume_at(&letter.root(), volume),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     fn start(&self, change: Change) -> Result<(), String> {
@@ -136,7 +147,7 @@ impl<'a> Disk<'a> {
     }
 
     fn format(&self) -> Result<(), String> {
-        if self.volume.borrow().is_some() {
+        if !self.volumes.borrow().is_empty() {
             return Err("the disk is formatted already".to_owned());
         }
         let disk = AttachedDisk::new(&self.vhdx.image, self.number);
@@ -150,24 +161,38 @@ impl<'a> Disk<'a> {
             return Err(format!("disk {selected} is selected, not disk {number}"));
         }
         self.start(Change::Format(disk))?;
-        self.volume.replace(Some(self.find_volume()?));
+        self.remember_volume()
+    }
+
+    fn add_volume(&self, new: NewVolume) -> Result<(), String> {
+        let disk = AttachedDisk::new(&self.vhdx.image, self.number);
+        self.start(Change::AddVolume(disk, new))?;
+        self.remember_volume()
+    }
+
+    fn remember_volume(&self) -> Result<(), String> {
+        let volume = self.find_volume()?;
+        self.volumes.borrow_mut().push(volume);
         Ok(())
     }
 
-    /// The only volume that lies on this disk, and on no other.
+    /// The only volume that lies on this disk and on no other, and is not known yet.
     fn find_volume(&self) -> Result<VolumeName, String> {
         let names = self.machine().volumes()?;
         let volumes = names
             .lines()
             .filter_map(|line| VolumeName::parse(line.trim()));
         // Windows does not name the disks of every volume, such as an empty drive for CDs.
-        let is_here = |volume: &VolumeName| {
+        let is_new_here = |volume: &VolumeName| {
+            let is_known = self.volumes.borrow().contains(volume);
             let disks = self.machine().disks_with(volume);
-            disks.is_ok_and(|disks| disks == [self.number])
+            !is_known && disks.is_ok_and(|disks| disks == [self.number])
         };
-        match &volumes.filter(is_here).collect::<Vec<_>>()[..] {
+        match &volumes.filter(is_new_here).collect::<Vec<_>>()[..] {
             [volume] => Ok(volume.clone()),
-            found => Err(format!("one volume was expected, not {found:?}: {names}")),
+            found => Err(format!(
+                "one new volume was expected, not {found:?}: {names}"
+            )),
         }
     }
 

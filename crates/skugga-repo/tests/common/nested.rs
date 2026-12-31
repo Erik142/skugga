@@ -15,6 +15,19 @@ impl Harness {
         Ok(vhdx)
     }
 
+    /// Like [`Self::create`], with another size, and with logical sectors of 512 or 4096 bytes.
+    pub fn create_sized(&self, name: &str, gib: u32, sector_size: u32) -> Result<Vhdx<'_>, String> {
+        let vhdx = self.name_image(name)?;
+        let image = &vhdx.image;
+        self.machine.run(Request::CreateSized {
+            image,
+            gib,
+            sector_size,
+        })?;
+        self.record(&vhdx)?;
+        Ok(vhdx)
+    }
+
     /// An empty folder, for the volume of [`Self::create_large`]. It stays after the test, but no
     /// longer leads to a volume then.
     pub fn folder_for_volume(&self) -> Result<PathBuf, String> {

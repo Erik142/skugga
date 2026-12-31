@@ -9,6 +9,8 @@ mod ledger;
 #[path = "common/vhdx.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod vhdx;
+#[path = "harness_changes/volumes.rs"]
+mod volumes;
 
 use std::fs::{self, File};
 use std::iter;
@@ -21,6 +23,14 @@ use vhdx::disks::{Disk, Kind, selected_disk};
 use vhdx::image::{AttachedDisk, Image};
 use vhdx::programs::{Change, Letter, Request, Start, VolumeName, rest_of_pause};
 use vhdx::queries::Query;
+use vhdx::volumes::{FileSystem, NewVolume};
+
+const fn ntfs(mib: Option<u32>, cluster_size: u32) -> NewVolume {
+    NewVolume {
+        mib,
+        file_system: FileSystem::Ntfs { cluster_size },
+    }
+}
 
 /// Every kind of change. A new one does not compile before it has a place here.
 fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
@@ -28,7 +38,8 @@ fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
         Kind::Format => Some(Kind::Mount(folder)),
         Kind::Mount(_) => Some(Kind::AssignLetter),
         Kind::AssignLetter => Some(Kind::RemoveLetter),
-        Kind::RemoveLetter => None,
+        Kind::RemoveLetter => Some(Kind::AddVolume(ntfs(None, 4096))),
+        Kind::AddVolume(_) => None,
     })
 }
 
@@ -128,6 +139,7 @@ fn guard_is_asked_right_before_each_change() {
             Kind::Format => &["check 5", "selected", "check 5", "format", "volumes"],
             Kind::Mount(_) | Kind::AssignLetter => &["check 5", "check 5", "mount"],
             Kind::RemoveLetter => &["check 5", "check 5", "remove"],
+            Kind::AddVolume(_) => &["check 5", "check 5", "format", "volumes"],
         };
         assert_eq!(setup.take_events(), expected, "{kind:?}");
     }
@@ -344,6 +356,7 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
         include_str!("common/vhdx.rs"),
         include_str!("common/nested.rs"),
         include_str!("common/image.rs"),
+        include_str!("common/volumes.rs"),
         include_str!("common/windows_disks.rs"),
         include_str!("common/queries.rs"),
     ] {

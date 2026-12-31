@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::programs::Start;
+use super::volumes::NewVolume;
 
 /// The path of a disk image that lies directly in a directory of the harness, and cannot end the
 /// quotes or the line of a script.
@@ -109,20 +110,41 @@ impl<'a> AttachedDisk<'a> {
                 "format fs=ntfs quick label=TEST".to_owned(),
             ]);
         }
-        let (find, number) = (self.find(), self.number);
+        let find = self.find_expected();
         Start::PowerShell(format!(
-            "{find}if ($disk.Count -ne 1 -or $disk[0].Number -ne {number} \
-             -or $disk[0].BusType -ne 'File Backed Virtual') {{ \
-             throw ('disk {number} was expected, not: ' + ($disk | Out-String)) }}; \
-             $disk[0] | Initialize-Disk -PartitionStyle MBR -PassThru -Confirm:$false \
+            "{find}$disk[0] | Initialize-Disk -PartitionStyle MBR -PassThru -Confirm:$false \
              | New-Partition -UseMaximumSize \
              | Format-Volume -FileSystem NTFS -NewFileSystemLabel TEST -Confirm:$false"
         ))
     }
 
-    /// For a nested image, whose disk `diskpart` does not find, although it opens the file and
-    /// Windows has attached it (seen in version 10.0.26100.1150). An image that is not attached
-    /// has no number, and without one `Get-Disk` would return every disk.
+    /// Adds a partition with a file system. An empty disk becomes one with a GPT first, on which
+    /// Windows also makes its reserved partition. Stops at the first step that fails, so only the
+    /// partition that was just made is formatted. Unlike `diskpart`, this needs no pause.
+    pub(super) fn add_volume(self, new: NewVolume) -> Start {
+        let (find, size) = (self.find_expected(), new.size());
+        let file_system = new.file_system.arguments();
+        Start::PowerShell(format!(
+            "{find}$target = $disk[0]; if ($target.PartitionStyle -eq 'RAW') {{ \
+             $target = $target | Initialize-Disk -PartitionStyle GPT -PassThru -Confirm:$false }}; \
+             $target | New-Partition {size} \
+             | Format-Volume {file_system} -NewFileSystemLabel TEST -Confirm:$false"
+        ))
+    }
+
+    /// Finds the disk, and stops unless it is the one that was checked.
+    fn find_expected(self) -> String {
+        let (find, number) = (self.find(), self.number);
+        format!(
+            "{find}if ($disk.Count -ne 1 -or $disk[0].Number -ne {number} \
+             -or $disk[0].BusType -ne 'File Backed Virtual') {{ \
+             throw ('disk {number} was expected, not: ' + ($disk | Out-String)) }}; "
+        )
+    }
+
+    /// The only way for a nested image, whose disk `diskpart` does not find, although it opens the
+    /// file and Windows has attached it (seen in version 10.0.26100.1150). An image that is not
+    /// attached has no number, and without one `Get-Disk` would return every disk.
     fn find(self) -> String {
         let get = self.image.disk_image("Get");
         format!("$image = {get}; $disk = @(if ($image.Attached) {{ $image | Get-Disk }}); ")
