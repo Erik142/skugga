@@ -28,8 +28,8 @@ use windows_sys::Win32::System::Ioctl::{
 /// A snapshot that is still there after this time was not released.
 const RELEASE_LIMIT: Duration = Duration::from_secs(60);
 
-/// The larger of the two images that the harness makes, so that the volume has room for what
-/// Windows keeps for a snapshot.
+/// Large enough for what Windows keeps for a snapshot. Without that room, Windows could put it on
+/// another volume, which is one of the runner's own.
 fn attached(harness: &Harness) -> Vhdx<'_> {
     let vhdx = harness.create_large("snapshot").unwrap();
     vhdx.attach().unwrap();

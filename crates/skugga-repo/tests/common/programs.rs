@@ -68,8 +68,8 @@ impl Letter {
 pub enum Request<'a> {
     /// Makes an image of 64 MiB, which is not attached.
     Create(&'a Image),
-    /// Makes an image of 256 MiB. One of 64 MiB fits on its volume, although it grows in steps of
-    /// 32 MiB.
+    /// Makes an image of 1 GiB, which takes that much only once it is full. Its volume has room for
+    /// another image, and for what Windows keeps for a snapshot, which is at least 320 MiB.
     CreateLarge(&'a Image),
     /// Makes an image that holds only the differences to another one. It is not attached.
     CreateChild {
@@ -88,7 +88,7 @@ impl Request<'_> {
     pub fn start(self) -> Start {
         Start::Diskpart(match self {
             Request::Create(image) => vec![image.create(64)],
-            Request::CreateLarge(image) => vec![image.create(256)],
+            Request::CreateLarge(image) => vec![image.create(1024)],
             Request::CreateChild { child, parent } => {
                 let (child, parent) = (child.path().display(), parent.path().display());
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]

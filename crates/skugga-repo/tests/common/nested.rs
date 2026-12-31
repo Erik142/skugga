@@ -7,7 +7,7 @@ use super::*;
 const FOLDER: &str = "volume";
 
 impl Harness {
-    /// Like [`Self::create`], with room for another image on its volume.
+    /// Like [`Self::create`], with room for another image or a snapshot on its volume.
     pub fn create_large(&self, name: &str) -> Result<Vhdx<'_>, String> {
         let vhdx = self.name_image(name)?;
         self.machine.run(Request::CreateLarge(&vhdx.image))?;

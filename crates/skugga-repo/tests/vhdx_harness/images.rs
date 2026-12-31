@@ -23,7 +23,7 @@ fn scripts_name_a_disk_only_by_its_image() {
     let parent = Image::new(directory.path(), other.clone()).unwrap();
     let file = format!("vdisk file=\"{}\"", path.display());
     let create = format!("create {file} maximum=64 type=expandable");
-    let create_large = format!("create {file} maximum=256 type=expandable");
+    let create_large = format!("create {file} maximum=1024 type=expandable");
     let create_child = format!("create {file} parent=\"{}\"", other.display());
     let child = Request::CreateChild {
         child: &image,
