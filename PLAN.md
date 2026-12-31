@@ -2541,7 +2541,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_plan`
 - Gate: host [P]
 
-#### T-87 — Used clusters from the volume bitmap, with doubt          [ ] todo
+#### T-87 — Used clusters from the volume bitmap, with doubt          [x] done
 - Type: slice
 - Requirements: FR-15, FR-16, FR-17, FR-18, BR-04, NFR-01
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track A
@@ -2616,7 +2616,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS; compiled first at P1
 - Gate: host (build) + [R] at P1    Risk/notes: no C++ compile check on the Mac.
 
-#### T-92 — First real snapshot on the runner          [ ] todo
+#### T-92 — First real snapshot on the runner          [ ] built, runner pending
 - Type: skeleton
 - Requirements: FR-08, FR-09, FR-10
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2883,3 +2883,4 @@ Push points (Q-L):
 - 2026-12-31: plan created, T-85 to T-106, all todo.
 - 2026-12-31: Gate B passed, user approved Q-K, Q-L and the default answers to Q-N to Q-Q. Q-M (mingw-w64) not asked, not installed.
 - 2026-12-31: T-85 done (a627416), T-91 built (79647e3), MSVC build pending P1. Merged gate green.
+- 2026-12-31: P1 pushed (44d5b7d, run 53042370947). T-86 and T-87 done; T-87 goes with the next push.
