@@ -56,7 +56,7 @@ impl Deadline {
     }
 
     /// `asked` is what the query is about.
-    pub(crate) fn query<A: Send + Sync + 'static, T: Send + 'static>(
+    pub(crate) fn query<A: Send + Sync + ?Sized + 'static, T: Send + 'static>(
         &self,
         asked: &Arc<A>,
         query: impl FnOnce(&A) -> io::Result<T> + Send + 'static,
@@ -71,16 +71,19 @@ impl Deadline {
 
 /// Asks in the order in which the decision looks at the answers, so that it names the query that
 /// used up the time. The places are not facts about the disk, and stay unknown here.
-pub(crate) fn collect<D: Disk>(disk: D, requested: u32, deadline: &Deadline) -> Facts {
-    let disk = Arc::new(disk);
-    let number = deadline.query(&disk, D::number);
-    let description = deadline.query(&disk, D::description);
-    let geometry = deadline.query(&disk, D::geometry);
-    let size = deadline.query(&disk, D::size);
-    let sector_size = deadline.query(&disk, D::sector_size);
-    let disk_guid = deadline.query(&disk, D::guid);
-    let backing_files = backing_files(&disk, deadline);
-    let ledger = deadline.query(&disk, |disk| Ok(in_one_form(disk.ledger())));
+pub(crate) fn collect<D: Disk + ?Sized>(
+    disk: &Arc<D>,
+    requested: u32,
+    deadline: &Deadline,
+) -> Facts {
+    let number = deadline.query(disk, D::number);
+    let description = deadline.query(disk, D::description);
+    let geometry = deadline.query(disk, D::geometry);
+    let size = deadline.query(disk, D::size);
+    let sector_size = deadline.query(disk, D::sector_size);
+    let disk_guid = deadline.query(disk, D::guid);
+    let backing_files = backing_files(disk, deadline);
+    let ledger = deadline.query(disk, |disk| Ok(in_one_form(disk.ledger())));
     let described = description.as_ref().map_err(|why| *why);
     Facts {
         disk: DiskFacts {
@@ -113,7 +116,7 @@ const UNKNOWN_PLACES: Places = Places {
 };
 
 /// Windows also names the parents of a differencing disk. They only show that it is one.
-fn backing_files<D: Disk>(disk: &Arc<D>, deadline: &Deadline) -> Answer<Vec<BackingFile>> {
+fn backing_files<D: Disk + ?Sized>(disk: &Arc<D>, deadline: &Deadline) -> Answer<Vec<BackingFile>> {
     let images = deadline.query(disk, D::backing_images)?;
     let ancestors = images.iter().map(|image| image.ancestors).max();
     let own = images

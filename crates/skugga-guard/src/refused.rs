@@ -1,6 +1,7 @@
 use crate::facts::NoAnswer;
 
-/// The disk was not written, and nothing about it was changed.
+/// The disk was not written. Nothing else about it was changed either, unless the refusal came
+/// after an authorised disk was taken offline.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("disk {disk} may not be written: {reason}")]
 pub struct GuardRefused {
@@ -32,7 +33,7 @@ pub enum Reason {
     Marker,
     #[error("it was not confirmed by its serial number, or by size and model if it has none")]
     NotConfirmed,
-    #[error("it is not the disk that was confirmed")]
+    #[error("it is not the disk that was examined or confirmed before")]
     IdentityChanged,
 }
 

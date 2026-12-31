@@ -28,14 +28,12 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ("crates/skugga-guard/src/places.rs", Purpose::Read),
     ("crates/skugga-guard/src/places/tests.rs", Purpose::Read),
     ("crates/skugga-guard/src/repository/tests.rs", Purpose::Read),
-    // Opens disks and volumes without any access.
+    // Opens disks and volumes without any access, and for writing only a disk that has passed.
     ("crates/skugga-guard/src/windows.rs", Purpose::Guard),
-    // Also reads disks, to show that they are unchanged.
-    (
-        "crates/skugga-guard/tests/refusals.rs",
-        Purpose::RefusalTest,
-    ),
-    // Queries, and the sparse flag of a file that the caller opened.
+    // Reads disks, to show what is on them.
+    ("crates/skugga-guard/tests/common/disk.rs", Purpose::Read),
+    // Queries, and two changes on a handle that the caller opened: the sparse flag of a file, and
+    // taking a disk offline.
     ("crates/skugga-os/src/windows.rs", Purpose::Read),
     ("crates/skugga-os/src/windows/disk.rs", Purpose::Read),
     ("crates/skugga-os/src/windows/volume.rs", Purpose::Read),

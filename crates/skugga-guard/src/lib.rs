@@ -24,8 +24,7 @@ mod repository;
 mod windows;
 
 #[cfg(windows)]
-pub use authorize::{Error, authorize, check};
-pub use decide::Grant;
+pub use authorize::{AuthorisedDisk, Error, authorize, check};
 pub use facts::{
     Answer, BackingFile, BusType, Confirmed, DiskFacts, Facts, Identity, NoAnswer, Places, Typed,
 };

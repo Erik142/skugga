@@ -54,7 +54,7 @@ impl Disk for Fake {
 }
 
 fn facts(disk: Fake) -> Facts {
-    collect(disk, 7, &Deadline::start())
+    collect(&Arc::new(disk), 7, &Deadline::start())
 }
 
 fn image(path: PathBuf, ancestors: u32) -> BackingImage {

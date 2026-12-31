@@ -1,5 +1,5 @@
-//! What a disk says about itself. All of it can be asked on a handle without any access, and
-//! nothing here changes a disk.
+//! What a disk says about itself, which can be asked on a handle without any access. Only
+//! [`take_offline`] changes something.
 
 use std::fs::File;
 use std::io;
@@ -17,13 +17,14 @@ use windows_sys::Win32::Storage::Vhd::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DISK_GEOMETRY, DISK_GEOMETRY_EX, DRIVE_LAYOUT_INFORMATION_EX, GET_DISK_ATTRIBUTES,
-    IOCTL_DISK_GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+    DISK_ATTRIBUTE_OFFLINE, DISK_GEOMETRY, DISK_GEOMETRY_EX, DRIVE_LAYOUT_INFORMATION_EX,
+    GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DISK_ATTRIBUTES, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
     IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_PARTITION_INFO_EX,
-    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX,
-    PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, PARTITION_STYLE_RAW,
-    STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
-    STORAGE_PROPERTY_ID, StorageAccessAlignmentProperty, StorageDeviceProperty,
+    IOCTL_DISK_SET_DISK_ATTRIBUTES, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
+    PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, PARTITION_STYLE_RAW,
+    SET_DISK_ATTRIBUTES, STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_ID, StorageAccessAlignmentProperty,
+    StorageDeviceProperty,
 };
 use windows_sys::core::PCWSTR;
 
@@ -95,6 +96,35 @@ pub fn attributes(disk: &File) -> io::Result<u64> {
     let at = offset_of!(GET_DISK_ATTRIBUTES, Attributes);
     answer.bytes(at).map(u64::from_ne_bytes)
 }
+
+/// Dismounts the volumes of the disk, and keeps Windows from using them until the disk is brought
+/// online, also after a restart. Needs a handle that can read and write.
+pub fn take_offline(disk: &File) -> io::Result<()> {
+    request(disk, IOCTL_DISK_SET_DISK_ATTRIBUTES, &offline_request()?)?;
+    if attributes(disk)? & DISK_ATTRIBUTE_OFFLINE == 0 {
+        return Err(io::Error::other("the disk is still online"));
+    }
+    Ok(())
+}
+
+/// A `SET_DISK_ATTRIBUTES` that changes nothing but the offline flag.
+fn offline_request() -> io::Result<[u32; SET_ATTRIBUTES_WORDS]> {
+    let size = u32::try_from(size_of::<SET_DISK_ATTRIBUTES>()).map_err(io::Error::other)?;
+    let offline = u32::try_from(DISK_ATTRIBUTE_OFFLINE).map_err(io::Error::other)?;
+    let mut request = [0; SET_ATTRIBUTES_WORDS];
+    for (at, value) in [
+        (offset_of!(SET_DISK_ATTRIBUTES, Version), size),
+        (offset_of!(SET_DISK_ATTRIBUTES, Persist), 1),
+        // The lower half of each.
+        (offset_of!(SET_DISK_ATTRIBUTES, Attributes), offline),
+        (offset_of!(SET_DISK_ATTRIBUTES, AttributesMask), offline),
+    ] {
+        request[at / size_of::<u32>()] = value;
+    }
+    Ok(request)
+}
+
+const SET_ATTRIBUTES_WORDS: usize = size_of::<SET_DISK_ATTRIBUTES>() / size_of::<u32>();
 
 /// The files that hold the content of a virtual disk. There are none if it is no virtual disk.
 pub fn backing_images(disk: &File) -> io::Result<Vec<BackingImage>> {
@@ -176,7 +206,7 @@ fn property(disk: &File, id: STORAGE_PROPERTY_ID) -> io::Result<Answer> {
     )
 }
 
-/// Private, so that only the requests of this file can be sent. None of them changes a disk.
+/// Private, so that only the requests of this file can be sent.
 fn request(disk: &File, code: u32, input: &[u32]) -> io::Result<Answer> {
     // Aligned for every structure that is asked for, and large enough for a GPT of usual size.
     let mut buffer = vec![0_u64; 4096];
@@ -293,6 +323,13 @@ mod tests {
         bytes[field..field + 4].fill(0);
         expected.serial_number = None;
         assert_eq!(read_description(&Answer(bytes)).unwrap(), expected);
+    }
+
+    #[test]
+    fn offline_request_changes_only_the_offline_flag() {
+        // Version, persist, attributes, mask of attributes, reserved.
+        let expected = [40, 1, 1, 0, 1, 0, 0, 0, 0, 0];
+        assert_eq!(offline_request().unwrap(), expected);
     }
 
     #[test]

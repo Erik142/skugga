@@ -6,18 +6,11 @@ use crate::facts::{
 use crate::ledger::Entry;
 use crate::refused::{GuardRefused, Place, Query, Reason};
 
-/// Says that one disk may be written. Only the decision makes one:
-///
-/// ```compile_fail,E0451
-/// fn forge(identity: skugga_guard::Identity) -> skugga_guard::Grant {
-///     skugga_guard::Grant { disk: 0, identity }
-/// }
-/// ```
-///
-/// It is as true as the facts were, and is no access to the disk.
+/// Says that one disk may be written. It is as true as the facts were, and is no access to the
+/// disk.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
-pub struct Grant {
+pub(crate) struct Grant {
     disk: u32,
     identity: Identity,
 }
@@ -30,6 +23,17 @@ impl Grant {
     /// The disk that was examined. Another identity later means another disk.
     pub const fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Refuses the disk unless new answers about it are complete, and give the same identity.
+    pub fn expect_same(&self, disk: &DiskFacts) -> Result<(), GuardRefused> {
+        let reason = match Known::from_answers(disk) {
+            Ok(known) if known.identity == self.identity => return Ok(()),
+            Ok(_) => Reason::IdentityChanged,
+            Err(reason) => reason,
+        };
+        let disk = self.disk;
+        Err(GuardRefused { disk, reason })
     }
 }
 
@@ -48,7 +52,7 @@ enum Build {
 }
 
 /// Decides whether the disk may be written, and otherwise names the first condition that failed.
-pub fn decide(facts: &Facts) -> Result<Grant, GuardRefused> {
+pub(crate) fn decide(facts: &Facts) -> Result<Grant, GuardRefused> {
     decide_for(Build::VirtualDisksOnly, facts)
 }
 

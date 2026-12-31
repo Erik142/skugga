@@ -23,7 +23,9 @@ mod vhdx;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use skugga_guard::{Error, Grant, Operation, Place, Reason, RepositoryPlace, authorize, check};
+use skugga_guard::{
+    AuthorisedDisk, Error, Operation, Place, Reason, RepositoryPlace, authorize, check,
+};
 use skugga_repo::Repository;
 
 use common::fixture::{back_up, create, files, noise_chunks};
@@ -50,7 +52,7 @@ fn new_repository(path: &Path) -> Id {
 }
 
 /// Asks for a disk, for an operation that uses the repository with this path and id.
-fn request(disk: u32, path: &Path, id: Id) -> Result<Grant, Error> {
+fn request(disk: u32, path: &Path, id: Id) -> Result<AuthorisedDisk, Error> {
     let path = path.to_owned();
     let place = RepositoryPlace { path, id, read_id };
     authorize(disk, &Operation::new(place))
@@ -70,7 +72,7 @@ fn assert_refused(disk: u32, path: &Path, id: Id) {
 
 fn assert_authorised(disk: u32, path: &Path, id: Id) {
     match request(disk, path, id) {
-        Ok(grant) => assert_eq!(grant.disk(), disk),
+        Ok(authorised) => assert_eq!(authorised.number(), disk),
         Err(error) => panic!("{}: {error}", path.display()),
     }
 }

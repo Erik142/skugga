@@ -1,23 +1,35 @@
 //! The disks and volumes of this computer. This is the only file of the program that opens one.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
 use skugga_os::{BackingImage, DiskDescription, DiskGeometry, disk};
 
+use crate::authorize::WritableDisk;
 use crate::collect::Disk;
 use crate::ledger::{self, Entry};
 use crate::places::{Computer, VolumeName};
 
-/// A disk that was opened without any access. Its handle can neither read nor write.
 pub(crate) struct OpenDisk(File);
 
 impl OpenDisk {
+    /// Without any access. The handle can neither read nor write.
     pub(crate) fn new(number: u32) -> io::Result<Self> {
-        open(&format!(r"\\.\PhysicalDrive{number}")).map(Self)
+        open(&disk_path(number)).map(Self)
     }
+
+    /// Only for a disk that has passed the decision. Taking it offline needs both kinds of access.
+    pub(crate) fn for_writing(number: u32) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        let opened = options.read(true).write(true).open(disk_path(number));
+        opened.map(Self)
+    }
+}
+
+fn disk_path(number: u32) -> String {
+    format!(r"\\.\PhysicalDrive{number}")
 }
 
 /// Without any access, so nothing can be read or changed.
@@ -77,6 +89,19 @@ impl Disk for OpenDisk {
     }
 }
 
+impl WritableDisk for OpenDisk {
+    fn take_offline(&self) -> io::Result<()> {
+        disk::take_offline(&self.0)
+    }
+
+    fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+        let mut disk = &self.0;
+        disk.seek(SeekFrom::Start(offset))?;
+        disk.write_all(data)
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct ThisComputer;
 
 impl Computer for ThisComputer {

@@ -1,7 +1,9 @@
-//! Disks that the guard refuses, on the real Windows of a runner. No test here asks for write
-//! access to a disk, and each needs the harness, which refuses every other computer.
+//! Disks that the guard refuses, on the real Windows of a runner. No test here writes to a disk,
+//! and each needs the harness, which refuses every other computer.
 #![cfg(windows)]
 
+#[path = "common/disk.rs"]
+mod disk;
 #[path = "../../skugga-repo/tests/common/ledger.rs"]
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod ledger;
@@ -12,26 +14,19 @@ mod programs;
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod vhdx;
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::fs::{OpenOptionsExt, symlink_file};
+use std::fs;
+use std::os::windows::fs::symlink_file;
 use std::time::{Duration, Instant};
-use std::{env, io};
 
-use skugga_guard::{Error, Grant, GuardRefused, Operation, Reason, RepositoryPlace, authorize};
+use disk::{content, restore, state};
+use skugga_guard::{AuthorisedDisk, Error, GuardRefused, Reason, authorize};
 use vhdx::{Harness, existing_disks};
 
 /// Of a decision (write-guard NFR-02).
 const LIMIT: Duration = Duration::from_secs(5);
-const MIB: u64 = 1 << 20;
 
-/// For a repository on a disk that the runner had before the test.
-fn request(disk: u32) -> Result<Grant, Error> {
-    let operation = Operation::new(RepositoryPlace {
-        path: env::temp_dir(),
-        id: [0; 16],
-        read_id: |_| Err(io::ErrorKind::Unsupported.into()),
-    });
+fn request(disk: u32) -> Result<AuthorisedDisk, Error> {
+    let operation = restore();
     let started = Instant::now();
     let result = authorize(disk, &operation);
     let time = started.elapsed();
@@ -57,39 +52,9 @@ fn reason(disk: u32) -> Reason {
 /// Shows that a later refusal has the reason that the test gave it.
 fn assert_authorised(disk: u32, case: &str) {
     match request(disk) {
-        Ok(grant) => assert_eq!(grant.disk(), disk, "{case}"),
+        Ok(authorised) => assert_eq!(authorised.number(), disk, "{case}"),
         Err(error) => panic!("{case}: {error}"),
     }
-}
-
-/// For reading only.
-fn open(disk: u32) -> File {
-    const FILE_READ_DATA: u32 = 1;
-    let path = format!(r"\\.\PhysicalDrive{disk}");
-    let mut options = OpenOptions::new();
-    options.access_mode(FILE_READ_DATA).open(path).unwrap()
-}
-
-fn read(disk: &mut File, start: u64, length: u64) -> Vec<u8> {
-    let mut content = vec![0; usize::try_from(length).unwrap()];
-    disk.seek(SeekFrom::Start(start)).unwrap();
-    disk.read_exact(&mut content).unwrap();
-    content
-}
-
-/// Attributes, and the first and last MiB.
-fn state(disk: u32) -> (u64, [Vec<u8>; 2]) {
-    let mut disk = open(disk);
-    let size = skugga_os::disk::size(&disk).unwrap();
-    let attributes = skugga_os::disk::attributes(&disk).unwrap();
-    let ends = [0, size - MIB].map(|start| read(&mut disk, start, MIB));
-    (attributes, ends)
-}
-
-fn content(disk: u32) -> Vec<u8> {
-    let mut disk = open(disk);
-    let size = skugga_os::disk::size(&disk).unwrap();
-    read(&mut disk, 0, size)
 }
 
 /// Write-guard AC-06.
