@@ -21,7 +21,7 @@ pub trait TargetDisk {
     /// The system then uses no volume of the disk any more. After an error, the disk is as it was.
     fn take_offline(&mut self) -> Result<(), DiskError>;
 
-    /// Undoes [`Self::take_offline`]. Called only if nothing was written.
+    /// Lets the system use the volumes again. Called only if nothing was written.
     fn bring_online(&mut self) -> Result<(), DiskError>;
 
     /// Fills `buf` from `offset`. Both consist of whole sectors, as in [`Self::write_at`].
