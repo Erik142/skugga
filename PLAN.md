@@ -2731,7 +2731,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER
 - Gate: [R]
 
-#### T-100 — Refusals and fallback on the runner          [ ] todo
+#### T-100 — Refusals and fallback on the runner          [x] done
 - Type: slice
 - Requirements: FR-04, FR-07, FR-17
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2746,7 +2746,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER (P4)
 - Gate: [R]
 
-#### T-101 — Refuse a repository on a volume that is stored          [ ] todo
+#### T-101 — Refuse a repository on a volume that is stored          [x] done
 - Type: security
 - Requirements: FR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2774,7 +2774,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER (P5)
 - Gate: [R]
 
-#### T-103 — CLI: `backup --disk`, `--exclude`, `disks`          [ ] todo
+#### T-103 — CLI: `backup --disk`, `--exclude`, `disks`          [x] done
 - Type: slice
 - Requirements: FR-02, FR-04, FR-19, FR-22, FR-23, NFR-04, document change "CLI"
 - Agent: implementer    Priority: P1    Size: M    Parallel group: -
@@ -2788,7 +2788,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS (Q-M); RUNNER (P6)
 - Gate: [P] + [R]
 
-#### T-104 — A disk backup reports like an image backup          [ ] todo
+#### T-104 — A disk backup reports like an image backup          [x] done
 - Type: slice
 - Requirements: FR-22
 - Agent: implementer    Priority: P1    Size: M    Parallel group: -
@@ -2801,7 +2801,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER (P6)
 - Gate: [R]
 
-#### T-105 — Security review          [ ] todo
+#### T-105 — Security review          [x] done
 - Type: security
 - Requirements: FR-05, FR-06, NFR-03, write-guard BR-06, BR-07
 - Agent: security-auditor    Priority: P0    Size: M    Parallel group: -
@@ -2889,3 +2889,6 @@ Push points (Q-L):
 - 2027-01-01: the 30-minute fuzz run of T-90 is still open (ran 10 minutes).
 - 2027-01-01: run 53058581626 green, longest job 420 s. T-93, T-94 and T-95 done.
 - 2027-01-01: run 53065367142 green with 5 Windows shards, longest job 414 s. T-96 done: AC-07, AC-31 and the first whole backup of a running volume pass. Until T-101 a repository in a VHDX on a stored volume is not recognised.
+- 2027-01-01: T-100, T-101, T-103 and T-104 done (runs 53101719691 to 53110126536). T-102: all built tests pass; the half of AC-20 that deletes a snapshot by its id is not built, because `vssadmin` deletes only another type of snapshot. Open question for the user.
+- 2027-01-01: T-97, T-98 and T-99 stay open. AC-01, AC-04, AC-09/10 and the repeated backups fail now and then on clusters of VSS's shadow storage files; AC-03 failed twice with a second numbered block, thought to be the same cause, not confirmed. Open question for the user.
+- 2027-01-01: T-105 done. One medium (planted DLL beside the elevated program) fixed and tested on the runner, run 53110126536; no critical or high. Low, listed and not fixed: repository place checked only before the run (L-1); loopback share under another name accepted (L-2, to be documented in T-106); no overall time limit for the BitLocker questions (L-3); COM accepts calls of any local caller (L-4). Not run: secret scanner, dependency CVE check (no tool installed).
