@@ -7,12 +7,13 @@ use skugga_engine::progress::Progress;
 use skugga_format::header::ObjectId;
 use skugga_repo::Repository;
 
+use super::files::read_files;
 use super::fixtures::{Fixture, V1, V2, V3};
 use super::reader::Reference;
-use super::restoring::{fill, restore_to};
+use super::restoring::{Asked, fill, restore_to};
 use super::run::back_up_with_references;
 use super::vhdx::Vhdx;
-use super::vhdx::disks::Disk;
+use super::vhdx::disks::{Disk, Kind};
 
 /// The size of both disks.
 pub const GIB: u32 = 10;
@@ -56,4 +57,33 @@ pub fn restore_snapshots(
     println!("filled in {:?}", started.elapsed());
     restore_to(repository, &report.backup_id, number, &|_: Progress| {}).unwrap();
     (report.backup_id, references)
+}
+
+/// Brings a restored disk online. Windows has to mount a volume for each reference, with the files
+/// of its snapshot, and `chkdsk` has to find nothing. No disk with the same identity may be
+/// attached. `folder` is that of the test.
+pub fn expect_accepted(target: &Vhdx, folder: &Path, references: &[Reference]) {
+    let disk = Disk::of(target).unwrap();
+    disk.change(Kind::Online).unwrap();
+    let asked = Asked {
+        disk: target.disk_number().unwrap(),
+        folder,
+    };
+    let volumes = asked.ntfs_volumes(references.len());
+    assert_eq!(volumes.len(), references.len());
+
+    // Every volume is checked before the first assertion, so that one run shows all results.
+    let results: Vec<_> = volumes
+        .iter()
+        .map(|volume| {
+            let files = read_files(&volume.root());
+            let checked = disk.change(Kind::CheckVolume(volume));
+            println!("{volume:?}: {} files, check: {checked:?}", files.len());
+            (files, checked)
+        })
+        .collect();
+    for ((files, checked), reference) in results.into_iter().zip(references) {
+        assert_eq!(files, reference.files);
+        checked.unwrap();
+    }
 }
