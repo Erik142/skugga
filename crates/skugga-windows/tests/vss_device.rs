@@ -66,9 +66,9 @@ const MARK: &[u8; 8] = b"T BLOCK ";
 /// Content of which every block of 4 KiB says its number.
 fn blocks(first: u64, len: usize) -> Vec<u8> {
     let mut content = vec![0; len];
-    for (number, block) in (first..).zip(content.chunks_exact_mut(BLOCK_LEN)) {
-        for (index, word) in (0..).zip(block.chunks_exact_mut(8)) {
-            word.copy_from_slice(&(number * 512 + index).to_le_bytes());
+    for (number, block) in (first..).zip(content.as_chunks_mut::<BLOCK_LEN>().0) {
+        for (index, word) in (0..).zip(block.as_chunks_mut::<8>().0) {
+            *word = (number * 512 + index).to_le_bytes();
         }
         block[..8].copy_from_slice(MARK);
         block[8..16].copy_from_slice(&number.to_le_bytes());
