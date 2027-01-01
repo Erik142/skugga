@@ -10,6 +10,7 @@ mod backup_run;
 #[path = "../../skugga-repo/tests/common/mod.rs"]
 mod common;
 #[path = "support/fake_target_disk.rs"]
+#[allow(dead_code, reason = "shared with other tests")]
 mod fake_target_disk;
 #[path = "../../skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
@@ -54,7 +55,6 @@ use skugga_engine::error::TargetOp;
 use skugga_engine::progress::Progress;
 use skugga_engine::restore::{DiskRestore, restore_to_disk};
 use skugga_engine::source::MemorySource;
-use skugga_engine::target_disk::TargetDescription;
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::error::StorageOp;
@@ -232,7 +232,7 @@ fn missing_consent_and_reading_back_are_refused() {
 fn caller_learns_of_the_disk_before_it_is_taken_offline() {
     let stored = Stored::new(SECTOR);
     let cancel = CancelToken::default();
-    let noticed = RefCell::new(Vec::<TargetDescription>::new());
+    let noticed = RefCell::new(Vec::new());
     let control = Control {
         progress: &|_: Progress| {},
         cancel: &cancel,
@@ -246,8 +246,8 @@ fn caller_learns_of_the_disk_before_it_is_taken_offline() {
         overwrite: true,
         read_back: false,
         // The disk would be recorded as offline if this came later.
-        notice: &|description| {
-            noticed.borrow_mut().push(description.clone());
+        notice: &|notice| {
+            noticed.borrow_mut().push(notice.disk.clone());
             cancel.cancel();
         },
     };

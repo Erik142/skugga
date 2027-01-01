@@ -93,6 +93,14 @@ impl<D: TargetDisk> DiskTarget<D> {
         &self.description
     }
 
+    /// Reads whole sectors before the disk is changed.
+    pub(crate) fn examine(&self, range: Range<u64>) -> Result<Vec<u8>, Error> {
+        let mut bytes = vec![0; (range.end - range.start) as usize];
+        let read = self.disk.read_at(range.start, &mut bytes);
+        read.map_err(Error::target(TargetOp::Examine))?;
+        Ok(bytes)
+    }
+
     /// Bytes written by [`BlockTarget::write_zeros`].
     pub(crate) const fn zeros_written(&self) -> u64 {
         self.zeros_written

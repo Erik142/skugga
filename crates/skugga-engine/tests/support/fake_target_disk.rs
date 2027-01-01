@@ -20,6 +20,8 @@ pub enum Fault {
     Replaced,
     /// Each write fails.
     Unwritable,
+    /// Each read fails.
+    Unreadable,
 }
 
 pub struct FakeTargetDisk {
@@ -92,6 +94,12 @@ impl TargetDisk for &mut FakeTargetDisk {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        if self.fault.get() == Some(Fault::Unreadable) {
+            return Err(io::Error::other("bad sector"));
+        }
+        let sector_size = self.description.sector_size;
+        assert!(offset.is_multiple_of(sector_size.into()), "{offset}");
+        assert!(!buf.is_empty() && buf.len().is_multiple_of(sector_size as usize));
         buf.copy_from_slice(&self.bytes[offset as usize..][..buf.len()]);
         Ok(())
     }

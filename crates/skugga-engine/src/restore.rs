@@ -1,15 +1,18 @@
 //! Restoring a backup to an image of the original disk (`docs/architecture.md` section 4).
 
 mod disk;
+mod found;
+mod partitions;
 mod plan;
 
 use std::time::Instant;
 
 use skugga_format::blob::BlobId;
 use skugga_format::config::ChunkSize;
+use skugga_format::gpt::{DiskSize, SectorSize};
 use skugga_format::header::ObjectId;
 use skugga_format::manifest::{
-    ExtentRole, Manifest, ManifestContent, RawExtent, StreamContent, UnreadableRanges,
+    ExtentRole, Guid, Manifest, ManifestContent, RawExtent, StreamContent,
 };
 use skugga_format::region_map::Chunk;
 use skugga_repo::cancel::CancelToken;
@@ -22,9 +25,12 @@ use crate::Error;
 use crate::backup::Control;
 use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
-use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
+use crate::report::RestoreReport;
 use crate::target::{BlockTarget, DiskGeometry};
-pub use disk::{DiskRestore, restore_to_disk};
+pub use disk::{DiskRestore, TargetNotice, restore_to_disk};
+pub use found::{Found, FoundPartition};
+pub(crate) use partitions::partition_name;
+use partitions::{unreadable, unstored};
 use plan::Place;
 
 /// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
@@ -142,6 +148,20 @@ impl<'a> Opened<'a> {
             len: disk.total_sectors * u64::from(sector_size),
             sector_size,
         }
+    }
+
+    /// As the parser of partition tables takes it. A disk to restore to has the same.
+    fn disk_size(&self) -> DiskSize {
+        let DiskGeometry { len, sector_size } = self.geometry();
+        DiskSize {
+            sector_size: SectorSize::new(sector_size)
+                .expect("a valid manifest has a valid sector size"),
+            len,
+        }
+    }
+
+    fn disk_guid(&self) -> &Guid {
+        &self.manifest.content().disk.guid
     }
 
     fn chunk_size(&self) -> ChunkSize {
@@ -331,64 +351,5 @@ impl Restore<'_> {
             .map_err(Error::target(TargetOp::Write { offset }))?;
         self.written_bytes += bytes.len() as u64;
         Ok(())
-    }
-}
-
-fn unstored(content: &ManifestContent) -> Vec<UnstoredPartition> {
-    let streams = content.streams.iter();
-    streams
-        .filter(|stream| stream.content == StreamContent::NotStored)
-        .map(|stream| UnstoredPartition {
-            number: stream.partition_number,
-            name: partition_name(&stream.name),
-        })
-        .collect()
-}
-
-fn unreadable(content: &ManifestContent) -> Vec<UnreadablePartition> {
-    let of_stream = |ranges: &UnreadableRanges| {
-        let mut streams = content.streams.iter();
-        let stream = streams.find(|stream| stream.index == ranges.stream_index)?;
-        Some(UnreadablePartition {
-            number: stream.partition_number,
-            name: partition_name(&stream.name),
-            bytes: ranges.total_len(),
-        })
-    };
-    // A valid manifest has the stream of each.
-    content.unreadable.iter().filter_map(of_stream).collect()
-}
-
-/// The UTF-16LE text before the first zero. What is not valid text is replaced.
-pub(crate) fn partition_name(name: &[u8; 72]) -> String {
-    let (units, _) = name.as_chunks();
-    let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
-    let text: Vec<_> = units.take_while(|&unit| unit != 0).collect();
-    String::from_utf16_lossy(&text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partition_name_ends_at_the_first_zero_and_is_always_text() {
-        let encoded = |units: &[u16]| {
-            let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-            let mut name = [0; 72];
-            name[..bytes.len()].copy_from_slice(&bytes);
-            name
-        };
-        let cases: [(&[u16], &str); 5] = [
-            (&[], ""),
-            (&[0x45, 0x46, 0x49], "EFI"),
-            (&[0x45, 0, 0x49], "E"),
-            // A surrogate without its other half.
-            (&[0x45, 0xD800, 0x49], "E\u{FFFD}I"),
-            (&[0xE9; 36], &"\u{E9}".repeat(36)),
-        ];
-        for (units, expected) in cases {
-            assert_eq!(partition_name(&encoded(units)), expected, "{units:?}");
-        }
     }
 }
