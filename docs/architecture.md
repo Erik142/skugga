@@ -444,7 +444,7 @@ The report has the time from the request to the creation (`snapshot created afte
 - 13 writers, none failed; the snapshot existed after 8 to 9 s; reading a released device answered error 2 (the spike saw 21) **[V]** (run 53042370947).
 - A snapshot device answers the dirty flag and the volume bitmap **[V]** (run 53057646717).
 - Shadow storage of the smallest size (320 MiB), overflowed during a run, removes the snapshot, and no backup is created **[V]** (run 53110126536).
-- **Open:** tests that compare the content of a backup with its snapshot failed now and then (vss-backup AC-01, AC-03, AC-04, AC-09, AC-10 and the test with repeated backups). The differences seen are in clusters of VSS's shadow storage files; that AC-03 has the same cause is not confirmed. The tests now skip the content of these files, and have not run since ([test plan](test-plan.md), section 12).
+- The tests that compare a backup with its snapshot skip the content of VSS's shadow storage files, which is not stable ([test plan](test-plan.md), section 12).
 - The clusters of the shadow storage files are stored until M4 leaves such files out.
 
 Still **[U]**: Windows 11 client behaviour, sectors of 4 KiB (not yet passing reliably), BitLocker.

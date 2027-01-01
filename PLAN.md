@@ -2688,7 +2688,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS (Q-M); RUNNER
 - Gate: [P] + [R]
 
-#### T-97 — Reference reader; the backup equals the snapshot          [ ] todo
+#### T-97 — Reference reader; the backup equals the snapshot          [x] done
 - Type: slice
 - Requirements: FR-01, FR-15, FR-16, FR-22, FR-23
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2704,7 +2704,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER (P3); job times in the log, shard number adjusted
 - Gate: [R]
 
-#### T-98 — One moment: changing files, two volumes, parser agreement          [ ] todo
+#### T-98 — One moment: changing files, two volumes, parser agreement          [x] done
 - Type: slice
 - Requirements: FR-01, FR-08, FR-15, A-03 of the spec
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2718,7 +2718,7 @@ Push points (Q-L):
 - Verification: GATE; RUNNER
 - Gate: [R]    Risk/notes: a failure of AC-05 or AC-02 questions A-03; go back to the spec, do not adjust the test.
 
-#### T-99 — Incremental runs          [ ] todo
+#### T-99 — Incremental runs          [x] done
 - Type: slice
 - Requirements: FR-21
 - Agent: implementer    Priority: P1    Size: S    Parallel group: -
@@ -2813,7 +2813,7 @@ Push points (Q-L):
 - Verification: the auditor's report; re-check after fixes
 - Gate: host
 
-#### T-106 — Documents          [ ] todo
+#### T-106 — Documents          [x] done
 - Type: docs
 - Requirements: "Required document changes", NFR-02, NFR-04
 - Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
@@ -2893,3 +2893,5 @@ Push points (Q-L):
 - 2027-01-01: T-97, T-98 and T-99 stay open. AC-01, AC-04, AC-09/10 and the repeated backups fail now and then on clusters of VSS's shadow storage files; AC-03 failed twice with a second numbered block, thought to be the same cause, not confirmed. Open question for the user.
 - 2027-01-01: T-105 done. One medium (planted DLL beside the elevated program) fixed and tested on the runner, run 53110126536; no critical or high. Low, listed and not fixed: repository place checked only before the run (L-1); loopback share under another name accepted (L-2, to be documented in T-106); no overall time limit for the BitLocker questions (L-3); COM accepts calls of any local caller (L-4). Not run: secret scanner, dependency CVE check (no tool installed).
 - 2027-01-01: T-106 written (a49a4d8). Code review: no blocker, no production bug; two majors fixed (1682f70 AC-21 test, 1760df3 10-minute limits). Minors listed, not fixed: tolerance accepts any value for a unit that changed between reference reads (`compare.rs`); AC-18's 10 s start not asserted; dead code in `ffi.rs`; `vss_repeated.rs` is a diagnostic in the required gate; duplicated helpers in `vss_device.rs`; comment in `fake_clock.rs`. Run 53116640552: only AC-03, AC-04 and the repeated backups fail; longest job 448 s. Still to do: qa-verifier once the open criteria are decided, P7, pull request and merge (asked separately). The `build` job of build.yml keeps its 30-minute limit.
+- 2027-01-01: user decided that content checks ignore shadow storage files (906704b, 33b2fcc); AC-03's second block confirmed to be one. T-97, T-98, T-99 and T-106 done.
+- 2027-01-01: final QA: 25 criteria pass, AC-06/22/26/27 pending a VM, AC-20 half built, AC-31's snapshot half read nothing (fixed, aa8b4a4). Run 53136098668 green on aa8b4a4, longest job 451 s. Run 53133987548 failed only on `tombstone_of_a_pack_behind_a_link_stays`, an older test, fixed in a session of its own. Open: AC-20 delete-by-id (T-102), pull request and merge.

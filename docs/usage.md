@@ -19,8 +19,8 @@ skugga backup disk.img --repo repo --label laptop
 
 ## Back up a disk of a running Windows
 
-> Experimental: some tests that compare such a backup with its snapshot failed now and then, and have
-> not run since they were changed ([test plan](test-plan.md), section 12). Do not rely on it.
+> Experimental: tested on virtual disks on Windows Server only
+> ([test plan](test-plan.md), section 12). Do not rely on it.
 
 Run as administrator.
 

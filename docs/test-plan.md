@@ -212,15 +212,11 @@ Criteria of [vss-backup.md](https://github.com/Erik142/skugga/blob/main/reqs/vss
 
 | Item | State |
 |---|---|
-| AC-01, AC-04 (content equals the snapshot) | Failed now and then; check changed, NOT RUN since |
-| AC-03 (several volumes, one moment) | Failed now and then; check changed, NOT RUN since |
-| AC-09, AC-10 (incremental runs) | Failed now and then; check changed, NOT RUN since |
-| `repeated_backups_equal_their_snapshots` (no criterion) | Failed now and then; check changed, NOT RUN since |
 | AC-20, snapshot deleted by its id | NOT BUILT: `vssadmin`, which the harness deletes with, does not delete a snapshot of this type. The other half (shadow storage overflows) passed |
 
-The differences of AC-01, AC-04, AC-09, AC-10 and the repeated backups are on clusters of VSS's shadow storage files, for which a snapshot can return something else at each read. Decided: the checks skip the content of these clusters, and only these, if Windows names such a file as their owner. Each test prints how many it skipped. AC-09 and AC-10 count chunks with such clusters as differing.
+### Content checks and shadow storage
 
-That AC-03 has the same cause is not confirmed. The test now prints the place and owner of each block with a number, and skips only those in shadow storage files, so a second one elsewhere still fails.
+AC-01, AC-03, AC-04, AC-09, AC-10 and the repeated backups failed now and then on clusters of VSS's shadow storage files, for which a snapshot can return something else at each read. Decided: the checks skip the content of these clusters, and only these, if Windows names such a file as their owner. Each test prints how many it skipped. AC-09 and AC-10 count chunks with such clusters as differing. For AC-03, run 53131299255 showed that each second block with a number is in such a file. Since the change these tests passed in the four runs 53131299255 to 53136098668.
 
 ### Not verified
 
