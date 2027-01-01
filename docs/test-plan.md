@@ -11,7 +11,7 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | T1 | Mac, `cargo test` | Format, repository, pipeline, GPT and NTFS parsing, raw-image backup and restore (M2), guard policy (M3), with fakes and image files. Every change |
 | T2 | Mac, cargo-fuzz (nightly) | Parsers |
 | T3 | Local arm64 Linux VM on the Mac (to be made) and CI (x86_64) | Portable core on Linux |
-| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 6 nextest shards; the tests with snapshots, binaries `vss_*`, in 5 jobs and those that restore to a disk, binaries `restore_disk_*`, in 6 jobs of their own); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
+| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 8 nextest shards; the tests with snapshots, binaries `vss_*`, in 5 jobs and those that restore to a disk, binaries `restore_disk_*`, in 6 jobs of their own); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
 | T4 | Windows 11 x86_64 VM under KVM on the rented host, over SSH | From M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker; with Samba and a firewall on the host, SMB tests and fault injection |
 | T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
