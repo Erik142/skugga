@@ -22,9 +22,9 @@ CI runs for every pull request and every push to `main`. On Windows and Linux, a
 commands, and test jobs run the tests with [cargo-nextest](https://nexte.st/) (`--profile ci`, Windows in 5
 shards) and the doctests. The tests that take snapshots (binaries `vss_*`) run in 16 further Windows jobs.
 Further jobs check the minimum Rust version and build the fuzz targets and the binaries. Every check is to
-take under 10 minutes; the slowest in run 53110126536, a snapshot job, took 478 s. macOS is the development
-machine and is not covered by CI: run the checks there to cover the Apple-only code and tests. The tests take
-about 17 minutes on an M-series Mac.
+take under 10 minutes; the slowest in run 53110126536, a snapshot job, took 478 s. The jobs in `ci.yml` are
+stopped after 10 minutes, and a test after 5. macOS is the development machine and is not covered by CI: run
+the checks there to cover the Apple-only code and tests. The tests take about 17 minutes on an M-series Mac.
 
 ```bash
 cargo fmt --all --check
