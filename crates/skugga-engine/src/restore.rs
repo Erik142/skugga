@@ -309,7 +309,7 @@ fn unreadable(content: &ManifestContent) -> Vec<UnreadablePartition> {
 }
 
 /// The UTF-16LE text before the first zero. What is not valid text is replaced.
-fn partition_name(name: &[u8; 72]) -> String {
+pub(crate) fn partition_name(name: &[u8; 72]) -> String {
     let (units, _) = name.as_chunks();
     let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
     let text: Vec<_> = units.take_while(|&unit| unit != 0).collect();

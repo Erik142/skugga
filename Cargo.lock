@@ -456,7 +456,10 @@ dependencies = [
  "clap",
  "skugga-engine",
  "skugga-format",
+ "skugga-guard",
+ "skugga-os",
  "skugga-repo",
+ "skugga-windows",
  "tempfile",
  "thiserror",
 ]

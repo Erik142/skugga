@@ -52,8 +52,7 @@ impl DiskBackup<'_> {
         let started = Instant::now();
         let description = self.describe()?;
         let info = self.info(&description)?;
-        let tables = self.without_snapshots(&description)?;
-        let layout = DiskLayout::read(&tables, Some(description.logical_sector_size))?;
+        let layout = read_layout(self.disk, &description)?;
         let treatments = self.accept(&description, &layout)?;
         let stored = stored(&layout.gpt, &treatments);
         let volumes: Vec<_> = stored.iter().map(|(_, volume)| volume.clone()).collect();
@@ -62,7 +61,7 @@ impl DiskBackup<'_> {
         let mut snapshots = self.take_snapshots(&volumes)?;
         let source = SnapshotSource {
             parts: snapshots.open(stored)?,
-            ..tables
+            ..without_snapshots(self.disk, &description)?
         };
         let (planned, mut warnings) = plan(&source, &layout.gpt, &treatments)?;
         warnings.extend(writer_warnings(&snapshots));
@@ -100,23 +99,6 @@ impl DiskBackup<'_> {
             });
         }
         Ok(description)
-    }
-
-    /// All of the disk is read from the disk itself. Refuses an unknown sector size.
-    fn without_snapshots(
-        &self,
-        description: &DiskDescription,
-    ) -> Result<SnapshotSource<'_>, Error> {
-        let sector_size = SectorSize::new(description.logical_sector_size);
-        let sector_size = sector_size.ok_or(Error::InvalidArgument {
-            detail: "sector size is neither 512 nor 4096",
-        })?;
-        Ok(SnapshotSource {
-            disk: self.disk,
-            size: description.size,
-            sector_size: sector_size.bytes() as usize,
-            parts: Vec::new(),
-        })
     }
 
     /// Fails if a partition table or the place of a stored volume is no longer as it was.
@@ -180,6 +162,32 @@ impl DiskBackup<'_> {
         };
         backup_info(label, SourceKind::Disk, &description.computer_name)
     }
+}
+
+/// Reads the partition tables from the disk itself.
+pub(super) fn read_layout(
+    disk: &dyn SourceDisk,
+    description: &DiskDescription,
+) -> Result<DiskLayout, Error> {
+    let tables = without_snapshots(disk, description)?;
+    DiskLayout::read(&tables, Some(description.logical_sector_size))
+}
+
+/// All of the disk is read from the disk itself. Refuses an unknown sector size.
+fn without_snapshots<'a>(
+    disk: &'a dyn SourceDisk,
+    description: &DiskDescription,
+) -> Result<SnapshotSource<'a>, Error> {
+    let sector_size = SectorSize::new(description.logical_sector_size);
+    let sector_size = sector_size.ok_or(Error::InvalidArgument {
+        detail: "sector size is neither 512 nor 4096",
+    })?;
+    Ok(SnapshotSource {
+        disk,
+        size: description.size,
+        sector_size: sector_size.bytes() as usize,
+        parts: Vec::new(),
+    })
 }
 
 fn writer_warnings(snapshots: &SnapshotSet<'_>) -> impl Iterator<Item = Warning> {

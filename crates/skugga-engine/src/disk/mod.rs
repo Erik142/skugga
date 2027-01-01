@@ -7,6 +7,7 @@
 mod aligned;
 mod backup;
 mod bitmap;
+mod listing;
 mod plan;
 mod snapshot;
 mod source;
@@ -23,6 +24,7 @@ use skugga_format::manifest::Guid;
 use crate::Error;
 
 pub use backup::{DiskBackup, DiskBackupOptions};
+pub use listing::{DiskPartition, partitions};
 
 /// A disk of the running system. It is only read.
 pub trait SourceDisk: Sync {

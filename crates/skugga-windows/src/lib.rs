@@ -23,6 +23,6 @@ pub mod vss;
 #[cfg(windows)]
 pub use device::{Devices, Opened};
 #[cfg(windows)]
-pub use disk::WindowsDisk;
+pub use disk::{WindowsDisk, disk_numbers, file_system};
 #[cfg(windows)]
 pub use snapshot::VssSnapshots;

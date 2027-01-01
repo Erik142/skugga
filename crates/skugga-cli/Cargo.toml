@@ -18,9 +18,16 @@ skugga-format.workspace = true
 skugga-repo = { path = "../skugga-repo" }
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+skugga-windows = { path = "../skugga-windows" }
+
 [dev-dependencies]
 blake3.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+skugga-guard.workspace = true
+skugga-os.workspace = true
 
 [lints]
 workspace = true

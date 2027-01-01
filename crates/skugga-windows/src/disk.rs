@@ -30,6 +30,12 @@ impl WindowsDisk {
         })
     }
 
+    /// As the disk states it. `None` if it does not.
+    pub fn serial_number(&self) -> Option<String> {
+        let description = disk::description(&self.device.handle()).ok()?;
+        Some(answers::short_text(&description.serial_number?))
+    }
+
     fn without_volumes(&self) -> io::Result<DiskDescription> {
         const DISK_ATTRIBUTE_OFFLINE: u64 = 1;
         let disk = self.device.handle();
@@ -88,6 +94,18 @@ impl WindowsDisk {
         }
         Ok(bitlocker::state(volume))
     }
+}
+
+/// The numbers of all disks, in rising order.
+pub fn disk_numbers() -> Result<Vec<u32>, Error> {
+    disk::numbers().map_err(|source| Error::Source { offset: 0, source })
+}
+
+/// The name of the file system on a volume of a [`WindowsDisk`], such as `FAT32`. `None` if Windows
+/// does not know it, or does not say because the volume is locked.
+pub fn file_system(volume: &Volume) -> Option<String> {
+    let name = volume.name.trim_end_matches('\\');
+    skugga_os::file_system(name).ok().flatten()
 }
 
 impl SourceDisk for WindowsDisk {

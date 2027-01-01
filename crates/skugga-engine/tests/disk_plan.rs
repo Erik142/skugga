@@ -37,7 +37,8 @@ use ntfs_partition::NtfsPartition;
 use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::disk::{
-    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, SnapshotStage, SystemClock, Volume,
+    BitLocker, DiskBackup, DiskBackupOptions, DiskDescription, DiskPartition, SnapshotStage,
+    SystemClock, Volume, partitions,
 };
 use skugga_engine::progress::Progress;
 use skugga_engine::report::{Report, Warning};
@@ -343,4 +344,26 @@ fn bitlocker_state_decides_before_the_snapshot() {
             fixture.run(&other).unwrap();
         }
     }
+}
+
+/// A backup decides by the same numbers and places.
+#[test]
+fn partitions_are_listed_with_their_volumes() {
+    let parts = [MSR, NTFS, data(false, BitLocker::Locked)];
+    let mut disk = Fixture::new(&parts).disk;
+    // One sector shorter than its partition, like a volume that Windows has shrunk.
+    disk.description.volumes[1].len -= 512;
+
+    let listed = partitions(&disk, &disk.description).unwrap();
+
+    let numbers: Vec<_> = listed.iter().map(|it| (it.number, it.len)).collect();
+    assert_eq!(numbers, [1, 2, 3].map(|number| (number, LEN as u64)));
+    let volumes = listed.iter().map(|it| it.volume.as_ref());
+    assert!(volumes.eq([None, disk.description.volumes.first(), None]));
+    let is_named = |it: &DiskPartition| it.name == format!("partition {}", it.number);
+    assert!(listed.iter().all(is_named), "{listed:?}");
+
+    disk.bytes.truncate(512);
+    disk.description.size = 512;
+    partitions(&disk, &disk.description).unwrap_err();
 }

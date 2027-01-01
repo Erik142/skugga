@@ -4,10 +4,9 @@ use std::cell::Cell;
 use std::io::{self, Write};
 use std::path::Path;
 
-use skugga_engine::backup::{BackupOptions, Control, backup};
-use skugga_engine::image::ImageFile;
+use skugga_engine::backup::Control;
 use skugga_engine::progress::{Phase, Progress};
-use skugga_engine::report::{Report, RestoreReport, UnreadablePartition, Warning};
+use skugga_engine::report::{RestoreReport, UnreadablePartition};
 use skugga_engine::restore::restore;
 use skugga_engine::target_file::{Existing, TargetFile};
 use skugga_format::config::ChunkSize;
@@ -18,9 +17,11 @@ use skugga_repo::list::Backup;
 use skugga_repo::{CreateOptions, Error, Repository};
 
 use crate::Command;
+use crate::backup::back_up;
+use crate::disks;
 use crate::failure::{Failure, expect_manifests};
 use crate::forget::forget;
-use crate::output::{NAMES_NOT_DURABLE, Results, settle, warn_of_names};
+use crate::output::{Results, settle, warn_of_names};
 use crate::prune::{prune, rebuild_index};
 use crate::text::{escape, utc, with_causes};
 use crate::verify::{retire, verify};
@@ -29,16 +30,8 @@ pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let out = &mut io::stdout().lock();
     match command {
         Command::Init { repo, chunk_size } => init(out, &repo, chunk_size),
-        Command::Backup {
-            image,
-            repo,
-            label,
-            sector_size,
-        } => {
-            let label = label.unwrap_or_else(|| file_name(&image));
-            let options = BackupOptions { label, sector_size };
-            back_up(out, &image, &repo, &options)
-        }
+        Command::Backup(args) => back_up(out, args),
+        Command::Disks => disks::list(out),
         Command::Restore {
             backup,
             target,
@@ -73,39 +66,6 @@ fn init(out: &mut dyn Write, repo: &Path, chunk_size: Option<ChunkSize>) -> Resu
     let written = writeln!(out, "created repository {}", repository.id());
     written.map_err(|source| Failure::DoneUnreported {
         done: "the repository was created",
-        source,
-    })
-}
-
-fn file_name(path: &Path) -> String {
-    // A path without one is no regular file, so no backup gets this label.
-    let name = path.file_name().unwrap_or_default();
-    name.to_string_lossy().into_owned()
-}
-
-fn back_up(
-    out: &mut dyn Write,
-    image: &Path,
-    repo: &Path,
-    options: &BackupOptions,
-) -> Result<(), Failure> {
-    let source = ImageFile::open(image)?;
-    let repository = Repository::open(repo)?;
-    source.expect_outside(repo)?;
-    let shown = Cell::new(None);
-    let control = Control {
-        progress: &|progress| show(&progress, &shown),
-        // Ctrl-C ends the process, which is as safe as a crash (image-backup A-02).
-        cancel: &CancelToken::default(),
-    };
-    // The report has the warning too, but a failed backup has none.
-    let report = backup(&source, &repository, options, &control)
-        .inspect_err(|_| warn_of_names(&mut io::stderr(), &repository))?;
-    for warning in &report.warnings {
-        let _ = writeln!(io::stderr(), "warning: {}", escape(&describe(warning)));
-    }
-    print_report(out, &report).map_err(|source| Failure::Unreported {
-        backup: report.backup_id,
         source,
     })
 }
@@ -167,10 +127,8 @@ pub(crate) fn find_even_damaged(
 pub(crate) fn context(command: &Command) -> String {
     match command {
         Command::Init { repo, .. } => format!("cannot create a repository at {}", repo.display()),
-        Command::Backup { image, repo, .. } => {
-            let (image, repo) = (image.display(), repo.display());
-            format!("cannot back up {image} into {repo}")
-        }
+        Command::Backup(args) => args.context(),
+        Command::Disks => "cannot list the disks".to_owned(),
         Command::Restore {
             backup,
             target,
@@ -191,7 +149,7 @@ pub(crate) fn context(command: &Command) -> String {
 }
 
 /// One line for each new percentage of a phase, which keeps logs short.
-fn show(progress: &Progress, shown: &Cell<Option<(Phase, u128)>>) {
+pub(crate) fn show(progress: &Progress, shown: &Cell<Option<(Phase, u128)>>) {
     let Progress {
         phase,
         done,
@@ -212,60 +170,6 @@ fn show(progress: &Progress, shown: &Cell<Option<(Phase, u128)>>) {
     };
     // Progress that cannot be shown must not stop the operation.
     let _ = writeln!(io::stderr(), "progress: {line}");
-}
-
-fn describe(warning: &Warning) -> String {
-    match warning {
-        Warning::AllSectorsStored { partition, reason } => {
-            format!("partition {partition}: free space was stored too: {reason}")
-        }
-        Warning::ReservedSkipped { partition, len } => format!(
-            "partition {partition}: not stored because it is marked as reserved, \
-             although it has {len} bytes that may hold data"
-        ),
-        Warning::PartitionExcluded { partition } => {
-            format!("partition {partition}: not stored because it was excluded")
-        }
-        Warning::StoredDecrypted { partition } => format!(
-            "partition {partition}: protected by BitLocker, its content is stored decrypted"
-        ),
-        Warning::WriterFailed { name, code } => format!(
-            "an application failed to prepare for the snapshot, so its files may be stored as a \
-             power cut would leave them (code {code}): {name}"
-        ),
-        Warning::DamagedIndex { file } => {
-            format!("{file} is damaged; what only it lists was stored again")
-        }
-        Warning::UnusableTombstone { file } => format!(
-            "{file} is damaged or cannot be read; everything that was reused was read and checked"
-        ),
-        Warning::NamesNotDurable => NAMES_NOT_DURABLE.to_owned(),
-    }
-}
-
-fn print_report(out: &mut dyn Write, report: &Report) -> io::Result<()> {
-    writeln!(out, "backup: {}", report.backup_id)?;
-    writeln!(out, "used bytes: {}", report.used_bytes)?;
-    writeln!(out, "new chunks: {}", report.new_chunks)?;
-    writeln!(out, "reused chunks: {}", report.reused_chunks)?;
-    writeln!(out, "new bytes raw: {}", report.new_raw_bytes)?;
-    writeln!(out, "new bytes stored: {}", report.new_stored_bytes)?;
-    writeln!(out, "duration: {:.3} s", report.duration.as_secs_f64())?;
-    if let Some(time) = report.snapshot_time {
-        writeln!(out, "snapshot created after: {:.3} s", time.as_secs_f64())?;
-    }
-    let outside = report.bytes_outside_partitions;
-    writeln!(out, "bytes outside partitions: {outside}")?;
-    let reused = report.reused_chunks;
-    let is_unusable = |warning: &Warning| matches!(warning, Warning::UnusableTombstone { .. });
-    if reused > 0 && !report.warnings.iter().any(is_unusable) {
-        // Damage to them goes unnoticed until then.
-        writeln!(
-            out,
-            "reused chunks were not read again: {reused}; `skugga verify` checks them"
-        )?;
-    }
-    Ok(())
 }
 
 fn warn_of_unreadable(err: &mut dyn Write, partitions: &[UnreadablePartition]) {
