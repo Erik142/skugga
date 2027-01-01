@@ -37,6 +37,47 @@ pub trait RawVolume {
     /// The path of the file that each of these clusters belongs to. One that belongs to no file
     /// is left out.
     fn owners(&self, clusters: &[u64]) -> Vec<(u64, String)>;
+
+    /// Whether a snapshot goes on holding what this unit had at first. Windows promises that only
+    /// for what was used.
+    fn is_kept(&self, _unit: u64) -> bool {
+        true
+    }
+}
+
+/// A volume or snapshot whose free clusters count as used.
+pub struct Whole<V> {
+    volume: V,
+    bitmap: Vec<u8>,
+}
+
+impl<V: RawVolume> Whole<V> {
+    pub fn new(volume: V) -> Self {
+        let bitmap = volume.bitmap();
+        Self { volume, bitmap }
+    }
+}
+
+impl<V: RawVolume> RawVolume for Whole<V> {
+    fn shape(&self) -> Shape {
+        self.volume.shape()
+    }
+
+    fn bitmap(&self) -> Vec<u8> {
+        vec![0xFF; self.bitmap.len()]
+    }
+
+    fn read(&self, offset: u64, len: usize) -> Vec<u8> {
+        self.volume.read(offset, len)
+    }
+
+    fn owners(&self, clusters: &[u64]) -> Vec<(u64, String)> {
+        self.volume.owners(clusters)
+    }
+
+    fn is_kept(&self, unit: u64) -> bool {
+        unit >= self.shape().clusters || is_set(&self.bitmap, unit)
+    }
 }
 
 /// The used clusters of a volume, and everything after the last whole one. A *unit* is a cluster
@@ -76,7 +117,8 @@ impl ReferenceCopy {
 
     /// Reads the snapshot once more, right before it is released. The only used clusters that
     /// may differ from the first time are those of the files that Windows keeps snapshots in:
-    /// it goes on writing to those, and does not keep their old content.
+    /// it goes on writing to those, and does not keep their old content. In a [`Whole`] volume, the
+    /// free clusters may differ too.
     ///
     /// Panics if any other differs, because then there is nothing that a backup could equal.
     pub fn look_again(&mut self, volume: &impl RawVolume) {
@@ -88,7 +130,9 @@ impl ReferenceCopy {
             let with_content = units.map(|it| (it, self.unit_in(range.start, &now, it).to_vec()));
             Some(with_content.collect::<Vec<_>>())
         });
-        let changed: BTreeMap<_, _> = changed.flatten().collect();
+        let (mut changed, free): (BTreeMap<_, _>, BTreeMap<_, _>) = changed
+            .flatten()
+            .partition(|(unit, _)| volume.is_kept(*unit));
         println!("{} units changed in the snapshot", changed.len());
         let units: Vec<_> = changed.keys().copied().collect();
         let owners: BTreeMap<_, _> = volume.owners(&units).into_iter().collect();
@@ -104,6 +148,7 @@ impl ReferenceCopy {
             "{} of other files: {named:?}",
             wrong.len()
         );
+        changed.extend(free);
         self.unsteady = changed;
     }
 
@@ -116,7 +161,7 @@ impl ReferenceCopy {
         unit >= self.shape.clusters || is_set(&self.bitmap, unit)
     }
 
-    /// Whether the unit belongs to a file that Windows wrote to while there was a snapshot.
+    /// Whether the snapshot itself did not keep the content of the unit.
     pub fn is_unsteady(&self, unit: u64) -> bool {
         self.unsteady.contains_key(&unit)
     }

@@ -13,7 +13,7 @@ use skugga_windows::Devices;
 use super::device::Device;
 use super::evidence::{likeness, lines};
 use super::files::{FileContent, read_files};
-use super::reference::{RawVolume, ReferenceCopy};
+use super::reference::{RawVolume, ReferenceCopy, Whole};
 use super::seam::{Read, Watcher};
 
 /// A snapshot has this in its path.
@@ -80,15 +80,18 @@ impl Reference {
     }
 
     /// Reads everything once more, and asks who owns what differed for the backup.
-    fn finish(&mut self) {
+    fn finish(&mut self, has_all_sectors: bool) {
         let started = Instant::now();
         let snapshot = Device::volume(&self.path);
         let units: Vec<_> = self.seen.keys().copied().collect();
         self.owners = snapshot.owners(&units).into_iter().collect();
-        self.copy.look_again(&snapshot);
+        match has_all_sectors {
+            true => self.copy.look_again(&Whole::new(snapshot)),
+            false => self.copy.look_again(&snapshot),
+        }
         let unsteady = self.copy.unsteady_units();
         let (path, time) = (&self.path, started.elapsed());
-        println!("{path}: {unsteady} units of shadow storage changed, seen in {time:?}");
+        println!("{path}: {unsteady} units may differ, seen in {time:?}");
         if self.seen.is_empty() {
             return;
         }
@@ -124,6 +127,8 @@ pub struct ReferenceReader {
     devices: Devices,
     /// Where the content is kept.
     folder: PathBuf,
+    /// Whether the free space is copied too.
+    has_all_sectors: bool,
     references: Mutex<Vec<Reference>>,
 }
 
@@ -133,7 +138,16 @@ impl ReferenceReader {
         Self {
             devices: devices.clone(),
             folder: folder.to_owned(),
+            has_all_sectors: false,
             references: Mutex::default(),
+        }
+    }
+
+    /// For a backup that stores the free space too.
+    pub fn of_all_sectors(devices: &Devices, folder: &Path) -> Self {
+        Self {
+            has_all_sectors: true,
+            ..Self::new(devices, folder)
         }
     }
 
@@ -157,7 +171,11 @@ impl Watcher for ReferenceReader {
         let mut references = self.references();
         let name = format!("copy-{}-{}", volume.offset, references.len());
         let content = File::create_new(self.folder.join(name)).unwrap();
-        let copy = ReferenceCopy::take(&Device::volume(&path), content);
+        let snapshot = Device::volume(&path);
+        let copy = match self.has_all_sectors {
+            true => ReferenceCopy::take(&Whole::new(snapshot), content),
+            false => ReferenceCopy::take(&snapshot, content),
+        };
         let copied = started.elapsed();
         let files = read_files(Path::new(&path));
         let (shape, used) = (copy.shape(), copy.used_units());
@@ -187,6 +205,8 @@ impl Watcher for ReferenceReader {
     }
 
     fn before_release(&self) {
-        self.references().iter_mut().for_each(Reference::finish);
+        let mut references = self.references();
+        let references = references.iter_mut();
+        references.for_each(|it| it.finish(self.has_all_sectors));
     }
 }

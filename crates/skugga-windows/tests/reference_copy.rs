@@ -12,7 +12,7 @@ use common::compare::{Difference, differences};
 use common::evidence::{distance, grouped, likeness, lines};
 use common::files::read_files;
 use common::folder::Folder;
-use common::reference::{RawVolume, ReferenceCopy, Shape, WINDOW};
+use common::reference::{RawVolume, ReferenceCopy, Shape, WINDOW, Whole};
 
 const CLUSTER: usize = 4096;
 /// The last window has a part of a byte of the bitmap, and a tail.
@@ -194,6 +194,42 @@ fn only_shadow_storage_may_change_in_a_snapshot() {
         let looked = AssertUnwindSafe(|| copy.look_again(volume));
         assert!(panic::catch_unwind(looked).is_err(), "case {case}");
     }
+}
+
+/// For a backup of all sectors. A snapshot does not keep what was free.
+#[test]
+fn whole_copy_has_the_free_clusters_too() {
+    let folder = Folder::new("whole");
+    let before = Fake::new();
+    let file = File::create_new(folder.path().join("a")).unwrap();
+    let mut copy = ReferenceCopy::take(&Whole::new(before.clone()), file);
+    assert_eq!(copy.used_units(), copy.units());
+    let used = {
+        let mut used = vec![0xFF; CLUSTERS / 8 + 1];
+        used[CLUSTERS / 8] = (1 << (CLUSTERS % 8 + 1)) - 1;
+        used
+    };
+    assert_eq!(compare(&copy, &before.bytes, &used), []);
+    // Of free and used clusters, and of the tail.
+    let changed = |unit: usize| {
+        let mut volume = before.clone();
+        volume.bytes[unit * CLUSTER] ^= 1;
+        volume
+    };
+    for unit in [1, 3, CLUSTERS] {
+        let expected = [Difference::Content(unit as u64)];
+        assert_eq!(compare(&copy, &changed(unit).bytes, &used), expected);
+    }
+    for unit in [3, CLUSTERS] {
+        let volume = Whole::new(changed(unit));
+        let looked = AssertUnwindSafe(|| copy.look_again(&volume));
+        assert!(panic::catch_unwind(looked).is_err(), "unit {unit}");
+    }
+    copy.look_again(&Whole::new(changed(1)));
+    assert_eq!(copy.second(1), changed(1).bytes[CLUSTER..2 * CLUSTER]);
+    assert_eq!(compare(&copy, &changed(1).bytes, &used), []);
+    let expected = [Difference::Content(2)];
+    assert_eq!(compare(&copy, &changed(2).bytes, &used), expected);
 }
 
 #[test]

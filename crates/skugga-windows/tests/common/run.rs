@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use skugga_engine::Error;
 use skugga_engine::backup::Control;
 use skugga_engine::disk::{Clock, DiskBackup, DiskBackupOptions, SnapshotProvider};
 use skugga_engine::progress::Progress;
@@ -18,7 +19,7 @@ use skugga_repo::{CreateOptions, Repository};
 use skugga_windows::{Devices, VssSnapshots, WindowsDisk};
 
 use super::reader::{Reference, ReferenceReader};
-use super::seam::WatchedSnapshots;
+use super::seam::{WatchedSnapshots, Watcher};
 
 /// How much longer than in a real backup a step of a snapshot may take, because the reference
 /// reader reads everything within one.
@@ -42,32 +43,71 @@ pub fn new_repository(folder: &Path) -> Repository {
     Repository::create(&folder.join("repository"), &CreateOptions::default()).unwrap()
 }
 
-/// Panics unless the backup succeeds without a warning, except about a writer: one of them can fail
-/// on a runner at any time.
+/// What a backup needs.
+pub struct Run<'a> {
+    pub devices: &'a Devices,
+    pub disk: u32,
+    pub snapshots: &'a dyn SnapshotProvider,
+    pub repository: &'a Repository,
+}
+
+impl Run<'_> {
+    /// `exclude` has the numbers of partitions.
+    pub fn start(&self, exclude: &[u32]) -> Result<Report, Error> {
+        let started = Instant::now();
+        let backup = DiskBackup {
+            disk: &WindowsDisk::open(self.devices, self.disk)?,
+            snapshots: self.snapshots,
+            repository: self.repository,
+            options: &DiskBackupOptions {
+                exclude: exclude.to_vec(),
+                ..Default::default()
+            },
+            control: &Control {
+                progress: &|_: Progress| {},
+                cancel: &CancelToken::default(),
+            },
+            notice: &|notice| println!("{notice:?}"),
+            clock: &SlowClock(started),
+        };
+        let result = backup.run(NonZeroUsize::new(4).unwrap());
+        println!("{result:?} after {:?}", started.elapsed());
+        result
+    }
+}
+
+/// Those that are not about a writer. One of these can fail on a runner at any time.
+pub fn other_warnings(report: &Report) -> Vec<&Warning> {
+    let warnings = report.warnings.iter();
+    warnings
+        .filter(|it| !matches!(it, Warning::WriterFailed { .. }))
+        .collect()
+}
+
+/// Panics unless the backup succeeds without a warning, except about a writer.
 pub fn back_up(
     devices: &Devices,
     disk: u32,
     snapshots: &dyn SnapshotProvider,
     repository: &Repository,
 ) -> Report {
-    let started = Instant::now();
-    let backup = DiskBackup {
-        disk: &WindowsDisk::open(devices, disk).unwrap(),
+    let run = Run {
+        devices,
+        disk,
         snapshots,
         repository,
-        options: &DiskBackupOptions::default(),
-        control: &Control {
-            progress: &|_: Progress| {},
-            cancel: &CancelToken::default(),
-        },
-        notice: &|notice| println!("{notice:?}"),
-        clock: &SlowClock(started),
     };
-    let report = backup.run(NonZeroUsize::new(4).unwrap()).unwrap();
-    println!("{report:?} after {:?}", started.elapsed());
-    let is_expected = |it: &Warning| matches!(it, Warning::WriterFailed { .. });
-    assert!(report.warnings.iter().all(is_expected));
+    let report = run.start(&[]).unwrap();
+    assert!(other_warnings(&report).is_empty());
     report
+}
+
+/// Real snapshots, which `watcher` sees.
+pub fn watched(devices: &Devices, watcher: Arc<dyn Watcher>) -> WatchedSnapshots<VssSnapshots> {
+    WatchedSnapshots {
+        provider: VssSnapshots::new(devices),
+        watcher,
+    }
 }
 
 /// Also returns what the snapshots held. `folder` gets their content.
@@ -78,10 +118,7 @@ pub fn back_up_with_references(
 ) -> (Report, Vec<Reference>) {
     let devices = Devices::default();
     let reader = Arc::new(ReferenceReader::new(&devices, folder));
-    let snapshots = WatchedSnapshots {
-        provider: VssSnapshots::new(&devices),
-        watcher: reader.clone(),
-    };
+    let snapshots = watched(&devices, reader.clone());
     let report = back_up(&devices, disk, &snapshots, repository);
     (report, reader.take_references())
 }
