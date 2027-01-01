@@ -121,7 +121,7 @@ impl AuthorisedDisk {
     }
 
     /// Windows then uses no volume of the disk any more, also after a restart. Refuses a disk
-    /// whose identity has changed.
+    /// whose identity has changed. After [`Error::Offline`], the disk can be offline.
     pub fn take_offline(&mut self) -> Result<(), Error> {
         self.expect_unchanged()?;
         let disk = self.number();

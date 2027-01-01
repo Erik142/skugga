@@ -25,6 +25,8 @@ pub enum Fault {
     Unreadable,
     /// It cannot be taken offline.
     StaysOnline,
+    /// It is taken offline, but then does not say so.
+    Unconfirmed,
     /// It cannot be brought online.
     StaysOffline,
 }
@@ -127,14 +129,19 @@ impl TargetDisk for &mut FakeTargetDisk {
         self.expect_same()?;
         self.expect_running()?;
         self.expect_not(Fault::StaysOnline)?;
+        let confirmed = self.expect_not(Fault::Unconfirmed);
         self.is_online = false;
         self.events.push(Event::Offline);
         (self.after_offline)();
-        Ok(())
+        Ok(confirmed?)
     }
 
     fn bring_online(&mut self) -> Result<(), DiskError> {
         self.expect_same()?;
+        // Nothing changes then.
+        if self.is_online {
+            return Ok(());
+        }
         self.expect_running()?;
         self.expect_not(Fault::StaysOffline)?;
         self.is_online = true;

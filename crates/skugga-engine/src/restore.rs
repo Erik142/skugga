@@ -20,7 +20,7 @@ use skugga_repo::cancel::CancelToken;
 use skugga_repo::read_ahead::{Record, Stored};
 use skugga_repo::reader::BlobReader;
 use skugga_repo::storage::ObjectName;
-use skugga_repo::{Region, Repository};
+use skugga_repo::{NeededPacks, Region, Repository};
 
 use crate::Error;
 use crate::backup::Control;
@@ -89,12 +89,12 @@ impl<'a> Opened<'a> {
         control: &Control<'_>,
     ) -> Result<RestoreReport, Error> {
         let content = self.manifest.content();
-        let mut progress = self.check(control)?;
+        let (mut progress, packs) = self.check(control)?;
         if let Some(directory) = self.repository.directory() {
             target.expect_outside(directory)?;
         }
-        target.reserve()?;
-        let prepared = self.prepare(target, control.cancel);
+        let may_be_gone = target.reserve()?.then_some(&packs);
+        let prepared = self.prepare(target, may_be_gone, control.cancel);
         prepared.map_err(|error| match error {
             Error::IncompleteTarget { .. } => error,
             _ => target.release(error),
@@ -121,23 +121,33 @@ impl<'a> Opened<'a> {
         })
     }
 
-    /// Checks the whole backup except for the content of its data blobs.
-    fn check<'c>(&self, control: &Control<'c>) -> Result<Reporter<'c>, Error> {
+    /// Checks the whole backup except for the content of its data blobs. Returns the packs that it
+    /// needs.
+    fn check<'c>(&self, control: &Control<'c>) -> Result<(Reporter<'c>, NeededPacks), Error> {
         let total = stored_len(self.manifest.content());
         let progress = Reporter::new(control.progress, Phase::Check, total);
         let checked = |len| {
             progress.counts().update(len, 0);
             progress.report_if_due();
         };
-        self.blobs
-            .check_backup(&self.manifest, control.cancel, checked)?;
+        let packs = self
+            .blobs
+            .find_packs(&self.manifest, control.cancel, checked)?;
         progress.report();
         expect_not_cancelled(control.cancel)?;
-        Ok(progress)
+        Ok((progress, packs))
     }
 
-    /// The last checks and the first change of the target.
-    fn prepare(&self, target: &mut dyn BlockTarget, cancel: &CancelToken) -> Result<(), Error> {
+    /// The last checks and the first change of the target. Looks for the packs that may be gone.
+    fn prepare(
+        &self,
+        target: &mut dyn BlockTarget,
+        may_be_gone: Option<&NeededPacks>,
+        cancel: &CancelToken,
+    ) -> Result<(), Error> {
+        if let Some(packs) = may_be_gone {
+            self.blobs.expect_packs(packs, cancel)?;
+        }
         // The checks can take long. From here on a lost lock no longer matters, because each chunk
         // is checked before it is written.
         self.blobs.check_lock()?;

@@ -59,8 +59,17 @@ pub(crate) trait Computer: Send + Sync + 'static {
     /// that starts with its volume, or with `\\?\UNC\` and a server that is reached by SMB. Fails
     /// with [`io::ErrorKind::HostUnreachable`] if there is no such server or share.
     fn final_path(&self, folder: &Path) -> io::Result<String>;
+    /// What is in a folder, by names that are only compared, or looked for again.
+    fn entries(&self, folder: &Path) -> io::Result<Vec<FolderEntry>>;
     /// The folder that this computer shares under this name. `None` if it has no such share.
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>>;
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FolderEntry {
+    pub(crate) name: String,
+    /// Of any kind, also one to a folder, and a mount point.
+    pub(crate) is_link: bool,
 }
 
 /// Also knows where on its disks a volume is. Only who does not write a disk needs this: one that is

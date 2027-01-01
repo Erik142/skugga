@@ -27,10 +27,12 @@ pub trait TargetDisk {
     /// What was found before anything was changed.
     fn describe(&self) -> TargetDescription;
 
-    /// The system then uses no volume of the disk any more. After an error, the disk is as it was.
+    /// The system then uses no volume of the disk any more. After [`DiskError::Refused`], the disk is
+    /// as it was. After [`DiskError::Failed`], it can be offline.
     fn take_offline(&mut self) -> Result<(), DiskError>;
 
-    /// Lets the system use the volumes again. Called only if nothing was written.
+    /// Lets the system use the volumes again. Called only if nothing was written. Succeeds if the
+    /// disk is online already.
     fn bring_online(&mut self) -> Result<(), DiskError>;
 
     /// Fills `buf` from `offset` with what the disk itself holds, not a cache. Both consist of
@@ -162,9 +164,17 @@ impl<D: TargetDisk> BlockTarget for DiskTarget<D> {
         Ok(())
     }
 
-    fn reserve(&mut self) -> Result<(), Error> {
-        let offline = self.disk.take_offline();
-        offline.map_err(|error| self.failed(TargetOp::TakeOffline, error))
+    fn reserve(&mut self) -> Result<bool, Error> {
+        self.disk.take_offline().map_err(|error| {
+            let may_be_offline = matches!(error, DiskError::Failed(_));
+            let error = self.failed(TargetOp::TakeOffline, error);
+            match may_be_offline {
+                true => self.release(error),
+                false => error,
+            }
+        })?;
+        // Links can lead from the repository to a volume of the disk.
+        Ok(true)
     }
 
     fn release(&mut self, error: Error) -> Error {

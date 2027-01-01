@@ -15,7 +15,7 @@ use super::super::{DiskLocks, WritableDisk};
 use crate::collect::Disk;
 use crate::facts::BusType;
 use crate::ledger::{Entry, FileIdentity};
-use crate::places::{Computer, VolumeName};
+use crate::places::{Computer, FolderEntry, VolumeName};
 
 pub const NUMBER: u32 = 7;
 
@@ -270,6 +270,10 @@ impl Computer for FakeComputer {
     fn final_path(&self, folder: &Path) -> io::Result<String> {
         assert_eq!(folder, Path::new("repository"));
         self.name(Ask::Repository)
+    }
+
+    fn entries(&self, _: &Path) -> io::Result<Vec<FolderEntry>> {
+        Ok(Vec::new())
     }
 
     fn shared_folder(&self, _: &str) -> io::Result<Option<String>> {
