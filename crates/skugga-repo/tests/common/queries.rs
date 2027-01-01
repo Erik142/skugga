@@ -68,18 +68,39 @@ pub fn none_is_no_error(answer: Result<String, String>) -> Result<String, String
 /// snapshots is not that of a snapshot.
 pub fn volume_of_snapshot(list: &str, id: SnapshotId) -> Result<VolumeName, String> {
     let id = id.to_string();
+    let snapshots = all_snapshots(list)?;
+    let mut snapshots = snapshots.into_iter();
+    let found = snapshots.find(|(found, _)| found.eq_ignore_ascii_case(&id));
+    let volume = found.map(|(_, volume)| volume);
+    volume.ok_or_else(|| format!("snapshot {id} is not listed: {list}"))
+}
+
+/// The ids of all snapshots of a volume, from the same list. They are only for comparison: nothing
+/// makes a [`SnapshotId`] of a text.
+pub fn snapshots_of(list: &str, volume: &VolumeName) -> Result<Vec<String>, String> {
+    let snapshots = all_snapshots(list)?.into_iter();
+    let own = snapshots.filter(|(_, found)| found == volume);
+    Ok(own.map(|(id, _)| id.to_owned()).collect())
+}
+
+/// Each with its volume. Fails if one is listed without.
+fn all_snapshots(list: &str) -> Result<Vec<(&str, VolumeName)>, String> {
     let mut lines = list.lines().map(str::trim);
-    let is_snapshot = |line: &str| {
-        let found = line.strip_prefix("Shadow Copy ID: ");
-        found.is_some_and(|found| found.eq_ignore_ascii_case(&id))
-    };
-    if !lines.any(is_snapshot) {
-        return Err(format!("snapshot {id} is not listed: {list}"));
+    let mut found = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(id) = line.strip_prefix("Shadow Copy ID: ") else {
+            continue;
+        };
+        let volume = lines.next().and_then(original_volume);
+        let volume =
+            volume.ok_or_else(|| format!("the volume of snapshot {id} is not listed: {list}"))?;
+        found.push((id, volume));
     }
-    // Such as `Original Volume: (C:)` and the name of the volume.
-    let volume = lines.next().and_then(|line| {
-        let line = line.strip_prefix("Original Volume: ")?;
-        VolumeName::parse(&line[line.find('\\')?..])
-    });
-    volume.ok_or_else(|| format!("the volume of snapshot {id} is not listed: {list}"))
+    Ok(found)
+}
+
+/// From a line such as `Original Volume: (C:)` and the name of the volume.
+fn original_volume(line: &str) -> Option<VolumeName> {
+    let line = line.strip_prefix("Original Volume: ")?;
+    VolumeName::parse(&line[line.find('\\')?..])
 }

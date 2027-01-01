@@ -19,7 +19,7 @@ use skugga_repo::{CreateOptions, Repository};
 use skugga_windows::{Devices, VssSnapshots, WindowsDisk};
 
 use super::reader::{Reference, ReferenceReader};
-use super::seam::{WatchedSnapshots, Watcher};
+use super::seam::{LIMIT, Pause, WatchedSnapshots, Watcher};
 
 /// How much longer than in a real backup a step of a snapshot may take, because the reference
 /// reader reads everything within one.
@@ -54,6 +54,14 @@ pub struct Run<'a> {
 impl Run<'_> {
     /// `exclude` has the numbers of partitions.
     pub fn start(&self, exclude: &[u32]) -> Result<Report, Error> {
+        let control = Control {
+            progress: &|_: Progress| {},
+            cancel: &CancelToken::default(),
+        };
+        self.start_with(exclude, &control)
+    }
+
+    pub fn start_with(&self, exclude: &[u32], control: &Control<'_>) -> Result<Report, Error> {
         let started = Instant::now();
         let backup = DiskBackup {
             disk: &WindowsDisk::open(self.devices, self.disk)?,
@@ -63,10 +71,7 @@ impl Run<'_> {
                 exclude: exclude.to_vec(),
                 ..Default::default()
             },
-            control: &Control {
-                progress: &|_: Progress| {},
-                cancel: &CancelToken::default(),
-            },
+            control,
             notice: &|notice| println!("{notice:?}"),
             clock: &SlowClock(started),
         };
@@ -108,6 +113,42 @@ pub fn watched(devices: &Devices, watcher: Arc<dyn Watcher>) -> WatchedSnapshots
         provider: VssSnapshots::new(devices),
         watcher,
     }
+}
+
+/// Backs up a disk with one volume in another thread. `act` runs in this one while the snapshot
+/// exists, and the backup waits for it before it reads anything.
+pub fn back_up_during(
+    devices: &Devices,
+    disk: u32,
+    repository: &Repository,
+    act: impl FnOnce(),
+) -> Result<Report, Error> {
+    let (pause, was_created, go_on) = Pause::new();
+    let snapshots = watched(devices, Arc::new(pause));
+    let result = thread::scope(move |scope| {
+        let backup = scope.spawn(move || {
+            let run = Run {
+                devices,
+                disk,
+                snapshots: &snapshots,
+                repository,
+            };
+            run.start(&[])
+        });
+        // Otherwise the backup has failed before, and its result says why.
+        if was_created.recv_timeout(LIMIT).is_ok() {
+            act();
+            go_on.send(()).unwrap();
+        }
+        backup.join().unwrap()
+    });
+    println!("{result:?}");
+    result
+}
+
+pub fn expect_no_backup(repository: &Repository) {
+    let list = repository.backups().unwrap();
+    assert!(list.valid.is_empty() && list.damaged.is_empty());
 }
 
 /// Also returns what the snapshots held. `folder` gets their content.

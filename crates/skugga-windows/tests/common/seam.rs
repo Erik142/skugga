@@ -1,7 +1,9 @@
 //! Lets a test act while the snapshots of a backup exist.
 
 use std::io;
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use skugga_engine::disk::{
     BitmapPiece, FailedWriter, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession, Volume,
@@ -18,18 +20,54 @@ pub struct Read<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Called in the thread of the snapshots, except for [`Self::read`]. The backup waits meanwhile, and
+/// Called in the thread of the snapshots, except around a read. The backup waits meanwhile, and
 /// fails if this panics.
 pub trait Watcher: Send + Sync {
     /// The snapshots of all volumes were created, and that of `volume` is open. The backup has
     /// read nothing yet. Called once for each volume.
     fn created(&self, volume: &Volume);
 
+    /// The backup is about to read `len` bytes at `offset` of a volume, and gets the error if this
+    /// returns one. Called by several threads at once.
+    fn before_read(&self, _offset: u64, _len: usize) -> io::Result<()> {
+        Ok(())
+    }
+
     /// The backup has read a part of a snapshot. Called by several threads at once.
     fn read(&self, _: &Read<'_>) {}
 
     /// The backup has read everything, and the snapshots are about to be released.
     fn before_release(&self) {}
+}
+
+/// How long something may take for which a backup waits, and a test for a backup.
+pub const LIMIT: Duration = Duration::from_secs(300);
+
+/// Stops a backup of one volume while the snapshot exists, until the test says go on.
+pub struct Pause {
+    created: Sender<()>,
+    go_on: Mutex<Receiver<()>>,
+}
+
+impl Pause {
+    /// Also returns what says that the snapshot exists, and what lets the backup go on. If that is
+    /// dropped instead, the backup fails.
+    pub fn new() -> (Self, Receiver<()>, Sender<()>) {
+        let (created, was_created) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel();
+        let pause = Self {
+            created,
+            go_on: Mutex::new(may_go_on),
+        };
+        (pause, was_created, go_on)
+    }
+}
+
+impl Watcher for Pause {
+    fn created(&self, _: &Volume) {
+        self.created.send(()).unwrap();
+        self.go_on.lock().unwrap().recv_timeout(LIMIT).unwrap();
+    }
 }
 
 /// The snapshots of another provider.
@@ -113,6 +151,7 @@ impl SnapshotDevice for WatchedDevice {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.watcher.before_read(offset, buf.len())?;
         self.device.read_at(offset, buf)?;
         self.watcher.read(&Read {
             volume: &self.volume,

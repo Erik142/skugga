@@ -8,6 +8,9 @@ pub mod compare;
 #[cfg(windows)]
 pub mod device;
 pub mod evidence;
+#[cfg(windows)]
+#[path = "../../../skugga-repo/tests/common/fault_storage.rs"]
+pub mod fault_storage;
 pub mod files;
 #[cfg(windows)]
 pub mod fixtures;
@@ -15,6 +18,8 @@ pub mod folder;
 #[cfg(windows)]
 #[path = "../../../skugga-repo/tests/common/ledger.rs"]
 pub mod ledger;
+#[cfg(windows)]
+pub mod listing;
 #[cfg(windows)]
 pub mod reader;
 pub mod reference;

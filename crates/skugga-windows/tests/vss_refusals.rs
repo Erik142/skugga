@@ -6,22 +6,20 @@
 mod common;
 
 use std::fs::{self, File};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
+use std::sync::Arc;
 
 use common::fixtures::Fixture;
 use common::folder::Folder;
 use common::reader::ReferenceReader;
-use common::run::{Run, back_up, new_repository, other_warnings, watched};
-use common::seam::Watcher;
+use common::run::{
+    Run, back_up, back_up_during, expect_no_backup, new_repository, other_warnings, watched,
+};
 use common::stored::expect_equal;
 use common::vhdx::disks::{Disk, Kind};
 use common::vhdx::volumes::{FileSystem, NewVolume};
 use common::vhdx::{Harness, Vhdx};
 use skugga_engine::Error;
-use skugga_engine::disk::{BitLocker, SourceDisk, Volume};
+use skugga_engine::disk::{BitLocker, SourceDisk};
 use skugga_engine::report::{Report, Warning};
 use skugga_format::header::ObjectId;
 use skugga_format::manifest::{Encryption, Stream, StreamContent};
@@ -36,11 +34,6 @@ fn attached<'a>(harness: &'a Harness, name: &str) -> Vhdx<'a> {
     let vhdx = harness.create_sized(name, 2, 512).unwrap();
     vhdx.attach().unwrap();
     vhdx
-}
-
-fn expect_no_backup(repository: &Repository) {
-    let list = repository.backups().unwrap();
-    assert!(list.valid.is_empty() && list.damaged.is_empty());
 }
 
 fn streams(repository: &Repository, backup: &ObjectId) -> Vec<Stream> {
@@ -112,35 +105,6 @@ fn excluded_partition_is_recorded_without_content() {
     );
 }
 
-/// Longer than a change of the disk takes.
-const LIMIT: Duration = Duration::from_secs(300);
-
-/// Stops the backup while the snapshot exists, until the test says go on.
-struct Pause {
-    created: Sender<()>,
-    go_on: Mutex<Receiver<()>>,
-}
-
-impl Pause {
-    /// Also returns what says that the snapshot exists, and what lets the backup go on.
-    fn new() -> (Self, Receiver<()>, Sender<()>) {
-        let (created, was_created) = mpsc::channel();
-        let (go_on, may_go_on) = mpsc::channel();
-        let pause = Self {
-            created,
-            go_on: Mutex::new(may_go_on),
-        };
-        (pause, was_created, go_on)
-    }
-}
-
-impl Watcher for Pause {
-    fn created(&self, _: &Volume) {
-        self.created.send(()).unwrap();
-        self.go_on.lock().unwrap().recv_timeout(LIMIT).unwrap();
-    }
-}
-
 /// AC-14.
 #[test]
 fn changed_partition_table_creates_no_backup() {
@@ -151,33 +115,16 @@ fn changed_partition_table_creates_no_backup() {
     let number = vhdx.disk_number().unwrap();
     let folder = Folder::new("table");
     let repository = new_repository(folder.path());
-    let (pause, was_created, go_on) = Pause::new();
     let devices = Devices::default();
-    let snapshots = watched(&devices, Arc::new(pause));
 
-    let result = thread::scope(|scope| {
-        let backup = scope.spawn(|| {
-            let run = Run {
-                devices: &devices,
-                disk: number,
-                snapshots: &snapshots,
-                repository: &repository,
-            };
-            run.start(&[])
-        });
-        // Otherwise the backup has failed before, and says why below.
-        if was_created.recv_timeout(LIMIT).is_ok() {
-            let added = NewVolume {
-                mib: Some(300),
-                file_system: FileSystem::Ntfs { cluster_size: 4096 },
-            };
-            disk.change(Kind::AddVolume(added)).unwrap();
-            go_on.send(()).unwrap();
-        }
-        backup.join().unwrap()
+    let result = back_up_during(&devices, number, &repository, || {
+        let added = NewVolume {
+            mib: Some(300),
+            file_system: FileSystem::Ntfs { cluster_size: 4096 },
+        };
+        disk.change(Kind::AddVolume(added)).unwrap();
     });
 
-    println!("{result:?}");
     assert_eq!(disk.roots().len(), 2, "nothing was added");
     let Err(Error::Source { source, .. }) = result else {
         panic!("{result:?}");

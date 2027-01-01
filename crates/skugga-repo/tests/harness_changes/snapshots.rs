@@ -12,7 +12,7 @@ use super::vhdx::Harness;
 use super::vhdx::disks::{Disk, Kind};
 use super::vhdx::names::SnapshotId;
 use super::vhdx::programs::{Change, Start};
-use super::vhdx::queries::{Query, none_is_no_error, volume_of_snapshot};
+use super::vhdx::queries::{Query, none_is_no_error, snapshots_of, volume_of_snapshot};
 
 /// With the real programs. The id is one that no snapshot has, so nothing is deleted.
 #[cfg(windows)]
@@ -137,6 +137,23 @@ fn volume_of_a_snapshot_is_found_by_the_id_of_the_snapshot() {
     ] {
         volume_of_snapshot(&list, own).unwrap_err();
     }
+}
+
+#[test]
+fn snapshots_of_a_volume_are_found_in_the_list_of_all() {
+    let all = [(1, 5), (2, 0), (3, 5)].map(|(id, disk)| (snapshot_of(id), volume_of(disk)));
+    let list = list_of_snapshots(&all);
+    for (disk, expected) in [(5, &[1, 3][..]), (0, &[2]), (7, &[])] {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|id| snapshot_of(*id).to_string())
+            .collect();
+        assert_eq!(snapshots_of(&list, &volume_of(disk)), Ok(expected));
+    }
+    assert_eq!(snapshots_of("", &volume_of(5)), Ok(Vec::new()));
+    // One whose volume is not told could be of any.
+    let cut = list.rsplit_once("Original Volume").unwrap().0;
+    snapshots_of(cut, &volume_of(0)).unwrap_err();
 }
 
 #[test]
