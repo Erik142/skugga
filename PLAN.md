@@ -2976,7 +2976,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 
 ### Tasks
 
-#### T-107 — Engine skeleton: restore a backup to a fake disk, in the required phases          [ ] todo
+#### T-107 — Engine skeleton: restore a backup to a fake disk, in the required phases          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-08, FR-10, FR-11, NFR-02, BR-01, BR-02, BR-05
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -2993,7 +2993,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_skeleton`
 - Gate: host [P]
 
-#### T-108 — Guard and os: read, flush, bring online, one user at a time          [ ] todo
+#### T-108 — Guard and os: read, flush, bring online, one user at a time          [x] done
 - Type: enabling (for T-110, T-114, T-116, T-117)
 - Requirements: FR-05, FR-09, FR-12, FR-15, FR-21; write-guard FR-05, FR-06, FR-08
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -3010,7 +3010,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER at P1
 - Gate: host [P], runner [R]
 
-#### T-109 — Harness: bring online, check a volume, ask about partitions          [ ] todo
+#### T-109 — Harness: bring online, check a volume, ask about partitions          [x] done
 - Type: enabling (for T-110, T-111, T-116, T-118, T-119)
 - Requirements: write-guard FR-15, BR-06, BR-07; for AC-02, AC-03, AC-12, AC-21
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -3025,7 +3025,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-repo --test harness_changes`; RUNNER at P1
 - Gate: host [P], runner [R]
 
-#### T-110 — Windows target and the first restore on a VHDX          [ ] todo
+#### T-110 — Windows target and the first restore on a VHDX          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-05, FR-08, FR-09; CI
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -3239,6 +3239,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2027-01-01: plan created, T-107 to T-121, all todo.
+- 2027-01-01: T-107 to T-110 done. CI run 53172295840 (push P1) green, all jobs under 10 min. Restore to a VHDX 82 MiB/s (2 GiB), fill 165, read 321; a detach ended the restore in 5 ms with `IncompleteTarget`.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
