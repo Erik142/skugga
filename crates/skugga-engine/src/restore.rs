@@ -195,9 +195,9 @@ fn expect_not_cancelled(cancel: &CancelToken) -> Result<(), Error> {
 fn tables_in_write_order(content: &ManifestContent) -> Result<[&RawExtent; 2], Error> {
     let of_role = |role| content.raw_extents.iter().find(|it| it.role == role);
     let tables = of_role(ExtentRole::Backup).zip(of_role(ExtentRole::Primary));
-    // A valid manifest of a disk has both.
+    // A valid manifest has both.
     let (backup, primary) = tables.ok_or(Error::Unsupported {
-        what: "restoring the backup of a single volume",
+        what: "a backup without partition tables",
     })?;
     Ok([backup, primary])
 }

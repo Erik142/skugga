@@ -164,6 +164,14 @@ impl RegionMap {
         &self.used
     }
 
+    /// Whether an allocation unit in these bytes of the region is used.
+    pub(crate) fn is_any_used(&self, bytes: &Range<u64>) -> bool {
+        let unit = u64::from(self.allocation_unit.bytes);
+        // At most 2^23, because the bytes are inside the region.
+        let mut units = (bytes.start / unit) as usize..bytes.end.div_ceil(unit) as usize;
+        units.any(|unit| is_used(&self.used, unit))
+    }
+
     /// The uncompressed bytes of the map blob.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
@@ -232,7 +240,7 @@ fn check(shape: &RegionShape, chunks: &[Chunk], used: &[u8]) -> Result<(), &'sta
     if used.len() != shape.bitmap_len() {
         return Err(WRONG_BITMAP_LEN);
     }
-    let is_used = |unit: usize| used[unit / 8] >> (unit % 8) & 1 != 0;
+    let is_used = |unit| is_used(used, unit);
     if (shape.unit_count()..used.len() * 8).any(is_used) {
         return Err("region map has a used unit after its end");
     }
@@ -245,6 +253,10 @@ fn check(shape: &RegionShape, chunks: &[Chunk], used: &[u8]) -> Result<(), &'sta
         }
     }
     Ok(())
+}
+
+const fn is_used(used: &[u8], unit: usize) -> bool {
+    used[unit / 8] >> (unit % 8) & 1 != 0
 }
 
 fn expect_count(value: u32, expected: usize, detail: &'static str) -> Result<(), FormatError> {

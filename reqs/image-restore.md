@@ -35,7 +35,7 @@ Terms: *target* = the image file being written. *Tables* = the raw extents with 
 - FR-10 [Must]: If the target exists, then the system shall refuse it unless overwriting was requested.
 - FR-11 [Must]: If the target's directory is the repository directory or lies below it, judged by file identity and not by the spelling of the path, then the system shall refuse it.
 - FR-21 [Must]: If an existing target has more than one hard link, then the system shall refuse it.
-- FR-12 [Must]: If the backup is of a single volume, then the system shall refuse it with `Unsupported`.
+- FR-12 [Must]: If the backup is of a single volume (source kind 2), then the system shall refuse it with `Corrupt`, or with `Unsupported` if its minor version is higher than the one this program writes. (Changed by [format-freeze](format-freeze.md) BR-01.)
 
 **Order and interruption**
 - FR-13 [Must]: When overwriting, the system shall discard the old content of the target before writing new content.
@@ -109,7 +109,7 @@ One criterion = one test. Images are compared by a test helper that does not use
 - AC-11 `refuses_target_inside_repository` (FR-11): Given a pack file as target, a new name in the repository, and the same through `..` and through a linked parent directory, When restored with overwriting, Then each is refused And the repository is unchanged.
 - AC-22 `refuses_repository_path_in_other_case` (FR-11): Given a file system that ignores case, as APFS does by default, and the repository path in other letter case, When a new name below it is the target, Then it is refused And the repository is unchanged. On a case-sensitive file system the test reports that it did not apply.
 - AC-23 `refuses_target_with_several_hard_links` (FR-21): Given a file outside the repository that is a hard link to a pack, and one that is linked twice elsewhere, When restored with overwriting, Then both are refused And both are unchanged.
-- AC-12 `volume_backup_is_refused` (FR-12): Given a backup of source kind 2, When restored, Then `Unsupported` is returned And no target exists.
+- AC-12 `volume_backup_is_refused` (FR-12): Given a backup of source kind 2, once with this minor version and once with a higher one, When restored, Then the first returns `Corrupt` and the second `Unsupported` And no target exists.
 
 **Order and interruption**
 - AC-13 `tables_are_written_after_flushed_content` (FR-13, FR-14): Given a target that records operations and holds an old image, When restored, Then the old content is discarded before the first write, a flush follows the last content write and precedes the first table write And another flush precedes the success report.
@@ -127,7 +127,7 @@ One criterion = one test. Images are compared by a test helper that does not use
 
 ### Non-Functional Requirements
 - NFR-01: A restore uses at most 512 MiB plus 64 bytes per indexed blob of heap memory, measured as in image-backup.
-- NFR-02: Exactly one module opens a file for writing outside the repository. No crate source names a disk or volume device path.
+- NFR-02: Exactly one module opens a file for writing outside the repository. Disks are written only through the guard, and the source search of [write-guard](write-guard.md) BR-07 finds no violation. (The second sentence replaced "No crate source names a disk or volume device path", see write-guard, "Required document changes".)
 - NFR-03: All tests pass on macOS arm64 and Linux.
 
 ### Verification
@@ -135,7 +135,7 @@ One criterion = one test. Images are compared by a test helper that does not use
 |---|---|
 | FR-01 to FR-22 | Test: the AC naming that FR |
 | NFR-01 | Test with a counting allocator |
-| NFR-02 | Inspection by search, repeated at milestone end |
+| NFR-02 | First sentence: inspection by search, repeated at milestone end. Second: [write-guard](write-guard.md) AC-14 |
 | NFR-03 | Test run on both systems; otherwise NOT VERIFIED |
 
 Not verified here: that a restored image boots or passes `chkdsk` (M3, M4), and real power loss while writing.

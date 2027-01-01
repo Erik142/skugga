@@ -5,14 +5,14 @@ use crate::Feature;
 use crate::header::seal;
 use crate::section::write_section;
 
-fn section(spec: &SectionSpec, body: &[u8]) -> Vec<u8> {
+pub(super) fn section(spec: &SectionSpec, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     write_section(&mut out, spec, body);
     out
 }
 
 /// A sealed file with the given sections.
-fn file(sections: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn file(sections: &[Vec<u8>]) -> Vec<u8> {
     let mut file = FileHeader::new(REPOSITORY, BACKUP)
         .encode(FileKind::Manifest)
         .to_vec();
@@ -22,7 +22,7 @@ fn file(sections: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// The sections of [`content`], one after the other.
-fn sections() -> [Vec<u8>; 8] {
+pub(super) fn sections() -> [Vec<u8>; 8] {
     let content = content();
     // The offsets in the rows below rely on it.
     assert_eq!(content.raw_extents[0].bytes.len(), 0x600);

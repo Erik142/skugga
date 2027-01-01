@@ -1,11 +1,15 @@
-//! Memory use of the parsers on valid and hostile input (NFR-02).
+//! Memory use of the parsers on valid and hostile input (NFR-02), and of verify and prune for
+//! backups with long lists.
 //!
 //! The counting allocator sees Rust allocations only, not those inside the zstd C library.
 
+mod common;
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;
 #[path = "../../skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
+#[path = "alloc_limits/maintenance.rs"]
+mod maintenance;
 
 gpt_builder::define_with_tables!();
 
@@ -144,19 +148,20 @@ fn index_cases() {
     hostile("tombstone count", &file, parse_tombstone);
 }
 
+/// Of a partition behind the smallest possible partition table.
 fn stream(len: u64) -> Stream {
     let region = 256 * MIB as u64;
     Stream {
         index: 0,
-        partition_number: 0,
-        type_guid: [0; 16],
+        partition_number: 1,
+        type_guid: [5; 16],
         partition_guid: [0; 16],
         attributes: 0,
-        first_lba: 0,
+        first_lba: 3,
         len,
         allocation_unit: AllocationUnit::new(4096).unwrap(),
         content: StreamContent::UsedUnits,
-        consistency: Consistency::NotApplicable,
+        consistency: Consistency::Vss,
         encryption: Encryption::None,
         file_system: FileSystem::Ntfs,
         name: [0; 72],
@@ -165,16 +170,17 @@ fn stream(len: u64) -> Stream {
     }
 }
 
-fn volume(stream_len: u64, omitted: usize) -> ManifestContent {
-    let range = OmittedRange {
-        offset: 0,
-        len: 1,
+/// A disk with one partition, which has room for the omitted ranges.
+fn one_partition(stream_len: u64, omitted: u64) -> ManifestContent {
+    let range = |index| OmittedRange {
+        offset: index * 4096,
+        len: 4096,
         reason: OmitReason::PageFile,
     };
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 0,
-            source: SourceKind::Volume,
+            source: SourceKind::Disk,
             tool_version: String::new(),
             host: String::new(),
             label: String::new(),
@@ -182,21 +188,23 @@ fn volume(stream_len: u64, omitted: usize) -> ManifestContent {
         disk: Disk {
             logical_sector_size: 512,
             physical_sector_size: 512,
-            total_sectors: stream_len / 512,
-            partition_style: PartitionStyle::None,
+            total_sectors: stream_len / 512 + 5,
+            partition_style: PartitionStyle::Gpt,
             guid: [0; 16],
-            partition_count: 0,
+            partition_count: 1,
         },
         raw_extents: vec![],
         streams: vec![stream(stream_len)],
         omitted: vec![OmittedRanges {
             stream_index: 0,
-            ranges: vec![range; omitted],
+            ranges: (0..omitted).map(range).collect(),
         }],
         statistics: None,
         failed_writers: None,
         unreadable: vec![],
-    }
+    };
+    with_tables(&mut content, 0);
+    content
 }
 
 fn encoded(content: ManifestContent) -> Vec<u8> {
@@ -204,8 +212,8 @@ fn encoded(content: ManifestContent) -> Vec<u8> {
     manifest.unwrap().encode()
 }
 
-fn manifest(stream_len: u64, omitted: usize) -> Vec<u8> {
-    encoded(volume(stream_len, omitted))
+fn manifest(stream_len: u64, omitted: u64) -> Vec<u8> {
+    encoded(one_partition(stream_len, omitted))
 }
 
 /// As many entries as a table of 1 MiB can hold.
@@ -213,15 +221,12 @@ const TABLE_ENTRIES: u32 = 8184;
 
 /// A disk with 128 partitions of 4 KiB and tables of [`TABLE_ENTRIES`].
 fn disk() -> ManifestContent {
-    let mut content = volume(4096, 0);
-    content.info.source = SourceKind::Disk;
-    content.disk.partition_style = PartitionStyle::Gpt;
+    let mut content = one_partition(4096, 0);
     content.disk.total_sectors = 1 << 20;
     content.omitted.clear();
     let partition = |index| Stream {
         index,
         partition_number: index + 1,
-        type_guid: [5; 16],
         first_lba: 4096 + u64::from(index) * 8,
         ..stream(4096)
     };
@@ -309,14 +314,12 @@ fn hostile_manifest(tag: u16, body: &[u8]) -> Vec<u8> {
 fn manifest_cases() {
     valid("many maps", &manifest(64 << 40, 0), parse_manifest);
     // One more than a power of two, where a growing list has just doubled.
-    valid(
-        "many omitted ranges",
-        &manifest(512, (1 << 18) + 1),
-        parse_manifest,
-    );
+    let count = (1 << 18) + 1;
+    let file = manifest(count * 4096, count);
+    valid("many omitted ranges", &file, parse_manifest);
 
     let mut info = vec![0; 24];
-    info[8] = 2;
+    info[8] = 1;
     info[16..22].fill(0xff);
     let mut extent = words(&[0, 0, u32::MAX, 1]);
     extent.push(0);
@@ -432,4 +435,5 @@ fn parsing_allocation_is_bounded() {
     pack_cases();
     region_map_cases();
     decompression_cases();
+    maintenance::omitted_lists_case();
 }

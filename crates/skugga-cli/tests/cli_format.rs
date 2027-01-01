@@ -115,6 +115,31 @@ fn newer_region_map_is_unsupported() {
     }
 }
 
+/// The source kind in a manifest: after the header of the file and that of the first section, and
+/// the creation time.
+const SOURCE_KIND: usize = HEADER_LEN + 16 + 8;
+
+/// format-freeze AC-03.
+#[test]
+fn reserved_source_kind_of_a_newer_version_is_unsupported() {
+    for (minor, label, code) in [(1, "unsupported", 1), (0, "damaged", 3)] {
+        let (workspace, content) = back_up(&Image::new(&[noise(1, CHUNK)]));
+        write_manifest(&workspace, id(1), content, minor);
+        let name = ObjectName::Manifest(id(1)).to_string();
+        let path = workspace.repo().join(&name);
+        let mut file = fs::read(&path).unwrap();
+        file.truncate(file.len() - TRAILER_LEN);
+        file[SOURCE_KIND] = 2;
+        seal(&mut file);
+        fs::write(path, file).unwrap();
+
+        let run = workspace.run([&"list"]);
+        assert_eq!(run.code, Some(code), "{run:?}");
+        assert!(has_line(&run, &format!("{label}  {name}  ")), "{run:?}");
+        assert_eq!(run.stdout.contains("damaged"), minor == 0, "{run:?}");
+    }
+}
+
 /// Sets an unknown incompatible flag in the header of the largest pack, as a later version would.
 /// Returns its path and where its directory starts.
 fn flag_pack(workspace: &Workspace) -> (PathBuf, usize) {

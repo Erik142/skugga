@@ -34,18 +34,15 @@ macro_rules! coded_enums {
 }
 
 coded_enums! {
-    /// What was backed up.
+    /// What was backed up. 2 is reserved for a single volume.
     SourceKind: u8 {
         Disk = 1,
-        /// A single volume, without a partition table.
-        Volume = 2,
         /// An image file of a disk. It follows all rules of a disk.
         ImageFile = 3,
     }
 
+    /// 0 is reserved for the backup of a single volume, which has no partition table.
     PartitionStyle: u8 {
-        /// Volume backup.
-        None = 0,
         Gpt = 1,
     }
 

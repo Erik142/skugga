@@ -21,12 +21,15 @@ pub(crate) fn expect_known(minor_version: u16) -> Result<(), Error> {
 }
 
 impl Repository {
-    /// Checks the versions of these manifests, all index files and all tombstones. The version of
-    /// a file that cannot be used is not known, and the caller decides what that means.
+    /// Checks the versions of these manifests, all index files and all tombstones. Fails with
+    /// [`Error::Unsupported`] too if this version cannot read one of them because a newer one wrote
+    /// it. The version of a file that is damaged or cannot be read is not known, and the caller
+    /// decides what that means.
     pub(crate) fn expect_known_versions(&self, backups: &[ObjectId]) -> Result<(), Error> {
         for id in backups {
             match self.manifest(id) {
                 Ok(manifest) => expect_known(manifest.minor_version())?,
+                Err(error @ Error::Unsupported { .. }) => return Err(error),
                 Err(error) => drop(blame_file(self, error)?),
             }
         }

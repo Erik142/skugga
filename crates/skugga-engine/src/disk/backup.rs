@@ -5,7 +5,9 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use skugga_format::gpt::SectorSize;
-use skugga_format::manifest::{self, BackupInfo, FailedWriters, RawExtent, SourceKind};
+use skugga_format::manifest::{
+    self, BackupInfo, FailedWriters, MAX_PHYSICAL_SECTOR_SIZE, RawExtent, SourceKind,
+};
 use skugga_repo::Repository;
 
 use super::plan::{Treatment, decide, decrypted, plan, stored};
@@ -17,9 +19,6 @@ use crate::backup::{Accepted, Control, backup_info};
 use crate::layout::DiskLayout;
 use crate::report::{Report, Warning};
 use crate::source::{BlockSource, read_range};
-
-/// Larger ones are not believed.
-const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiskBackupOptions {

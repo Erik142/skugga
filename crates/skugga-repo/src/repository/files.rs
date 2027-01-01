@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind};
 
 use skugga_format::FormatError;
-use skugga_format::header::{FileHeader, FileKind, ObjectId};
+use skugga_format::header::{FileKind, ObjectId, parse_sealed};
 
 use crate::error::{Error, MissingObject, StorageOp};
 use crate::repository::Repository;
@@ -82,7 +82,7 @@ pub(crate) fn not_regular() -> Error {
     Error::storage(StorageOp::OpenRead, source)
 }
 
-/// What an error from parsing a file means. If its header can be read and names another
+/// What an error from parsing a file means. If its checksum is right and its header names another
 /// repository, the file is not damaged, because somebody else may need it.
 pub(crate) fn parse_error(
     repository: &Repository,
@@ -91,8 +91,11 @@ pub(crate) fn parse_error(
     error: FormatError,
 ) -> Error {
     let is_corrupt = matches!(error, FormatError::Corrupt { .. });
-    let header = FileHeader::parse(file, kind);
-    if is_corrupt && header.is_ok_and(|header| header.repository_id != repository.id()) {
+    // The caller has limited the length already.
+    let intact = is_corrupt.then(|| parse_sealed(file, kind, usize::MAX).ok());
+    if let Some((header, _)) = intact.flatten()
+        && header.repository_id != repository.id()
+    {
         return Error::Foreign { object };
     }
     Error::format(object, error)

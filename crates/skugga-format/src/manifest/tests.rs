@@ -1,6 +1,9 @@
 use super::*;
+use crate::gpt::MICROSOFT_RESERVED;
 
 mod bytes;
+mod gaps;
+mod maps;
 mod rules;
 
 // `gpt` has its own copy of the builder in a private test module.
@@ -81,6 +84,23 @@ fn content() -> ManifestContent {
     };
     with_tables(&mut content, 0);
     content
+}
+
+/// Records the first stream without its content.
+fn leave_out(content: &mut ManifestContent, type_guid: Guid, encryption: Encryption) {
+    let stream = &mut content.streams[0];
+    stream.type_guid = type_guid;
+    stream.encryption = encryption;
+    stream.content = StreamContent::NotStored;
+    stream.consistency = Consistency::NotApplicable;
+    stream.file_system = FileSystem::Unknown;
+    stream.volume_serial = 0;
+    stream.map_ids.clear();
+    with_tables(content, 0);
+}
+
+fn leave_out_first(content: &mut ManifestContent) {
+    leave_out(content, [0x31; 16], Encryption::Unknown);
 }
 
 fn new(content: ManifestContent) -> Result<Manifest, FormatError> {

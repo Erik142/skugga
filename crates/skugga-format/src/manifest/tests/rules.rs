@@ -1,5 +1,6 @@
 //! Rules that span fields. A writer cannot create, and a reader does not accept, what breaks them.
 
+use super::bytes::{file, sections};
 use super::*;
 
 const DISK_LEN: u64 = 1 << 30;
@@ -64,16 +65,6 @@ fn set_stream_count(content: &mut ManifestContent, count: u32) {
     with_tables(content, 0);
 }
 
-fn make_volume(content: &mut ManifestContent) {
-    content.info.source = SourceKind::Volume;
-    content.disk.partition_style = PartitionStyle::None;
-    content.raw_extents.clear();
-    content
-        .streams
-        .iter_mut()
-        .for_each(|s| s.partition_number = 0);
-}
-
 fn make_image(content: &mut ManifestContent) {
     content.info.source = SourceKind::ImageFile;
     content
@@ -108,11 +99,7 @@ fn sizes_and_positions_on_the_disk_are_checked() {
         ("extent overflow", |c| set_extent(c, u64::MAX, 1)),
     ]);
     assert_all_accepted(&[
-        // A disk with a partition table ends with its backup table, a volume with its stream.
-        ("volume ends with a stream", |c| {
-            make_volume(c);
-            c.disk.total_sectors = 4096 + 257 * 2048
-        }),
+        // The disk ends with the backup table.
         ("disk with just room for the backup table", |c| {
             c.disk.total_sectors = 4096 + 257 * 2048 + 2;
             with_tables(c, 0);
@@ -146,32 +133,23 @@ fn region_count_follows_length_and_content() {
             c.streams[0].map_ids.push(BlobId::from_bytes([0; 32]));
         }),
         ("map id but not stored", |c| {
-            c.streams[0].content = StreamContent::NotStored;
-            c.streams[0].consistency = Consistency::NotApplicable;
+            leave_out_first(c);
+            c.streams[0].map_ids.push(BlobId::from_bytes([0; 32]));
         }),
     ]);
-    assert_all_accepted(&[("not stored", |c| {
-        c.streams[0].content = StreamContent::NotStored;
-        c.streams[0].consistency = Consistency::NotApplicable;
-        c.streams[0].map_ids.clear();
-    })]);
+    assert_all_accepted(&[("not stored", leave_out_first)]);
 }
 
 #[test]
 fn stream_that_is_not_stored_has_no_consistency() {
     fn omit_first(c: &mut ManifestContent, consistency: Consistency) {
-        c.streams[0].content = StreamContent::NotStored;
+        leave_out_first(c);
         c.streams[0].consistency = consistency;
-        c.streams[0].map_ids.clear();
     }
     assert_all_refused(&[
         ("snapshot", |c| omit_first(c, Consistency::Vss)),
         ("locked", |c| omit_first(c, Consistency::Locked)),
         ("read twice", |c| omit_first(c, Consistency::StableRead)),
-        ("volume", |c| {
-            make_volume(c);
-            omit_first(c, Consistency::Locked);
-        }),
         ("image", |c| {
             make_image(c);
             omit_first(c, Consistency::UnchangedFile);
@@ -180,49 +158,32 @@ fn stream_that_is_not_stored_has_no_consistency() {
 }
 
 #[test]
-fn source_kind_decides_about_partitions() {
-    assert_all_refused(&[
-        ("disk without partition style", |c| {
-            c.disk.partition_style = PartitionStyle::None
-        }),
-        ("disk with partition number 0", |c| {
-            c.streams[0].partition_number = 0
-        }),
-        ("volume with GPT", |c| {
-            make_volume(c);
-            c.disk.partition_style = PartitionStyle::Gpt;
-        }),
-        ("volume with a partition number", |c| {
-            make_volume(c);
-            c.streams[1].partition_number = 1;
-        }),
-    ]);
-    assert_all_accepted(&[("volume", make_volume)]);
+fn partition_number_is_not_0() {
+    assert_all_refused(&[("disk with partition number 0", |c| {
+        c.streams[0].partition_number = 0
+    })]);
 }
 
-/// Without extents, only the partition style rule can refuse these.
+/// Without extents, only the partition style rule can refuse these. No value can express them.
 #[test]
 fn disk_and_image_need_a_partition_style() {
-    assert_all_refused(&[
-        ("disk without partition style or extents", |c| {
-            c.disk.partition_style = PartitionStyle::None;
-            c.raw_extents.clear();
-        }),
-        ("image without partition style or extents", |c| {
-            make_image(c);
-            c.disk.partition_style = PartitionStyle::None;
-            c.raw_extents.clear();
-        }),
-    ]);
+    let detail = "unlisted value for PartitionStyle";
+    for source in [SourceKind::Disk, SourceKind::ImageFile] {
+        let mut sections = sections().to_vec();
+        sections[0][16 + 8] = source as u8;
+        sections[1][16 + 16] = 0;
+        let parsed = parse(&file(&sections));
+        assert_eq!(parsed, Err(FormatError::Corrupt { detail }), "{source:?}");
+        sections.drain(2..4);
+        let parsed = parse(&file(&sections));
+        let name = format!("{source:?} without extents");
+        assert_eq!(parsed, Err(FormatError::Corrupt { detail }), "{name}");
+    }
 }
 
 #[test]
 fn image_file_has_gpt_and_its_own_consistency() {
     assert_all_refused(&[
-        ("image without partition style", |c| {
-            make_image(c);
-            c.disk.partition_style = PartitionStyle::None;
-        }),
         ("image with partition number 0", |c| {
             make_image(c);
             c.streams[0].partition_number = 0;
@@ -251,9 +212,7 @@ fn image_file_has_gpt_and_its_own_consistency() {
         ("image", make_image),
         ("image with a stream that is not stored", |c| {
             make_image(c);
-            c.streams[0].content = StreamContent::NotStored;
-            c.streams[0].consistency = Consistency::NotApplicable;
-            c.streams[0].map_ids.clear();
+            leave_out_first(c);
         }),
     ]);
 }
@@ -265,6 +224,8 @@ fn limits_are_inclusive() {
             set_only_stream(c, 64 * TIB + 512)
         }),
         ("no streams", |c| set_stream_count(c, 0)),
+        // A partition cannot be empty.
+        ("empty stream", |c| c.streams[0].len = 0),
         ("129 streams", |c| set_stream_count(c, 129)),
         ("three extents", |c| {
             c.raw_extents = vec![c.raw_extents[0].clone(); 3]
@@ -278,17 +239,10 @@ fn limits_are_inclusive() {
     ]);
     assert_all_accepted(&[
         ("stream of 64 TiB", |c| set_only_stream(c, 64 * TIB)),
-        // A partition cannot be empty.
-        ("empty stream of a volume", |c| {
-            c.omitted.clear();
-            set_only_stream(c, 0);
-            make_volume(c);
-        }),
         ("128 streams", |c| set_stream_count(c, 128)),
         ("two extents", |c| assert_eq!(c.raw_extents.len(), 2)),
         ("strings of 1 KiB", |c| c.info.label = "x".repeat(1024)),
         ("no optional parts", |c| {
-            make_volume(c);
             c.omitted.clear();
             c.statistics = None;
         }),
@@ -311,17 +265,30 @@ fn stream_indexes_ascend_and_omitted_ranges_refer_to_them() {
                 ranges,
             });
         }),
-        ("range after the stream end", |c| omit(c, 257 * MIB - 1, 2)),
+        ("range after the stream end", |c| {
+            omit(c, 257 * MIB - 4096, 8192)
+        }),
         ("range overflow", |c| omit(c, u64::MAX, 2)),
     ]);
-    assert_all_accepted(&[("range at the stream end", |c| omit(c, 257 * MIB - 1, 1))]);
+    assert_all_accepted(&[("range at the stream end", |c| {
+        omit(c, 257 * MIB - 4096, 4096)
+    })]);
 }
 
 #[test]
 fn manifest_above_the_size_limit_cannot_be_created() {
     // Two lists of 24-byte entries that fill the limit without the rest of the file.
     let content = changed(|c| {
-        let ranges = vec![c.omitted[0].ranges[0]; MAX_MANIFEST_LEN / 48];
+        c.disk.total_sectors = 100 * TIB / 512;
+        c.streams = vec![stream(0, 2048, TIB), stream(1, 2048 + TIB / 512, TIB)];
+        with_tables(c, 0);
+        let range = |index| OmittedRange {
+            offset: index * 4096,
+            len: 4096,
+            ..c.omitted[0].ranges[0]
+        };
+        let count = MAX_MANIFEST_LEN as u64 / 48;
+        let ranges: Vec<_> = (0..count).map(range).collect();
         c.omitted = [0, 1]
             .map(|stream_index| OmittedRanges {
                 stream_index,

@@ -4,8 +4,10 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 
-use skugga_format::gpt::{Gpt, Partition, SectorSize};
-use skugga_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
+use skugga_format::gpt::{Gpt, MICROSOFT_RESERVED, Partition, SectorSize};
+use skugga_format::manifest::{
+    Consistency, Encryption, FileSystem, Guid, NOT_STORED_UNIT, Stream, StreamContent,
+};
 use skugga_format::region_map::AllocationUnit;
 
 use crate::Error;
@@ -16,10 +18,6 @@ use crate::source::{BlockSource, Provenance, read_range};
 
 /// The unit of partitions whose allocation is not known.
 const DEFAULT_UNIT: u32 = 4096;
-/// Microsoft reserved, E3C9E316-0B5C-4DB8-817D-F92DF00215AE. Nothing in it is worth keeping.
-pub(crate) const RESERVED: Guid = [
-    0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
-];
 
 /// Basic data, EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, and Windows recovery,
 /// DE94BBA4-06D1-4D40-A16A-BFD50179D6AC. Only they say that a partition is one NTFS volume: a
@@ -59,7 +57,7 @@ pub(super) fn plan<'a>(
     let mut warnings = Vec::new();
     for (index, partition) in (0..).zip(&gpt.partitions) {
         let stream = unknown(index, partition, source.provenance().consistency);
-        planned.push(if partition.type_guid == RESERVED {
+        planned.push(if partition.type_guid == MICROSOFT_RESERVED {
             skip(source, gpt.sector_size, stream, &mut warnings)?
         } else {
             examine(source, gpt.sector_size, stream, &mut warnings)?
@@ -68,7 +66,8 @@ pub(super) fn plan<'a>(
     Ok((planned, warnings))
 }
 
-/// Records a reserved partition without its content. Says so if it may hold data.
+/// Records a reserved partition without its content, in which nothing is worth keeping. Says so if
+/// it may hold data.
 pub(crate) fn skip<'a>(
     source: &dyn BlockSource,
     sector_size: SectorSize,
@@ -81,13 +80,27 @@ pub(crate) fn skip<'a>(
         partition: stream.partition_number,
         len: stream.len,
     }));
+    Ok(without_content(stream))
+}
+
+/// `stream` without its content, and without what would describe that.
+pub(crate) fn without_content<'a>(stream: Stream) -> Planned<'a> {
+    let encryption = match stream.type_guid {
+        MICROSOFT_RESERVED => Encryption::None,
+        _ => Encryption::Unknown,
+    };
     let stream = Stream {
         content: StreamContent::NotStored,
         consistency: Consistency::NotApplicable,
-        encryption: Encryption::None,
+        encryption,
+        file_system: FileSystem::Unknown,
+        allocation_unit: AllocationUnit::new(NOT_STORED_UNIT)
+            .expect("the format has a valid unit for this"),
+        volume_serial: 0,
+        map_ids: Vec::new(),
         ..stream
     };
-    Ok(Planned { stream, used: None })
+    Planned { stream, used: None }
 }
 
 /// `stream` is returned as it is unless it holds NTFS. BitLocker is refused.

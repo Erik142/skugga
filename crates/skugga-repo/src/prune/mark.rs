@@ -1,15 +1,15 @@
 //! Finding everything that the backups refer to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::StreamContent;
+use skugga_format::region_map::RegionMap;
 
 use super::cleanup::IndexFiles;
 use super::copies::Copies;
 use crate::cancel::CancelToken;
-use crate::check::{Region, WRONG_CHUNK_LEN};
+use crate::check::{MapUse, Region, WRONG_CHUNK_LEN, WalkedMaps};
 use crate::error::{Error, MissingObject, Remedy};
 use crate::mem_index::{EntryKey, MemIndex};
 use crate::reader::{blame_file, expect_pack, missing_blob, read_index};
@@ -85,6 +85,12 @@ impl Obstacle {
     }
 }
 
+/// Stops because the map of a region does not fit the manifest.
+fn misfit(region: &Region<'_>, error: Error) -> Error {
+    let object = file(ObjectName::Manifest(region.backup()));
+    Obstacle::new(object, error).stop(Some(region.backup()))
+}
+
 /// Fails if something has the name of a manifest but is no file. What such a backup needs would
 /// count as dead.
 pub(super) fn expect_regular_manifests(repository: &Repository) -> Result<(), Error> {
@@ -104,16 +110,12 @@ pub(super) fn expect_regular_manifests(repository: &Repository) -> Result<(), Er
     Err(obstacle.stop(backup))
 }
 
-/// Maps that were walked: the copy, and what it had to describe. Backups share maps, and one that
-/// fits one region need not fit another.
-type Walked = HashSet<(EntryKey, u64, u32, bool)>;
-
 /// Chooses a kept copy for each blob that a backup refers to, and reads all maps.
 pub(super) struct Marker<'a, 'r> {
     pub(super) repository: &'r Repository,
     pub(super) cancel: &'r CancelToken,
     pub(super) copies: &'a mut Copies<'r>,
-    pub(super) walked: Walked,
+    pub(super) walked: WalkedMaps,
 }
 
 impl Marker<'_, '_> {
@@ -136,20 +138,32 @@ impl Marker<'_, '_> {
     fn mark_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
         self.cancel.check()?;
         let map = self.keep(region.backup(), region.map_id, None)?;
-        let unit = region.stream.allocation_unit.bytes();
-        let all_used = region.stream.content == StreamContent::AllSectors;
-        if !self.walked.insert((map, region.len(), unit, all_used)) {
+        let map_use = MapUse::new(map, region);
+        if !self.walked.insert(map_use) {
             return Ok(());
         }
+        let map = match self.walked.take_last(&map_use) {
+            // What it refers to was kept then.
+            Some(map) => region
+                .check_omitted(&map)
+                .map(|()| map)
+                .map_err(|error| misfit(region, error))?,
+            None => self.keep_chunks(region, map)?,
+        };
+        self.walked.keep(&map_use, map);
+        Ok(())
+    }
+
+    /// Reads a map and keeps the chunks in it.
+    fn keep_chunks(&mut self, region: &Region<'_>, map: EntryKey) -> Result<RegionMap, Error> {
         let raw = self.read_map(region.backup(), map)?;
-        let map = region.parse_map(&raw).map_err(|error| {
-            let object = file(ObjectName::Manifest(region.backup()));
-            Obstacle::new(object, error).stop(Some(region.backup()))
-        })?;
+        let map = region
+            .parse_map(&raw)
+            .map_err(|error| misfit(region, error))?;
         for (id, len) in region.data(&map) {
             self.keep(region.backup(), id, Some(len))?;
         }
-        Ok(())
+        Ok(map)
     }
 
     fn read_map(&mut self, backup: ObjectId, map: EntryKey) -> Result<Vec<u8>, Error> {
