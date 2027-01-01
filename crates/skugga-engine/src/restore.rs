@@ -1,5 +1,6 @@
 //! Restoring a backup to an image of the original disk (`docs/architecture.md` section 4).
 
+mod disk;
 mod plan;
 
 use std::time::Instant;
@@ -23,6 +24,7 @@ use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
 use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
 use crate::target::{BlockTarget, DiskGeometry};
+pub use disk::{DiskRestore, restore_to_disk};
 use plan::Place;
 
 /// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
@@ -44,50 +46,108 @@ pub fn restore(
     target: &mut dyn BlockTarget,
     control: &Control<'_>,
 ) -> Result<RestoreReport, Error> {
-    let started = Instant::now();
-    // Its lock keeps everything that the manifest refers to from being removed.
-    let blobs = repository.reader()?;
-    let manifest = repository.manifest(backup)?;
-    let content = manifest.content();
-    let tables = tables_in_write_order(content)?;
+    Opened::new(repository, backup)?.restore_to(target, control)
+}
 
-    let progress = Reporter::new(control.progress, Phase::Check, stored_len(content));
-    blobs.check_backup(&manifest, control.cancel, |len| {
-        progress.counts().update(len, 0);
-        progress.report_if_due();
-    })?;
-    progress.report();
-    expect_not_cancelled(control.cancel)?;
+/// A backup that is to be restored.
+struct Opened<'a> {
+    started: Instant,
+    repository: &'a Repository,
+    /// Its lock keeps everything that the manifest refers to from being removed.
+    blobs: BlobReader<'a>,
+    manifest: Manifest,
+    /// In the order in which they are written.
+    tables: [RawExtent; 2],
+}
 
-    if let Some(directory) = repository.directory() {
-        target.expect_outside(directory)?;
+impl<'a> Opened<'a> {
+    fn new(repository: &'a Repository, backup: &ObjectId) -> Result<Self, Error> {
+        let started = Instant::now();
+        let blobs = repository.reader()?;
+        let manifest = repository.manifest(backup)?;
+        let tables = tables_in_write_order(manifest.content())?.map(Clone::clone);
+        Ok(Self {
+            started,
+            repository,
+            blobs,
+            manifest,
+            tables,
+        })
     }
-    // The checks can take long. From here on a lost lock no longer matters, because each chunk is
-    // checked before it is written.
-    blobs.check_lock()?;
-    target.prepare(geometry(content))?;
-    let mut restore = Restore {
-        blobs: &blobs,
-        manifest: &manifest,
-        chunk_size: ChunkSize::new(repository.chunk_size())
-            .expect("the configuration of an open repository has a valid chunk size"),
-        target,
-        cancel: control.cancel,
-        progress: progress.next_phase(Phase::Write),
-        written_bytes: 0,
-        unwritten_chunks: 0,
-    };
-    restore
-        .write_all(tables)
-        .map_err(|error| Error::IncompleteTarget {
-            source: Box::new(error),
+
+    fn restore_to(
+        &self,
+        target: &mut dyn BlockTarget,
+        control: &Control<'_>,
+    ) -> Result<RestoreReport, Error> {
+        let content = self.manifest.content();
+        let progress = self.check(control)?;
+        if let Some(directory) = self.repository.directory() {
+            target.expect_outside(directory)?;
+        }
+        target.reserve()?;
+        let prepared = self.prepare(target, control.cancel);
+        prepared.map_err(|error| match error {
+            Error::IncompleteTarget { .. } => error,
+            _ => target.release(error),
         })?;
-    Ok(RestoreReport {
-        written_bytes: restore.written_bytes,
-        unstored: unstored(content),
-        unreadable: unreadable(content),
-        duration: started.elapsed(),
-    })
+        let mut restore = Restore {
+            blobs: &self.blobs,
+            manifest: &self.manifest,
+            chunk_size: self.chunk_size(),
+            target,
+            cancel: control.cancel,
+            progress: progress.next_phase(Phase::Write),
+            written_bytes: 0,
+            unwritten_chunks: 0,
+        };
+        restore.write_all(&self.tables).map_err(Error::incomplete)?;
+        Ok(RestoreReport {
+            written_bytes: restore.written_bytes,
+            unstored: unstored(content),
+            unreadable: unreadable(content),
+            duration: self.started.elapsed(),
+        })
+    }
+
+    /// Checks the whole backup except for the content of its data blobs.
+    fn check<'c>(&self, control: &Control<'c>) -> Result<Reporter<'c>, Error> {
+        let total = stored_len(self.manifest.content());
+        let progress = Reporter::new(control.progress, Phase::Check, total);
+        let checked = |len| {
+            progress.counts().update(len, 0);
+            progress.report_if_due();
+        };
+        self.blobs
+            .check_backup(&self.manifest, control.cancel, checked)?;
+        progress.report();
+        expect_not_cancelled(control.cancel)?;
+        Ok(progress)
+    }
+
+    /// The last checks and the first change of the target.
+    fn prepare(&self, target: &mut dyn BlockTarget, cancel: &CancelToken) -> Result<(), Error> {
+        // The checks can take long. From here on a lost lock no longer matters, because each chunk
+        // is checked before it is written.
+        self.blobs.check_lock()?;
+        expect_not_cancelled(cancel)?;
+        target.prepare(self.geometry())
+    }
+
+    fn geometry(&self) -> DiskGeometry {
+        let disk = &self.manifest.content().disk;
+        let sector_size = disk.logical_sector_size;
+        DiskGeometry {
+            // The manifest is valid, so neither this nor the position of a stream overflows.
+            len: disk.total_sectors * u64::from(sector_size),
+            sector_size,
+        }
+    }
+
+    fn chunk_size(&self) -> ChunkSize {
+        ChunkSize::new(self.repository.chunk_size())
+            .expect("the configuration of an open repository has a valid chunk size")
+    }
 }
 
 /// Size of all partitions whose content is stored.
@@ -97,15 +157,6 @@ fn stored_len(content: &ManifestContent) -> u64 {
         .filter(|stream| stream.content != StreamContent::NotStored)
         .map(|stream| stream.len)
         .sum()
-}
-
-fn geometry(content: &ManifestContent) -> DiskGeometry {
-    let sector_size = content.disk.logical_sector_size;
-    DiskGeometry {
-        // The manifest is valid, so neither this nor the position of a stream overflows.
-        len: content.disk.total_sectors * u64::from(sector_size),
-        sector_size,
-    }
 }
 
 fn expect_not_cancelled(cancel: &CancelToken) -> Result<(), Error> {
@@ -147,7 +198,7 @@ struct Window {
 }
 
 impl Restore<'_> {
-    fn write_all(&mut self, tables: [&RawExtent; 2]) -> Result<(), Error> {
+    fn write_all(&mut self, tables: &[RawExtent; 2]) -> Result<(), Error> {
         let mut regions = Region::all_of(self.manifest, self.chunk_size).peekable();
         while regions.peek().is_some() {
             self.write_window(regions.by_ref().take(MAPS_PER_WINDOW))?;

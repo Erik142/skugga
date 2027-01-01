@@ -28,7 +28,9 @@ pub(crate) fn expect_file_path(path: &Path) -> Result<(), Error> {
         Some(Special::Device) => "the path names a device",
         Some(Special::Stream) => "the path names an alternate data stream",
     };
-    Err(Error::InvalidArgument { detail })
+    Err(Error::InvalidArgument {
+        detail: detail.into(),
+    })
 }
 
 /// Whether Windows leaves out the end of a name, so that it leads to a file with another one.

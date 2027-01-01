@@ -73,7 +73,9 @@ pub(crate) fn used_within(
     window: Range<u64>,
     read: &ReadBitmap<'_>,
 ) -> Result<Vec<u8>, Error> {
-    let invalid = |detail| Error::InvalidArgument { detail };
+    let invalid = |detail: &'static str| Error::InvalidArgument {
+        detail: detail.into(),
+    };
     // The bytes of the partition that one byte of the bitmap describes.
     let step = 8 * geometry.cluster_size;
     if window.start > window.end || window.end > partition_len {

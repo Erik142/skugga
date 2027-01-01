@@ -256,7 +256,7 @@ pub(crate) fn backup_info(
 ) -> Result<BackupInfo, Error> {
     if label.len() > MAX_LABEL_LEN {
         return Err(Error::InvalidArgument {
-            detail: "label is longer than 1 KiB",
+            detail: "label is longer than 1 KiB".into(),
         });
     }
     // A clock before 1970 is recorded as 1970; the time is informational.

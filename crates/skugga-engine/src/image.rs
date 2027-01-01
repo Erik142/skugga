@@ -62,7 +62,7 @@ impl ImageFile {
             path.starts_with(&repository) || is_repository_file(&self.file, &repository)?;
         if is_inside {
             return Err(Error::InvalidArgument {
-                detail: "the image is inside the repository",
+                detail: "the image is inside the repository".into(),
             });
         }
         Ok(())
@@ -183,7 +183,7 @@ fn expect_regular(metadata: &Metadata) -> Result<(), Error> {
         return Ok(());
     }
     Err(Error::InvalidArgument {
-        detail: "the image is not a regular file",
+        detail: "the image is not a regular file".into(),
     })
 }
 

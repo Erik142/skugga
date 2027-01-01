@@ -49,7 +49,7 @@ impl BlockTarget for Disk {
         self.operations.push("prepare");
         if self.too_small {
             return Err(Error::InvalidArgument {
-                detail: "the target is too small",
+                detail: "the target is too small".into(),
             });
         }
         self.geometry = Some(geometry);

@@ -20,7 +20,7 @@ impl DiskLayout {
         let (disk, primary_sector) = match sector_size {
             Some(bytes) => {
                 let sector_size = SectorSize::new(bytes).ok_or(Error::InvalidArgument {
-                    detail: "sector size is neither 512 nor 4096",
+                    detail: "sector size is neither 512 nor 4096".into(),
                 })?;
                 find_primary(source, &[sector_size])?
             }
@@ -69,7 +69,8 @@ fn find_primary(
     if valid.len() > 1 {
         return Err(Error::InvalidArgument {
             detail: "the image has partition tables for 512 and 4096 bytes, \
-                     so the sector size must be stated",
+                     so the sector size must be stated"
+                .into(),
         });
     }
     match valid.pop().or_else(|| invalid.pop()) {

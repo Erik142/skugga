@@ -40,6 +40,19 @@ fn incomplete(cause: Error) -> Error {
     }
 }
 
+fn guard_refused() -> Error {
+    Error::GuardRefused {
+        disk: 7,
+        reason: "it holds a page file".into(),
+    }
+}
+
+fn left_offline(cause: Error) -> Error {
+    Error::LeftOffline {
+        source: Box::new(cause),
+    }
+}
+
 fn partly_forgotten(cause: Error) -> Error {
     Error::PartlyForgotten {
         forgotten: vec![
@@ -100,13 +113,17 @@ fn every_error_has_its_exit_code() {
     let missing = MissingObject::File(ObjectName::Config);
     let table = TableCopy::Primary;
     let cases = [
-        (Error::InvalidArgument { detail: "" }, 2),
+        (Error::InvalidArgument { detail: "".into() }, 2),
         (Error::Unsupported { what: "" }, 1),
         (Error::InvalidTable { table, detail: "" }, 1),
         (unreadable_source(), 1),
         (unsupported_partition(), 1),
         (no_privileges(), 1),
         (target_full(), 1),
+        (guard_refused(), 1),
+        (left_offline(guard_refused()), 1),
+        (left_offline(unreadable()), 1),
+        (left_offline(corrupt()), 3),
         (Error::EncryptedVolume { partition: 1 }, 1),
         (Error::Cancelled, 1),
         (Error::NotEmpty, 2),
@@ -143,6 +160,15 @@ fn message_does_not_deny_a_backup_that_was_created() {
          repo.cfg is damaged: "
     );
     assert_eq!(message(corrupt()), "cannot back up: repo.cfg is damaged: ");
+}
+
+#[test]
+fn message_says_that_a_disk_was_left_offline() {
+    assert_eq!(
+        Failure::from(left_offline(guard_refused())).message("cannot restore"),
+        "cannot restore: nothing was written, but the disk could not be brought online again: \
+         disk 7 may not be written: it holds a page file"
+    );
 }
 
 #[test]

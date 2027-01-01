@@ -22,6 +22,7 @@ pub mod report;
 pub mod restore;
 pub mod source;
 pub mod target;
+pub mod target_disk;
 pub mod target_file;
 
 pub use error::Error;
