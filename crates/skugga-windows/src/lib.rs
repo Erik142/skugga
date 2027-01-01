@@ -1,9 +1,28 @@
-//! Snapshots (VSS) of the volumes of a running Windows, and the state of BitLocker on them. Empty
-//! on other systems.
+//! The disks of a running Windows as the source of a backup: reading them, snapshots (VSS) of
+//! their volumes, and the state of BitLocker on those. Empty on other systems.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(any(windows, test))]
+mod answers;
+#[cfg(windows)]
+mod bitlocker;
+#[cfg(windows)]
+mod device;
+#[cfg(windows)]
+mod disk;
 #[cfg(windows)]
 mod ffi;
+#[cfg(any(windows, test))]
+mod pool;
+#[cfg(windows)]
+mod snapshot;
 #[cfg(windows)]
 pub mod vss;
+
+#[cfg(windows)]
+pub use device::{Devices, Opened};
+#[cfg(windows)]
+pub use disk::WindowsDisk;
+#[cfg(windows)]
+pub use snapshot::VssSnapshots;

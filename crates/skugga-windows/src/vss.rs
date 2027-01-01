@@ -21,6 +21,12 @@ impl HResult {
     pub const SNAPSHOT_NOT_FOUND: Self = Self(ffi::SNAPSHOT_NOT_FOUND);
 }
 
+impl From<HResult> for skugga_engine::disk::HResult {
+    fn from(result: HResult) -> Self {
+        Self(result.0.cast_unsigned())
+    }
+}
+
 impl fmt::Debug for HResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HResult({:#010x})", self.0)
@@ -73,6 +79,10 @@ pub struct Session {
     session: *mut ffi::Session,
     calls: Vec<Call>,
 }
+
+// SAFETY: the shim allows that a session moves between threads, as long as it takes one call at a
+// time. Every call that reaches the shim borrows the session exclusively.
+unsafe impl Send for Session {}
 
 impl Session {
     /// The snapshots will be gone after the session, and applications do not take note of the

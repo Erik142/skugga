@@ -1,18 +1,23 @@
 [package]
 name = "skugga-windows"
-description = "Snapshots of Windows volumes, and what BitLocker says about them"
+description = "The disks of a running Windows as the source of a backup, read through snapshots"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+skugga-engine = { path = "../skugga-engine" }
+skugga-os.workspace = true
+
 [build-dependencies]
 cc = { version = "1.15.0", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
+skugga-format.workspace = true
 skugga-guard.workspace = true
-skugga-os.workspace = true
+skugga-repo = { path = "../skugga-repo" }
 windows-sys = { version = "0.61.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_System_IO",

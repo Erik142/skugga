@@ -95,6 +95,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
         "crates/skugga-repo/tests/vhdx_harness/images.rs",
         Purpose::Script,
     ),
+    // Opens disks and snapshots for reading, and volumes without any access.
+    ("crates/skugga-windows/src/device.rs", Purpose::Read),
+    // Reads a disk.
+    ("crates/skugga-windows/tests/vss_device.rs", Purpose::Read),
     // Reads volumes and snapshots, and asks for their length.
     (
         "crates/skugga-windows/tests/vss_lifecycle.rs",
