@@ -59,7 +59,7 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now(&self) -> Instant {
         if self.is_hanging.load(Ordering::SeqCst) {
-            self.advance(Duration::from_secs(1));
+            self.advance(Duration::from_millis(500));
         }
         self.start + self.passed()
     }

@@ -122,8 +122,6 @@ fn explain(reference: &Reference, units: &BTreeMap<u64, Vec<u8>>) {
     let contents: HashSet<_> = units.values().cloned().collect();
     let origins = copy.find(&contents);
     let numbers: Vec<_> = units.keys().copied().collect();
-    // The snapshot is gone. Only a file that it was kept in has changed since.
-    let owners_now: BTreeMap<_, _> = live.owners(&numbers).into_iter().collect();
     let say = |(&unit, stored): (&u64, &Vec<u8>)| {
         let place = copy.place(unit);
         let now = live.read(place.start, stored.len());
@@ -138,12 +136,12 @@ fn explain(reference: &Reference, units: &BTreeMap<u64, Vec<u8>>) {
             ("the live volume now", &now),
         ];
         let origin = distance(unit, origins.get(stored).copied());
-        let owner = reference.owners.get(&unit).or(owners_now.get(&unit));
+        let owner = reference.owners.get(&unit);
         let text = format!(
             "{returned}; stored {}; same content in {origin}; expected {}; of {}",
             likeness(stored, &known),
             likeness(&copy.first(unit), &known),
-            owner.map_or("no file", String::as_str),
+            owner.map_or("no known file", String::as_str),
         );
         (unit, text)
     };
