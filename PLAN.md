@@ -2760,7 +2760,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER (P5)
 - Gate: [P] + [R]
 
-#### T-102 — No snapshot stays: failures, kill, lost snapshot          [ ] todo
+#### T-102 — No snapshot stays: failures, kill, lost snapshot          [x] done
 - Type: slice
 - Requirements: FR-10, FR-13, FR-14, BR-03, BR-06
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2895,3 +2895,4 @@ Push points (Q-L):
 - 2027-01-01: T-106 written (a49a4d8). Code review: no blocker, no production bug; two majors fixed (1682f70 AC-21 test, 1760df3 10-minute limits). Minors listed, not fixed: tolerance accepts any value for a unit that changed between reference reads (`compare.rs`); AC-18's 10 s start not asserted; dead code in `ffi.rs`; `vss_repeated.rs` is a diagnostic in the required gate; duplicated helpers in `vss_device.rs`; comment in `fake_clock.rs`. Run 53116640552: only AC-03, AC-04 and the repeated backups fail; longest job 448 s. Still to do: qa-verifier once the open criteria are decided, P7, pull request and merge (asked separately). The `build` job of build.yml keeps its 30-minute limit.
 - 2027-01-01: user decided that content checks ignore shadow storage files (906704b, 33b2fcc); AC-03's second block confirmed to be one. T-97, T-98, T-99 and T-106 done.
 - 2027-01-01: final QA: 25 criteria pass, AC-06/22/26/27 pending a VM, AC-20 half built, AC-31's snapshot half read nothing (fixed, aa8b4a4). Run 53136098668 green on aa8b4a4, longest job 451 s. Run 53133987548 failed only on `tombstone_of_a_pack_behind_a_link_stays`, an older test, fixed in a session of its own. Open: AC-20 delete-by-id (T-102), pull request and merge.
+- 2027-01-01: the user approved a delete-by-id call for the harness (7bc3005, test-only cargo feature). Security review: no finding above low. Run 53146858765 green, longest job 420 s; both halves of AC-20 pass. T-102 done. Lows listed, not fixed: release guard relies on `debug_assertions`; the source search does not check the two feature gates; `vss_delete_snapshot` is `pub` without its own runner check. BR-07 of write-guard.md does not list the new search rule. Open: pull request and merge.

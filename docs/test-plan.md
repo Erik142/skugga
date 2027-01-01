@@ -208,12 +208,6 @@ Known gaps, found in review and not fixed (low):
 
 Criteria of [vss-backup.md](https://github.com/Erik142/skugga/blob/main/reqs/vss-backup.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files.
 
-### Open: do not count as passed
-
-| Item | State |
-|---|---|
-| AC-20, snapshot deleted by its id | BUILT, NOT VERIFIED: it has not run in CI yet. The other half (shadow storage overflows) passed in run 53136098668, before the test was changed |
-
 ### Content checks and shadow storage
 
 AC-01, AC-03, AC-04, AC-09, AC-10 and the repeated backups failed now and then on clusters of VSS's shadow storage files, for which a snapshot can return something else at each read. Decided: the checks skip the content of these clusters, and only these, if Windows names such a file as their owner. Each test prints how many it skipped. AC-09 and AC-10 count chunks with such clusters as differing. For AC-03, run 53131299255 showed that each second block with a number is in such a file. Since the change these tests passed in the four runs 53131299255 to 53136098668.
