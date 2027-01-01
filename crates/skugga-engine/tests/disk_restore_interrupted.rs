@@ -171,6 +171,50 @@ fn disk_that_cannot_be_taken_offline_is_not_changed() {
     }
 }
 
+/// Restores to a disk that goes offline without saying so, and then has the other fault.
+fn taken_offline_unconfirmed(
+    scenario: &Overwritten,
+    was_online: bool,
+    then: Option<Fault>,
+) -> (Error, Vec<Event>) {
+    let mut disk = scenario.disk_that_was(was_online);
+    disk.fault.set(Some(Fault::Unconfirmed));
+    let fault = Rc::clone(&disk.fault);
+    disk.after_offline = Box::new(move || fault.set(then));
+
+    let result = scenario.stored.restore(&mut disk);
+
+    assert_eq!(scenario.state(&disk, "unconfirmed"), State::Unchanged);
+    (result.unwrap_err(), disk.events)
+}
+
+/// Otherwise it would stay offline although nothing was written (disk-restore FR-12).
+#[test]
+fn disk_that_went_offline_without_an_answer_is_brought_online() {
+    let scenario = Overwritten::new();
+    let is_named = |error: &Error| {
+        let step = TargetOp::TakeOffline;
+        matches!(error, Error::Target { op, .. } if *op == step)
+    };
+
+    let (error, events) = taken_offline_unconfirmed(&scenario, true, None);
+    assert!(is_named(&error), "{error:?}");
+    assert_eq!(events, [Event::Offline, Event::Online]);
+
+    let (error, events) = taken_offline_unconfirmed(&scenario, false, None);
+    assert!(is_named(&error), "{error:?}");
+    assert_eq!(events, [Event::Offline]);
+
+    for then in [Fault::StaysOffline, Fault::Replaced] {
+        let (error, events) = taken_offline_unconfirmed(&scenario, true, Some(then));
+        let Error::LeftOffline { source } = error else {
+            panic!("{then:?}: {error:?}");
+        };
+        assert!(is_named(&source), "{then:?}: {source:?}");
+        assert_eq!(events, [Event::Offline], "{then:?}");
+    }
+}
+
 /// Cancels a restore once the disk is offline, which then cannot be brought online.
 fn cancelled_offline(scenario: &Overwritten, was_online: bool) -> Error {
     let cancel = CancelToken::default();

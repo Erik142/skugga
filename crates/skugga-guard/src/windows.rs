@@ -1,6 +1,6 @@
 //! The disks and volumes of this computer. This is the only file of the program that opens one.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
@@ -14,7 +14,7 @@ use crate::authorize::{DiskLocks, WritableDisk};
 use crate::collect::Disk;
 use crate::facts::BusType;
 use crate::ledger::{self, Entry};
-use crate::places::{Computer, VolumeName, Volumes};
+use crate::places::{Computer, FolderEntry, VolumeName, Volumes};
 
 pub(crate) struct OpenDisk(File);
 
@@ -167,6 +167,18 @@ impl Computer for ThisComputer {
     fn final_path(&self, folder: &Path) -> io::Result<String> {
         let folder = open_folder(folder).map_err(tell_missing_server)?;
         skugga_os::final_path(&folder)
+    }
+
+    fn entries(&self, folder: &Path) -> io::Result<Vec<FolderEntry>> {
+        let entry = |entry: io::Result<fs::DirEntry>| {
+            let entry = entry?;
+            Ok(FolderEntry {
+                // With a replaced character, the name leads nowhere, so that a link is refused.
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_link: entry.file_type()?.is_symlink(),
+            })
+        };
+        fs::read_dir(folder)?.map(entry).collect()
     }
 
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>> {

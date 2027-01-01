@@ -22,9 +22,13 @@ pub trait BlockTarget {
     fn expect_outside(&self, repository: &Path) -> Result<(), Error>;
 
     /// Called once all that can take long was checked, and before the last checks. Keeps the system
-    /// from using the target, without changing its content. After an error, nothing changed.
-    fn reserve(&mut self) -> Result<(), Error> {
-        Ok(())
+    /// from using the target, without changing its content. After an error other than
+    /// [`Error::LeftOffline`], the target is as it was.
+    ///
+    /// Returns whether files can be gone now, because they were on the target. Then the packs are
+    /// looked for again before the target is changed.
+    fn reserve(&mut self) -> Result<bool, Error> {
+        Ok(false)
     }
 
     /// Undoes [`Self::reserve`]. Called if the restore ends after it because of `error`, and the

@@ -14,7 +14,8 @@ use super::control::request;
 use super::disk::attributes;
 
 /// Dismounts the volumes of the disk, and keeps Windows from using them until the disk is brought
-/// online, also after a restart. Needs a handle that can read and write.
+/// online, also after a restart. Needs a handle that can read and write. After an error, the disk
+/// can be offline.
 pub fn take_offline(disk: &File) -> io::Result<()> {
     set(disk, State::Offline)?;
     if is_online(disk)? {
@@ -24,13 +25,14 @@ pub fn take_offline(disk: &File) -> io::Result<()> {
 }
 
 /// Lets Windows use the volumes of the disk again, also after a restart. Needs a handle that can
-/// read and write.
+/// read and write. Succeeds if the disk is online afterwards, whatever Windows said to the change.
 pub fn bring_online(disk: &File) -> io::Result<()> {
-    set(disk, State::Online)?;
-    if !is_online(disk)? {
-        return Err(io::Error::other("the disk is still offline"));
+    let changed = set(disk, State::Online);
+    if is_online(disk)? {
+        return Ok(());
     }
-    Ok(())
+    changed?;
+    Err(io::Error::other("the disk is still offline"))
 }
 
 pub fn is_online(disk: &File) -> io::Result<bool> {

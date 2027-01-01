@@ -34,6 +34,11 @@ impl<'a> UsedDisk<'a> {
     /// The volume has FAT32, because NTFS writes to its log each time that it is mounted. So the
     /// whole disk can be compared, also after it was offline.
     pub fn new(vhdx: &'a Vhdx) -> Self {
+        Self::holding(vhdx, |_| {})
+    }
+
+    /// As [`Self::new`], with what `add` puts on the volume, or changes about it.
+    pub fn holding(vhdx: &'a Vhdx, add: impl FnOnce(&Disk)) -> Self {
         vhdx.attach().unwrap();
         let volume = NewVolume {
             start_mib: None,
@@ -47,6 +52,7 @@ impl<'a> UsedDisk<'a> {
         file.write_all(&bytes).unwrap();
         file.sync_all().unwrap();
         drop(file);
+        add(&disk);
         // What Windows writes to a volume that it finds is then there before the content is read.
         disk.change(Kind::Offline).unwrap();
         disk.change(Kind::Online).unwrap();

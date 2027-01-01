@@ -127,6 +127,10 @@ impl Computer for Fake {
         Ok(folder.to_str().unwrap().to_owned())
     }
 
+    fn entries(&self, _: &Path) -> io::Result<Vec<FolderEntry>> {
+        Ok(Vec::new())
+    }
+
     fn shared_folder(&self, _: &str) -> io::Result<Option<String>> {
         Ok(None)
     }

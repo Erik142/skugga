@@ -1,5 +1,6 @@
 //! Checking that everything a backup refers to is stored.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 
@@ -13,7 +14,7 @@ use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 use crate::cancel::CancelToken;
 use crate::error::Error;
 use crate::mem_index::{BlobLocation, EntryKey};
-use crate::reader::{BlobReader, check_still_there, missing_blob};
+use crate::reader::{BlobReader, check_still_there, expect_pack, missing_blob};
 use crate::repository::files;
 use crate::storage::{ObjectKind, ObjectName};
 
@@ -40,6 +41,10 @@ impl Expected {
 /// The lengths of all pack files.
 type Packs = HashMap<ObjectId, u64>;
 
+/// The packs from which a backup can be read, and the lengths that they must have.
+#[derive(Debug)]
+pub struct NeededPacks(Vec<(ObjectId, Option<u64>)>);
+
 impl BlobReader<'_> {
     /// Checks what can be known about the backup of a manifest from this repository without
     /// reading its data: each region map is valid, and each blob has an indexed copy of the
@@ -56,6 +61,17 @@ impl BlobReader<'_> {
         cancel: &CancelToken,
         on_region: impl FnMut(u64),
     ) -> Result<(), Error> {
+        self.find_packs(manifest, cancel, on_region).map(drop)
+    }
+
+    /// Like [`check_backup`](Self::check_backup), and returns the packs that have the blobs, for
+    /// [`expect_packs`](Self::expect_packs).
+    pub fn find_packs(
+        &self,
+        manifest: &Manifest,
+        cancel: &CancelToken,
+        on_region: impl FnMut(u64),
+    ) -> Result<NeededPacks, Error> {
         // The index was loaded before, so every pack it lists was already published.
         let packs = match files::list_files(self.repository.storage(), ObjectKind::Pack) {
             // A link in place of `packs/` is not listed, but reading may follow it. Each pack is
@@ -65,24 +81,43 @@ impl BlobReader<'_> {
             }
             packs => packs?.into_iter().collect(),
         };
+        let needed = RefCell::new(HashSet::new());
         let expect_blob = |id: &BlobId, expected| {
-            self.first_usable(id, |copy| self.expect_copy(copy, expected, &packs))
-                .map_err(|error| check_still_there(self.repository, error))
+            let pack = self.first_usable(id, |copy| self.expect_copy(copy, expected, &packs));
+            let pack = pack.map_err(|error| check_still_there(self.repository, error))?;
+            needed.borrow_mut().insert(pack);
+            Ok(())
         };
         let references = References {
             manifest,
             blobs: self,
             cancel,
         };
-        references.check(expect_blob, on_region)
+        references.check(expect_blob, on_region)?;
+        let mut needed: Vec<_> = needed.into_inner().into_iter().collect();
+        needed.sort_unstable();
+        Ok(NeededPacks(needed))
     }
 
+    /// Checks again that these packs exist with the right length, which asks the storage once for
+    /// each. They can be gone if the storage has changed since, for example because a link led to
+    /// a disk that is offline now.
+    pub fn expect_packs(&self, packs: &NeededPacks, cancel: &CancelToken) -> Result<(), Error> {
+        for &(pack, len) in &packs.0 {
+            cancel.check()?;
+            expect_pack(self.repository, pack, len)
+                .map_err(|error| check_still_there(self.repository, error))?;
+        }
+        Ok(())
+    }
+
+    /// Returns the pack of the copy and its length.
     fn expect_copy(
         &self,
         copy: &BlobLocation,
         expected: Expected,
         packs: &Packs,
-    ) -> Result<(), Error> {
+    ) -> Result<(ObjectId, Option<u64>), Error> {
         let info = &copy.entry.info;
         if info.blob_type != expected.blob_type() {
             return Err(missing_blob(&info.id));
@@ -97,7 +132,7 @@ impl BlobReader<'_> {
                 object: ObjectName::Pack(copy.pack),
                 detail: WRONG_CHUNK_LEN,
             }),
-            Expected::Map | Expected::Chunk(_) => Ok(()),
+            Expected::Map | Expected::Chunk(_) => Ok((copy.pack, copy.pack_len)),
         }
     }
 }
