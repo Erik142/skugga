@@ -316,17 +316,30 @@ fn advice_for_a_linked_pack_directory_is_not_to_forget() {
     }
 }
 
+/// A repository with two backups whose packs are in different directories, and the first backup with
+/// its pack. The directory of a pack follows from its random id, so two packs can share one.
+fn with_two_pack_directories() -> (TempDir, Repository, ObjectId, ObjectId) {
+    loop {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = create(dir.path(), 0);
+        let backup = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
+        let pack = pack_ids(dir.path())[0];
+        back_up(&repository, "", &noise_chunks(5..6)).unwrap();
+        let directory = pack.as_bytes()[0];
+        let packs = pack_ids(dir.path()).into_iter();
+        if packs.filter(|it| it.as_bytes()[0] == directory).count() == 1 {
+            return (dir, repository, backup, pack);
+        }
+    }
+}
+
 /// A retired pack without live blobs is not gone only because its directory is a link for a
 /// while. Without the tombstone, a later backup would reuse what may be bad in it.
 #[test]
 fn tombstone_of_a_pack_behind_a_link_stays() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, repository, backup, pack) = with_two_pack_directories();
     let root = dir.path();
-    let repository = create(root, 0);
-    let backup = back_up(&repository, "", &noise_chunks(0..3)).unwrap();
-    let pack = pack_ids(root)[0];
-    // Another backup keeps the prune from having nothing to do.
-    back_up(&repository, "", &noise_chunks(5..6)).unwrap();
+    // The other backup keeps the prune from having nothing to do.
     repository.forget(&[backup]).unwrap();
     write_tombstone(root, &repository, vec![pack]);
     let directory = path(root, ObjectName::Pack(pack))
