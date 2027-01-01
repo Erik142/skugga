@@ -13,6 +13,7 @@ use super::ledger::{self, Ledger, Making};
 
 pub mod aside;
 pub mod disks;
+pub mod fixed;
 pub mod image;
 pub mod names;
 mod nested;

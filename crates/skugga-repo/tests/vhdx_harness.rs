@@ -1,6 +1,8 @@
 //! The harness for disk images: what it asks of `diskpart`, its ledger, and its cleanup after a
 //! failure (write-guard FR-11, FR-12).
 
+#[path = "vhdx_harness/copies.rs"]
+mod copies;
 #[path = "vhdx_harness/images.rs"]
 mod images;
 #[path = "common/ledger.rs"]

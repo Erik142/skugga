@@ -14,8 +14,21 @@ pub struct Image {
     is_nested: bool,
 }
 
+/// Of the images that the harness makes empty, and of those with the content of another file.
+const VHDX: &str = "vhdx";
+pub const FIXED: &str = "vhd";
+
 impl Image {
     pub fn new(directory: &Path, path: PathBuf) -> Result<Self, String> {
+        Self::with_extension(directory, path, VHDX)
+    }
+
+    /// For an image of [`super::fixed`].
+    pub fn fixed(directory: &Path, path: PathBuf) -> Result<Self, String> {
+        Self::with_extension(directory, path, FIXED)
+    }
+
+    fn with_extension(directory: &Path, path: PathBuf, extension: &str) -> Result<Self, String> {
         let stem = path.file_stem().and_then(|stem| stem.to_str());
         let plain = |stem: &str| {
             stem.chars()
@@ -24,7 +37,7 @@ impl Image {
         let is_safe =
             |path: &str| !path.contains(|it: char| !(' '..='~').contains(&it) || it == '"');
         if path.parent() == Some(directory)
-            && path.extension().is_some_and(|it| it == "vhdx")
+            && path.extension().is_some_and(|it| it == extension)
             && stem.is_some_and(plain)
             && path.to_str().is_some_and(is_safe)
         {
@@ -66,7 +79,11 @@ impl Image {
     /// <https://learn.microsoft.com/windows-hardware/drivers/storage/msft-diskimage-dismount>
     pub(super) fn disk_image(&self, verb: &str) -> String {
         let path = self.path.display().to_string().replace('\'', "''");
-        format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHDX")
+        let kind = match self.path.extension() {
+            Some(extension) if extension == FIXED => "VHD",
+            _ => "VHDX",
+        };
+        format!("{verb}-DiskImage -ImagePath '{path}' -StorageType {kind}")
     }
 }
 

@@ -79,6 +79,27 @@ fn images_are_attached_and_detached_by_the_path_of_the_file() {
     assert!(Image::nested(directory, PathBuf::from("/other/a.vhdx")).is_err());
 }
 
+#[test]
+fn copy_is_attached_by_its_own_kind() {
+    let directory = Path::new("/images");
+    let path = directory.join("a.vhd");
+    let image = Image::fixed(directory, path.clone()).unwrap();
+    let path = path.display();
+    for (request, verb) in [
+        (Request::Attach(&image), "Mount"),
+        (Request::Detach(&image), "Dismount"),
+    ] {
+        let script = format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHD");
+        assert_eq!(request.start(), Start::PowerShell(script));
+    }
+    for refused in ["/images/a.vhdx", "/other/a.vhd", "/images/a\"b.vhd"] {
+        assert!(
+            Image::fixed(directory, refused.into()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 /// The rest of a script that starts by finding the image.
 fn after(script: &str, image: &str, find: &str) -> String {
     let (start, rest) = script.split_once(find).unwrap();

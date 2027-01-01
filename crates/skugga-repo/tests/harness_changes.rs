@@ -366,6 +366,7 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
         include_str!("common/disks.rs"),
         include_str!("common/vhdx.rs"),
         include_str!("common/nested.rs"),
+        include_str!("common/fixed.rs"),
         include_str!("common/image.rs"),
         include_str!("common/names.rs"),
         include_str!("common/volumes.rs"),

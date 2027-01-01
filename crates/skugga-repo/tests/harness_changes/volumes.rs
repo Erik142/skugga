@@ -117,3 +117,14 @@ fn further_volumes_are_added_to_the_disk() {
     let error = disk.change(Kind::RemoveLetter).unwrap_err();
     assert!(error.contains("is on [5, 0]"), "{error}");
 }
+
+#[test]
+fn volume_that_a_disk_had_before_is_found() {
+    let setup = Setup::new();
+    let image = setup.attached_image();
+    let disk = Disk::of(&image).unwrap();
+    // The first one is partly on another disk.
+    let volumes = [(volume_of(105), vec![5, 0]), (volume_of(5), vec![5])];
+    setup.state.borrow_mut().volumes.extend(volumes);
+    assert_eq!(disk.find_root().unwrap(), volume_of(5).root());
+}

@@ -28,6 +28,18 @@ impl Harness {
         Ok(vhdx)
     }
 
+    /// Makes an image that holds the disk in the file `raw`, and writes it down in the ledger. It is
+    /// not attached yet. That disk must not be attached at the same time, because both have the same
+    /// ids.
+    pub fn create_copy(&self, name: &str, raw: &Path) -> Result<Vhdx<'_>, String> {
+        let path = self.directory.join(file_name(name)?);
+        let path = path.with_extension(image::FIXED);
+        let vhdx = self.vhdx(Image::fixed(&self.directory, path)?);
+        explain("the copy of a disk", fixed::write(vhdx.path(), raw))?;
+        self.record(&vhdx)?;
+        Ok(vhdx)
+    }
+
     /// An empty folder, for the volume of [`Self::create_large`]. It stays after the test, but no
     /// longer leads to a volume then.
     pub fn folder_for_volume(&self) -> Result<PathBuf, String> {
@@ -65,11 +77,13 @@ impl Harness {
         }
     }
 
-    /// Knows an image on another one by its folder.
+    /// Knows an image on another one by its folder, and a copy of a disk by its extension.
     pub(super) fn image_at(&self, path: PathBuf) -> Result<Image, String> {
         let folder = self.directory.join(FOLDER);
         if path.parent() == Some(&folder) {
             Image::nested(&folder, path)
+        } else if path.extension().is_some_and(|it| it == image::FIXED) {
+            Image::fixed(&self.directory, path)
         } else {
             Image::new(&self.directory, path)
         }

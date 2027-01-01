@@ -48,8 +48,7 @@ pub fn find_differences(
         shape.cluster_size
     );
     let stored = Stored::read(repository, stream);
-    let contents = (0..stored.chunks.len()).map(|index| stored.content(index));
-    let found = differences(copy, &stored.used, contents);
+    let found = differences(copy, &stored.used, stored.contents());
     let units = found.iter().filter_map(|difference| match difference {
         Difference::Content(unit) => Some(*unit),
         Difference::Missing(_) | Difference::Surplus(_) => None,
@@ -62,7 +61,7 @@ pub fn find_differences(
 }
 
 /// What the backup has of one stream.
-struct Stored<'r> {
+pub struct Stored<'r> {
     reader: BlobReader<'r>,
     chunk_size: u64,
     /// Of the stream.
@@ -72,7 +71,7 @@ struct Stored<'r> {
 }
 
 impl<'r> Stored<'r> {
-    fn read(repository: &'r Repository, stream: &Stream) -> Self {
+    pub fn read(repository: &'r Repository, stream: &Stream) -> Self {
         let chunk_size = ChunkSize::new(repository.chunk_size()).unwrap();
         let reader = repository.reader().unwrap();
         let (mut used, mut chunks) = (Vec::new(), Vec::new());
@@ -90,6 +89,11 @@ impl<'r> Stored<'r> {
             used,
             chunks,
         }
+    }
+
+    /// The content of each chunk, in order. What is unused is zero.
+    pub fn contents(&self) -> impl Iterator<Item = Vec<u8>> {
+        (0..self.chunks.len()).map(|index| self.content(index))
     }
 
     fn content(&self, index: usize) -> Vec<u8> {
@@ -121,7 +125,6 @@ fn explain(reference: &Reference, units: &BTreeMap<u64, Vec<u8>>) {
     let live = Device::volume(&reference.volume.name);
     let contents: HashSet<_> = units.values().cloned().collect();
     let origins = copy.find(&contents);
-    let numbers: Vec<_> = units.keys().copied().collect();
     let say = |(&unit, stored): (&u64, &Vec<u8>)| {
         let place = copy.place(unit);
         let now = live.read(place.start, stored.len());

@@ -1,6 +1,9 @@
 //! What the tests of disk backups share. The reference reader (`reference`, `files`, `device`)
 //! uses no code of the backup, so that both cannot make the same mistake.
 
+#[cfg(windows)]
+#[path = "../../../skugga-repo/tests/common/child.rs"]
+pub mod child;
 pub mod compare;
 #[cfg(windows)]
 pub mod device;

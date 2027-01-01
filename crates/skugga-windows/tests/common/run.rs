@@ -1,4 +1,4 @@
-//! Runs a backup of a disk.
+//! Runs a backup of a disk, and a restore to an image.
 
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -10,6 +10,9 @@ use skugga_engine::backup::Control;
 use skugga_engine::disk::{Clock, DiskBackup, DiskBackupOptions, SnapshotProvider};
 use skugga_engine::progress::Progress;
 use skugga_engine::report::{Report, Warning};
+use skugga_engine::restore::restore;
+use skugga_engine::target_file::{Existing, TargetFile};
+use skugga_format::header::ObjectId;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::{CreateOptions, Repository};
 use skugga_windows::{Devices, VssSnapshots, WindowsDisk};
@@ -81,4 +84,16 @@ pub fn back_up_with_references(
     };
     let report = back_up(&devices, disk, &snapshots, repository);
     (report, reader.take_references())
+}
+
+/// Writes the disk of a backup to the new file `image`.
+pub fn restore_to_image(repository: &Repository, backup: &ObjectId, image: &Path) {
+    let directory = repository.directory().unwrap();
+    let mut target = TargetFile::open(image, directory, Existing::Refuse).unwrap();
+    let control = Control {
+        progress: &|_: Progress| {},
+        cancel: &CancelToken::default(),
+    };
+    let report = restore(repository, backup, &mut target, &control).unwrap();
+    println!("{report:?}");
 }

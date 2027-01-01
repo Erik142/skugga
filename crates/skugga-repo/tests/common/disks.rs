@@ -5,12 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::Vhdx;
 use super::image::AttachedDisk;
 use super::names::{Letter, SnapshotId, VolumeName};
 use super::programs::{Change, Machine, Request, Start};
 use super::queries::volume_of_snapshot;
 use super::volumes::NewVolume;
+use super::{DISK_LIMIT, Vhdx, retry};
 
 /// Every kind of change that a test can ask for.
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +88,13 @@ impl<'a> Disk<'a> {
     /// The root folder of the volume that was made first, by its GUID.
     pub fn root(&self) -> Result<PathBuf, String> {
         self.volume().map(|volume| volume.root())
+    }
+
+    /// The root folder of the only volume of a disk that had it already when it was attached. Windows
+    /// may need a moment to find it.
+    pub fn find_root(&self) -> Result<PathBuf, String> {
+        let found = retry(DISK_LIMIT, || self.find_volume(), Result::is_ok);
+        found.map(|volume| volume.root())
     }
 
     /// Those of all volumes, in the order in which they were made.
