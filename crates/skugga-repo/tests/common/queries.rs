@@ -99,8 +99,9 @@ fn all_snapshots(list: &str) -> Result<Vec<(&str, VolumeName)>, String> {
     Ok(found)
 }
 
-/// From a line such as `Original Volume: (C:)` and the name of the volume.
+/// From a line such as `Original Volume: (C:)` and the name of the volume. A volume without a
+/// letter has its name in the parentheses too, so the last one is taken.
 fn original_volume(line: &str) -> Option<VolumeName> {
     let line = line.strip_prefix("Original Volume: ")?;
-    VolumeName::parse(&line[line.find('\\')?..])
+    VolumeName::parse(&line[line.rfind(r"\\?\")?..])
 }

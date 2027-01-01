@@ -156,6 +156,19 @@ fn snapshots_of_a_volume_are_found_in_the_list_of_all() {
     snapshots_of(cut, &volume_of(0)).unwrap_err();
 }
 
+/// A volume without a drive letter has its own name in the parentheses.
+#[test]
+fn snapshot_of_a_volume_without_a_letter_is_found() {
+    let volume = volume_of(5);
+    let name = volume.root().display().to_string();
+    let list = format!(
+        "Shadow Copy ID: {}\r\n Original Volume: ({name}){name}\r\n",
+        snapshot_of(1)
+    );
+    let found = snapshots_of(&list, &volume);
+    assert_eq!(found, Ok(vec![snapshot_of(1).to_string()]));
+}
+
 #[test]
 fn list_without_snapshots_is_no_error() {
     let none = "exit code: 1: No items found that satisfy the query.".to_owned();
