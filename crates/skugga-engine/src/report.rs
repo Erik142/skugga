@@ -76,6 +76,9 @@ pub struct RestoreReport {
     pub unstored: Vec<UnstoredPartition>,
     /// Partitions of which parts could not be read when the backup was made. Those are zeros.
     pub unreadable: Vec<UnreadablePartition>,
+    /// Whether all that was written to a disk was read from it again and compared, before the
+    /// partition tables were written.
+    pub read_back: bool,
     pub duration: Duration,
 }
 

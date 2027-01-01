@@ -24,7 +24,8 @@ pub trait TargetDisk {
     /// Lets the system use the volumes again. Called only if nothing was written.
     fn bring_online(&mut self) -> Result<(), DiskError>;
 
-    /// Fills `buf` from `offset`. Both consist of whole sectors, as in [`Self::write_at`].
+    /// Fills `buf` from `offset` with what the disk itself holds, not a cache. Both consist of
+    /// whole sectors, as in [`Self::write_at`].
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 
     /// Writes whole sectors. After [`DiskError::Failed`], any part of them can have been written.
@@ -74,11 +75,12 @@ pub(crate) struct DiskTarget<D> {
     /// As many as are written at once.
     zeros: Vec<u8>,
     zeros_written: u64,
+    is_read_back: bool,
 }
 
 impl<D: TargetDisk> DiskTarget<D> {
     /// Refuses a disk that differs from `source`, the original disk. Changes nothing.
-    pub(crate) fn new(disk: D, source: DiskGeometry) -> Result<Self, Error> {
+    pub(crate) fn new(disk: D, source: DiskGeometry, is_read_back: bool) -> Result<Self, Error> {
         let description = disk.describe();
         expect_same_geometry(&description, source)?;
         Ok(Self {
@@ -86,6 +88,7 @@ impl<D: TargetDisk> DiskTarget<D> {
             description,
             zeros: vec![0; TABLE_AREA as usize],
             zeros_written: 0,
+            is_read_back,
         })
     }
 
@@ -116,6 +119,14 @@ impl<D: TargetDisk> DiskTarget<D> {
         }
     }
 
+    /// Both ends of the disk, or all of it if it is smaller.
+    fn table_areas(&self) -> [Range<u64>; 2] {
+        let len = self.description.len;
+        let first = 0..len.min(TABLE_AREA);
+        let last = first.end.max(len.saturating_sub(TABLE_AREA))..len;
+        [first, last]
+    }
+
     /// Erases one range, which is not longer than a table area.
     fn erase(&mut self, range: Range<u64>) -> Result<(), Error> {
         let offset = range.start;
@@ -128,10 +139,11 @@ impl<D: TargetDisk> DiskTarget<D> {
 
     /// Erases the table areas without the headers at the start.
     fn erase_rest(&mut self, headers: u64) -> Result<(), Error> {
-        let len = self.description.len;
-        let first = headers..len.min(TABLE_AREA);
-        let last = first.end.max(len.saturating_sub(TABLE_AREA))..len;
-        for range in [first, last].into_iter().filter(|it| !it.is_empty()) {
+        let [first, last] = self.table_areas();
+        for range in [headers..first.end, last]
+            .into_iter()
+            .filter(|it| !it.is_empty())
+        {
             self.erase(range)?;
         }
         self.disk.flush().map_err(Error::target(TargetOp::Flush))
@@ -189,6 +201,14 @@ impl<D: TargetDisk> BlockTarget for DiskTarget<D> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.disk.flush()
+    }
+
+    fn erased_to_read_back(&self) -> Option<Vec<Range<u64>>> {
+        self.is_read_back.then(|| self.table_areas().into())
+    }
+
+    fn read_back(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.disk.read_at(offset, buf)
     }
 }
 

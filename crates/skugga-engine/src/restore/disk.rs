@@ -26,8 +26,8 @@ pub struct DiskRestore<'a, F> {
     /// Without this, every disk is refused, because only reading all of it could show that it holds
     /// no data. The error says what was found on it.
     pub overwrite: bool,
-    /// Whether everything is read and compared before the partition tables are written. This is
-    /// not supported yet.
+    /// Whether all that was written is read from the disk again and compared, before the
+    /// partition tables are written.
     pub read_back: bool,
     /// Called before the disk is changed in any way, also before it is taken offline.
     pub notice: &'a dyn Fn(&TargetNotice),
@@ -44,15 +44,10 @@ pub fn restore_to_disk<D: TargetDisk>(
     to: DiskRestore<'_, impl FnOnce() -> Result<D, Error>>,
     control: &Control<'_>,
 ) -> Result<RestoreReport, Error> {
-    if to.read_back {
-        return Err(Error::Unsupported {
-            what: "reading back what was restored",
-        });
-    }
     // First, so that no other restore gets the disk during the checks.
     let disk = (to.authorise)()?;
     let backup = Opened::new(repository, backup)?;
-    let mut target = DiskTarget::new(disk, backup.geometry())?;
+    let mut target = DiskTarget::new(disk, backup.geometry(), to.read_back)?;
     let disk = target.description().clone();
     let found = Found::on_disk(backup.disk_size(), backup.disk_guid(), |range| {
         target.examine(range)
@@ -70,6 +65,7 @@ pub fn restore_to_disk<D: TargetDisk>(
     let report = backup.restore_to(&mut target, control)?;
     Ok(RestoreReport {
         written_bytes: report.written_bytes + target.zeros_written(),
+        read_back: to.read_back,
         ..report
     })
 }
