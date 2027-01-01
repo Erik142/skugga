@@ -2631,7 +2631,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS (Q-M); RUNNER (P1)
 - Gate: [R]
 
-#### T-93 — Disk and volume queries of Windows          [ ] built, runner pending
+#### T-93 — Disk and volume queries of Windows          [x] done
 - Type: enabling (T-96)
 - Requirements: FR-02, FR-05, FR-15, FR-23, BR-04, BR-05, inputs
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2645,7 +2645,7 @@ Push points (Q-L):
 - Verification: GATE; CROSS; `cargo test --locked -p skugga-os`
 - Gate: host + [R] (through T-96)
 
-#### T-94 — Harness: several volumes, cluster sizes, FAT32, 4K sectors          [ ] built, runner pending
+#### T-94 — Harness: several volumes, cluster sizes, FAT32, 4K sectors          [x] done
 - Type: enabling (T-97 to T-104)
 - Requirements: write-guard FR-15, BR-06; fixtures of the spec's acceptance criteria
 - Agent: implementer    Priority: P0    Size: M    Parallel group: track B
@@ -2659,7 +2659,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-repo --test harness_changes`; RUNNER (P2)
 - Gate: host + [R]
 
-#### T-95 — Harness: dirty flag, dismount, shadow storage, snapshot list and deletion          [ ] built, runner pending
+#### T-95 — Harness: dirty flag, dismount, shadow storage, snapshot list and deletion          [x] done
 - Type: enabling (T-98, T-100, T-102)
 - Requirements: write-guard FR-15, BR-06
 - Agent: implementer    Priority: P0    Size: S    Parallel group: track B
@@ -2887,3 +2887,4 @@ Push points (Q-L):
 - 2026-12-31: P1 green, run 53042370947: AC-21 and the read-and-release test pass; 13 writers, none failed; snapshot after 8 to 9 s; reading a released device gives error 2; longest job about 7 min. T-91 and T-92 done.
 - 2027-01-01: T-89 and T-90 done. P2 run 53057646717: snapshot devices answer the dirty flag and the bitmap; two test bugs (4K physical sectors on 512 B disks, case of COMPUTERNAME), fixed, run 53058581626.
 - 2027-01-01: the 30-minute fuzz run of T-90 is still open (ran 10 minutes).
+- 2027-01-01: run 53058581626 green, longest job 420 s. T-93, T-94 and T-95 done.
