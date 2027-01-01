@@ -3244,6 +3244,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: T-113 done (tests only; the engine already met AC-10, AC-14, AC-20; 14 planted faults all caught).
 - 2027-01-01: T-114 built; AC-17 runner pending. One test of T-107 renamed to `missing_consent_is_refused` because reading back is now supported. The offset of a read-back difference is the start of the chunk.
 - 2027-01-01: CI run 53189810082 green, AC-17 passes; Windows test 2/5 took 9.6 min (existing maintenance_memory 377 s), so the Windows test matrix gets a sixth shard. T-115 built; AC-21 runner pending.
+- 2027-01-01: CI run 53192665161 green (P3): AC-21 passes; Windows test shards now at most 6.8 min, restore-disk at most 7.9 min.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
