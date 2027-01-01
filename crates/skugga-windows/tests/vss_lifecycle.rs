@@ -1,13 +1,9 @@
 //! The life of a real snapshot. It is one of a volume on a disk image of the harness, which refuses
-//! every computer other than a hosted runner. Nothing here writes to a disk or volume.
+//! every computer other than a hosted runner. Nothing here writes to any other disk or volume.
 #![cfg(windows)]
 
-#[path = "../../skugga-repo/tests/common/ledger.rs"]
-#[allow(dead_code, reason = "shared with the tests of the harness")]
-mod ledger;
-#[path = "../../skugga-repo/tests/common/vhdx.rs"]
-#[allow(dead_code, reason = "shared with the tests of the harness")]
-mod vhdx;
+#[allow(dead_code, reason = "shared with other tests")]
+mod common;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -16,9 +12,13 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::fixtures::Fixture;
+use common::folder::Folder;
+use common::run::{back_up, new_repository};
+use common::vhdx::disks::{Disk, Kind};
+use common::vhdx::{Harness, Vhdx};
 use skugga_windows::vss::{Call, HResult, Id, Session, Snapshot};
-use vhdx::disks::{Disk, Kind};
-use vhdx::{Harness, Vhdx};
+use skugga_windows::{Devices, VssSnapshots};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     GET_LENGTH_INFORMATION, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_DISK_GET_PARTITION_INFO_EX,
@@ -136,25 +136,43 @@ fn wait_until_gone(device: &str) -> io::Error {
     }
 }
 
-/// AC-21.
+/// AC-21, for a backup as the program makes it.
 #[test]
 fn snapshot_is_of_type_copy() {
-    /// `VSS_CTX_BACKUP`: not persistent, for a backup in which the writers take part.
-    const CONTEXT: i32 = 0;
-    /// `VSS_BT_COPY`.
-    const COPY: i32 = 5;
-
+    const OPEN: Call = Call::Open {
+        // `VSS_CTX_BACKUP`: not persistent, for a backup in which the writers take part.
+        context: 0,
+        // `VSS_BT_COPY`.
+        backup_type: 5,
+    };
     let harness = Harness::start().unwrap();
-    let vhdx = attached(&harness);
-    let disk = formatted(&vhdx);
-    let (mut session, _) = take_snapshot(&volume_of(&disk));
-    session.complete().unwrap();
+    let vhdx = harness.create_sized("copy", 2, 512).unwrap();
+    vhdx.attach().unwrap();
+    Fixture::new(4096).make(&Disk::of(&vhdx).unwrap());
+    let folder = Folder::new("copy");
+    let repository = new_repository(folder.path());
+    let devices = Devices::default();
+    let snapshots = VssSnapshots::new(&devices);
 
+    back_up(
+        &devices,
+        vhdx.disk_number().unwrap(),
+        &snapshots,
+        &repository,
+    );
+
+    let calls = snapshots.calls();
+    println!("{calls:?}");
+    // If a writer fails, the backup releases its session and opens another one.
+    let is_open = |call: &Call| matches!(call, Call::Open { .. });
+    let opened: Vec<_> = calls.iter().filter(|it| is_open(it)).collect();
+    assert!(opened.iter().all(|it| **it == OPEN), "{opened:?}");
+    let last = calls.iter().rposition(is_open).unwrap();
+    let mut steps = calls[last..].to_vec();
+    // The set is started again while another snapshot is being created.
+    steps.dedup_by(|next, step| (*next, *step) == (Call::StartSet, Call::StartSet));
     let expected = [
-        Call::Open {
-            context: CONTEXT,
-            backup_type: COPY,
-        },
+        OPEN,
         Call::GatherMetadata,
         Call::StartSet,
         Call::AddVolume,
@@ -164,7 +182,7 @@ fn snapshot_is_of_type_copy() {
         Call::GatherWriterStatus,
         Call::Complete,
     ];
-    assert_eq!(session.calls(), expected);
+    assert_eq!(steps, expected);
 }
 
 #[test]

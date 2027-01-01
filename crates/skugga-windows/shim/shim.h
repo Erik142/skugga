@@ -61,6 +61,9 @@ extern "C" {
 // null and there is nothing to release.
 int32_t skugga_vss_open(int32_t context, int32_t backup_type, SkuggaVss** session) noexcept;
 
+// What VSS was given when the session was opened, as above.
+int32_t skugga_vss_kind(const SkuggaVss* session, int32_t* context, int32_t* backup_type) noexcept;
+
 int32_t skugga_vss_gather_metadata(SkuggaVss* session) noexcept;
 
 // VSS_E_SNAPSHOT_SET_IN_PROGRESS (0x80042316) if another snapshot is being created. This step may

@@ -82,6 +82,11 @@ const _: () = {
 
 unsafe extern "C" {
     pub fn skugga_vss_open(context: i32, backup_type: i32, session: *mut *mut Session) -> i32;
+    pub fn skugga_vss_kind(
+        session: *const Session,
+        context: *mut i32,
+        backup_type: *mut i32,
+    ) -> i32;
     pub fn skugga_vss_gather_metadata(session: *mut Session) -> i32;
     pub fn skugga_vss_start_set(session: *mut Session) -> i32;
     pub fn skugga_vss_add_volume(
@@ -120,6 +125,7 @@ mod tests {
         let results = unsafe {
             [
                 skugga_vss_open(CONTEXT_BACKUP, BACKUP_TYPE_COPY, null_mut()),
+                skugga_vss_kind(none, null_mut(), null_mut()),
                 skugga_vss_gather_metadata(none),
                 skugga_vss_start_set(none),
                 skugga_vss_add_volume(none, null(), 0, null_mut()),
@@ -133,7 +139,7 @@ mod tests {
                 skugga_bitlocker_state(null(), 0, null_mut()),
             ]
         };
-        assert_eq!(results, [E_POINTER; 12]);
+        assert_eq!(results, [E_POINTER; 13]);
     }
 
     #[test]

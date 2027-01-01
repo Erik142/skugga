@@ -18,6 +18,9 @@ using Microsoft::WRL::ComPtr;
 struct SkuggaVss {
     // Letting go of it is what removes the snapshots.
     ComPtr<IVssBackupComponents> components;
+    // VSS is given these very fields, so they say what kind of backup it is.
+    LONG context = -1;
+    VSS_BACKUP_TYPE type = VSS_BT_UNDEFINED;
     // The writers still have to hear how the backup ended.
     bool is_underway = false;
     bool has_writer_status = false;
@@ -70,13 +73,15 @@ HRESULT Await(Start start) noexcept {
     return FAILED(status) ? status : HRESULT_FROM_WIN32(ERROR_CANCELLED);
 }
 
-HRESULT Initialize(IVssBackupComponents* components, LONG context, VSS_BACKUP_TYPE type) noexcept {
-    HRESULT hr = components->InitializeForBackup(nullptr);
+HRESULT Initialize(SkuggaVss& session, LONG context, VSS_BACKUP_TYPE type) noexcept {
+    HRESULT hr = session.components->InitializeForBackup(nullptr);
     if (FAILED(hr)) return hr;
-    hr = components->SetContext(context);
+    session.context = context;
+    hr = session.components->SetContext(session.context);
     if (FAILED(hr)) return hr;
     // Whole volumes instead of components, no bootable system state, no partial files.
-    return components->SetBackupState(false, false, type, false);
+    session.type = type;
+    return session.components->SetBackupState(false, false, session.type, false);
 }
 
 }  // namespace
@@ -90,9 +95,16 @@ int32_t skugga_vss_open(int32_t context, int32_t backup_type, SkuggaVss** sessio
     if (opened == nullptr) return E_OUTOFMEMORY;
     hr = CreateVssBackupComponents(opened->components.GetAddressOf());
     if (FAILED(hr)) return hr;
-    hr = Initialize(opened->components.Get(), context, static_cast<VSS_BACKUP_TYPE>(backup_type));
+    hr = Initialize(*opened, context, static_cast<VSS_BACKUP_TYPE>(backup_type));
     if (FAILED(hr)) return hr;
     *session = opened.release();
+    return S_OK;
+}
+
+int32_t skugga_vss_kind(const SkuggaVss* session, int32_t* context, int32_t* backup_type) noexcept {
+    if (session == nullptr || context == nullptr || backup_type == nullptr) return E_POINTER;
+    *context = session->context;
+    *backup_type = session->type;
     return S_OK;
 }
 

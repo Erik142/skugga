@@ -2,6 +2,7 @@
 //! and what is tried again.
 
 use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use skugga_engine::disk::{
     BitmapPiece, FailedWriter, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession, Volume,
@@ -10,18 +11,29 @@ use skugga_engine::disk::{
 
 use crate::answers;
 use crate::device::{Device, Devices};
-use crate::vss::{self, Id, Session};
+use crate::vss::{self, Call, Id, Session};
 
 /// Takes the snapshots of volumes that a [`WindowsDisk`](crate::WindowsDisk) has named.
 pub struct VssSnapshots {
     devices: Devices,
+    calls: Calls,
 }
+
+/// The steps of all sessions that were released.
+type Calls = Arc<Mutex<Vec<Call>>>;
 
 impl VssSnapshots {
     pub fn new(devices: &Devices) -> Self {
         Self {
             devices: devices.clone(),
+            calls: Calls::default(),
         }
+    }
+
+    /// What VSS was asked for by the sessions that were released, one session after the other.
+    pub fn calls(&self) -> Vec<Call> {
+        let calls = self.calls.lock();
+        calls.unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -31,6 +43,7 @@ impl SnapshotProvider for VssSnapshots {
             devices: self.devices.clone(),
             session: None,
             snapshots: Vec::new(),
+            calls: Arc::clone(&self.calls),
         })
     }
 }
@@ -42,6 +55,18 @@ struct VssSession {
     session: Option<Session>,
     /// The name of each volume that was added, and the id of its snapshot.
     snapshots: Vec<(String, Id)>,
+    /// Gets the steps of `session` at the end.
+    calls: Calls,
+}
+
+impl Drop for VssSession {
+    fn drop(&mut self) {
+        if let Some(session) = &self.session {
+            let calls = self.calls.lock();
+            let mut calls = calls.unwrap_or_else(PoisonError::into_inner);
+            calls.extend_from_slice(session.calls());
+        }
+    }
 }
 
 impl VssSession {

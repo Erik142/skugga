@@ -88,15 +88,32 @@ impl Session {
     /// The snapshots will be gone after the session, and applications do not take note of the
     /// backup.
     pub fn open() -> Result<Self, HResult> {
-        let (context, backup_type) = (ffi::CONTEXT_BACKUP, ffi::BACKUP_TYPE_COPY);
         let mut session = null_mut();
         // SAFETY: `session` is writable.
-        check(unsafe { ffi::skugga_vss_open(context, backup_type, &raw mut session) })?;
-        let calls = vec![Call::Open {
+        check(unsafe {
+            ffi::skugga_vss_open(ffi::CONTEXT_BACKUP, ffi::BACKUP_TYPE_COPY, &raw mut session)
+        })?;
+        let mut opened = Self {
+            session,
+            calls: Vec::new(),
+        };
+        let call = opened.kind()?;
+        opened.calls.push(call);
+        Ok(opened)
+    }
+
+    /// Asks the shim what it gave to VSS, which is not taken from what the shim was asked for.
+    fn kind(&mut self) -> Result<Call, HResult> {
+        let (mut context, mut backup_type) = (-1, -1);
+        // SAFETY: the session is open, and borrowed for this call alone. `context` and
+        // `backup_type` are writable.
+        check(unsafe {
+            ffi::skugga_vss_kind(self.session, &raw mut context, &raw mut backup_type)
+        })?;
+        Ok(Call::Open {
             context,
             backup_type,
-        }];
-        Ok(Self { session, calls })
+        })
     }
 
     /// The steps so far, also one that failed.
