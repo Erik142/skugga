@@ -143,7 +143,7 @@ impl SourceDisk for WindowsDisk {
 }
 
 /// The id of the repository in a folder. `None` if there is none.
-fn read_id(folder: &Path) -> io::Result<Option<[u8; 16]>> {
+pub(crate) fn read_id(folder: &Path) -> io::Result<Option<[u8; 16]>> {
     match Repository::open(folder) {
         Ok(repository) => Ok(Some(*repository.id().as_bytes())),
         Err(skugga_repo::Error::NotARepository) => Ok(None),

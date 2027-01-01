@@ -1,5 +1,6 @@
-//! The disks of a running Windows as the source of a backup: reading them, snapshots (VSS) of
-//! their volumes, and the state of BitLocker on those. Empty on other systems.
+//! The disks of a running Windows. As the source of a backup: reading them, snapshots (VSS) of their
+//! volumes, and the state of BitLocker on those. As the target of a restore: writing those that the
+//! write guard accepts. Empty on other systems.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -23,6 +24,8 @@ mod pool;
 #[cfg(windows)]
 mod snapshot;
 #[cfg(windows)]
+mod target;
+#[cfg(windows)]
 pub mod vss;
 
 #[cfg(all(windows, feature = "delete-snapshots"))]
@@ -33,3 +36,5 @@ pub use device::{Devices, Opened};
 pub use disk::{WindowsDisk, disk_numbers, file_system};
 #[cfg(windows)]
 pub use snapshot::VssSnapshots;
+#[cfg(windows)]
+pub use target::WindowsTarget;
