@@ -3,6 +3,8 @@
 
 use std::io;
 
+use crate::VolumeExtent;
+
 /// The bytes that a query returned. What lies beyond them is an error and not a zero.
 pub(crate) struct Answer(pub(crate) Vec<u8>);
 
@@ -38,14 +40,6 @@ impl Answer {
 
 fn too_short() -> io::Error {
     io::Error::other("the answer is too short")
-}
-
-/// A part of a volume, in bytes from the start of its disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VolumeExtent {
-    pub disk: u32,
-    pub offset: u64,
-    pub len: u64,
 }
 
 /// What NTFS says about a volume.

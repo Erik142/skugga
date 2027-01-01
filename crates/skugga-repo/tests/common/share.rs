@@ -1,8 +1,9 @@
 //! Shares of this computer that it opens itself through `\\localhost`. They are made with
 //! `net.exe`, only on a hosted runner, and only the current user gets access.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -175,7 +176,7 @@ fn net(args: &[&str]) -> Result<String, String> {
 fn run(args: &[&str]) -> io::Result<(Option<ExitStatus>, String)> {
     let system = env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
     // A file and not a pipe, which a process started by `net.exe` could keep open.
-    let mut log = tempfile::tempfile()?;
+    let mut log = temporary_file()?;
     let mut child = Command::new(Path::new(&system).join("System32").join("net.exe"))
         .args(args)
         .stdin(Stdio::null())
@@ -187,6 +188,18 @@ fn run(args: &[&str]) -> io::Result<(Option<ExitStatus>, String)> {
     log.seek(SeekFrom::Start(0))?;
     log.read_to_end(&mut output)?;
     Ok((status, String::from_utf8_lossy(&output).into_owned()))
+}
+
+/// An empty file that Windows deletes once nobody has it open.
+fn temporary_file() -> io::Result<File> {
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("skugga-net-{}-{number}.log", process::id());
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    options.open(env::temp_dir().join(name))
 }
 
 /// Kills the process and returns `None` if it does not end in time.

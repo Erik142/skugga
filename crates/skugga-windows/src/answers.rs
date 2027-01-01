@@ -5,6 +5,7 @@ use std::io;
 
 use skugga_engine::Error;
 use skugga_engine::disk::{BitLocker, HResult, SnapshotStage, Volume};
+use skugga_os::VolumeExtent;
 
 /// Of the texts in a [`DiskDescription`](skugga_engine::disk::DiskDescription), in bytes.
 const MAX_TEXT_LEN: usize = 1024;
@@ -64,21 +65,23 @@ pub(crate) fn short_text(text: &str) -> String {
     text[..text.floor_char_boundary(MAX_TEXT_LEN)].to_owned()
 }
 
-/// `repository` is the path of its folder without any link, which starts with the name of its
-/// volume or with a server. A server could be this computer, so it is refused.
-///
-/// A virtual disk whose file lies on one of the volumes is not recognised yet.
-pub(crate) fn expect_outside(volumes: &[Volume], repository: &str) -> Result<(), Error> {
-    let refused = |detail| Err(Error::InvalidArgument { detail });
-    if repository.starts_with(r"\\?\UNC\") {
-        return refused("the backup of a disk into a repository on a share is not possible yet");
-    }
-    let holds = |volume: &Volume| {
-        let start = repository.get(..volume.name.len());
-        start.is_some_and(|start| start.eq_ignore_ascii_case(&volume.name))
+/// `volumes` are on the disk with the number `disk`. `repository` has the parts of all disks that
+/// hold it.
+pub(crate) fn expect_outside(
+    disk: u32,
+    volumes: &[Volume],
+    repository: &[VolumeExtent],
+) -> Result<(), Error> {
+    let overlaps = |volume: &Volume, extent: &VolumeExtent| {
+        extent.disk == disk
+            && extent.offset < volume.offset.saturating_add(volume.len)
+            && volume.offset < extent.offset.saturating_add(extent.len)
     };
+    let holds = |volume: &Volume| repository.iter().any(|extent| overlaps(volume, extent));
     if volumes.iter().any(holds) {
-        return refused("the repository is on a volume that is to be stored");
+        return Err(Error::InvalidArgument {
+            detail: "the repository is on a volume that is to be stored",
+        });
     }
     Ok(())
 }
@@ -170,25 +173,35 @@ mod tests {
     }
 
     #[test]
-    fn repository_on_a_stored_volume_or_a_share_is_refused() {
-        let volume = |name: &str| Volume {
-            name: name.to_owned(),
-            offset: 0,
-            len: 0,
+    fn repository_on_a_stored_volume_is_refused() {
+        let volume = |offset, len| Volume {
+            name: String::new(),
+            offset,
+            len,
             is_ntfs: true,
             bitlocker: BitLocker::Off,
         };
-        let volumes = [volume(r"V{1a}\"), volume(r"V{2b}\")];
+        // Of disk 2. What lies between them is excluded.
+        let volumes = [volume(10, 10), volume(30, 10)];
+        let on = |disk, offset, len| VolumeExtent { disk, offset, len };
         for (repository, is_accepted) in [
-            (r"V{3c}\backups", true),
-            (r"V{1a", true),
-            (r"V{1a}\", false),
-            (r"V{2B}\backups", false),
-            (r"\\?\UNC\server\share\backups", false),
+            // On another computer.
+            (vec![], true),
+            (vec![on(1, 10, 10)], true),
+            (vec![on(2, 20, 10)], true),
+            (vec![on(2, 0, 10), on(2, 40, u64::MAX)], true),
+            (vec![on(2, 10, 10)], false),
+            (vec![on(2, 30, 10)], false),
+            // In a virtual disk, whose file is there.
+            (vec![on(5, 0, 50), on(2, 30, 10)], false),
+            // The answers of Windows do not agree about the volume.
+            (vec![on(2, 19, 1)], false),
+            (vec![on(2, 0, 11)], false),
+            (vec![on(2, 0, u64::MAX)], false),
         ] {
-            let result = expect_outside(&volumes, repository);
+            let result = expect_outside(2, &volumes, &repository);
             let is_refused = matches!(result, Err(Error::InvalidArgument { .. }));
-            assert_eq!(is_refused, !is_accepted, "{repository}: {result:?}");
+            assert_eq!(is_refused, !is_accepted, "{repository:?}: {result:?}");
         }
     }
 }

@@ -1,13 +1,13 @@
 //! A disk of the running Windows, as the source of a backup.
 
-use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
 use skugga_engine::Error;
 use skugga_engine::disk::{BitLocker, DiskDescription, SourceDisk, Volume};
+use skugga_guard::{RepositoryPlace, repository_volumes};
 use skugga_os::{VolumeExtent, disk};
+use skugga_repo::Repository;
 
 use crate::device::{Device, Devices};
 use crate::{answers, bitlocker};
@@ -109,20 +109,26 @@ impl SourceDisk for WindowsDisk {
         self.device.read_at(offset, buf)
     }
 
-    /// Also refuses a repository on a share, and one whose place is not known.
+    /// Also refuses a repository whose place is not known.
     fn expect_outside(&self, volumes: &[Volume], repository: &Path) -> Result<(), Error> {
-        let place = open_folder(repository).and_then(|folder| skugga_os::final_path(&folder));
-        let place = place.map_err(|_| Error::InvalidArgument {
+        let unknown = Error::InvalidArgument {
             detail: "Windows does not say on which volume the repository is",
-        })?;
-        answers::expect_outside(volumes, &place)
+        };
+        let Ok(Some(id)) = read_id(repository) else {
+            return Err(unknown);
+        };
+        let path = repository.to_owned();
+        let repository = RepositoryPlace { path, id, read_id };
+        let found = repository_volumes(&repository).map_err(|_| unknown)?;
+        answers::expect_outside(self.number, volumes, &found)
     }
 }
 
-/// Follows every link. Without any access, so nothing in it can be read or changed.
-fn open_folder(path: &Path) -> io::Result<File> {
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let mut options = OpenOptions::new();
-    options.access_mode(0);
-    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)
+/// The id of the repository in a folder. `None` if there is none.
+fn read_id(folder: &Path) -> io::Result<Option<[u8; 16]>> {
+    match Repository::open(folder) {
+        Ok(repository) => Ok(Some(*repository.id().as_bytes())),
+        Err(skugga_repo::Error::NotARepository) => Ok(None),
+        Err(error) => Err(io::Error::other(error)),
+    }
 }

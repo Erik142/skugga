@@ -42,6 +42,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ("crates/skugga-guard/src/places.rs", Purpose::Read),
     ("crates/skugga-guard/src/places/tests.rs", Purpose::Read),
     ("crates/skugga-guard/src/repository/tests.rs", Purpose::Read),
+    (
+        "crates/skugga-guard/src/repository/tests/volumes.rs",
+        Purpose::Read,
+    ),
     // Opens disks and volumes without any access, and for writing only a disk that has passed.
     ("crates/skugga-guard/src/windows.rs", Purpose::Guard),
     // Reads disks, to show what is on them.

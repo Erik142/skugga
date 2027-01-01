@@ -23,7 +23,8 @@ use windows_sys::core::BOOL;
 
 use super::control::{request, request_part};
 use super::{check, has_code, remote_protocol};
-use crate::answer::{self, Answer, BitmapPiece, NtfsVolume, VolumeExtent, at};
+use crate::VolumeExtent;
+use crate::answer::{self, Answer, BitmapPiece, NtfsVolume, at};
 
 /// Of `wnnc.h`. `windows-sys` has it in a feature that this crate does not use.
 const WNNC_NET_SMB: u32 = 0x0002_0000;

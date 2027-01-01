@@ -19,7 +19,7 @@ mod file_id;
 mod windows;
 
 #[cfg(windows)]
-pub use answer::{BitmapPiece, NtfsVolume, VolumeExtent};
+pub use answer::{BitmapPiece, NtfsVolume};
 #[cfg(windows)]
 pub use file_id::FileId;
 #[cfg(windows)]
@@ -61,6 +61,14 @@ pub enum PartitionType {
     /// The GUID as a number with the same digits as its text.
     Gpt(u128),
     Mbr(u8),
+}
+
+/// A part of a volume, in bytes from the start of its disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeExtent {
+    pub disk: u32,
+    pub offset: u64,
+    pub len: u64,
 }
 
 /// A file with content of a virtual disk.

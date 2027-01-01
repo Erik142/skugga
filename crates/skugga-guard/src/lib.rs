@@ -34,7 +34,7 @@ pub use facts::{Answer, BusType, Identity, NoAnswer, Places};
 pub use places::{Operation, system_places};
 pub use refused::{GuardRefused, Place, Query, Reason};
 #[cfg(windows)]
-pub use repository::RepositoryPlace;
+pub use repository::{RepositoryPlace, repository_volumes};
 
 /// The file in the first of [`ledger::FOLDERS`] that forbids writing to physical disks, whatever
 /// it contains.

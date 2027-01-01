@@ -11,13 +11,15 @@ publish.workspace = true
 skugga-engine = { path = "../skugga-engine" }
 skugga-os.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+skugga-guard.workspace = true
+skugga-repo = { path = "../skugga-repo" }
+
 [build-dependencies]
 cc = { version = "1.15.0", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 skugga-format.workspace = true
-skugga-guard.workspace = true
-skugga-repo = { path = "../skugga-repo" }
 windows-sys = { version = "0.61.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_System_IO",
