@@ -3068,7 +3068,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_found`; RUNNER at P2
 - Gate: host [P], runner [R]
 
-#### T-113 — Failure, cancel and interruption in every phase          [ ] todo
+#### T-113 — Failure, cancel and interruption in every phase          [x] done
 - Type: slice
 - Requirements: FR-12, FR-13, FR-14, FR-19, BR-01, BR-05, FR-18
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -3241,6 +3241,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: plan created, T-107 to T-121, all todo.
 - 2027-01-01: T-107 to T-110 done. CI run 53172295840 (push P1) green, all jobs under 10 min. Restore to a VHDX 82 MiB/s (2 GiB), fill 165, read 321; a detach ended the restore in 5 ms with `IncompleteTarget`.
 - 2027-01-01: T-111, T-112 done. CI run 53183047952 (P2) green: AC-01, AC-02, AC-08 pass (`chkdsk` 0, A72 holds). Skipped as shadow storage in AC-01: 4 clusters (V2), 2 (V3). AC-01 274 s and AC-02 256 s of the 300 s test limit: thin margin, job about 7.7 min.
+- 2027-01-01: T-113 done (tests only; the engine already met AC-10, AC-14, AC-20; 14 planted faults all caught).
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
