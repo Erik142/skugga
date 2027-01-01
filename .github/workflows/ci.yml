@@ -120,24 +120,26 @@ jobs:
   # The tests that restore to a disk, which is an image that the test attaches. Each waits for the
   # others on its runner.
   restore-disk:
-    name: restore-disk (${{ matrix.shard }}/${{ matrix.shards }})
+    name: restore-disk (${{ matrix.shard }})
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # `shards` must be the number of rows. A shard without a test fails. The tests go to the
-        # shards in turn, by the name of their binary. Those of restore_disk_content and
-        # restore_disk_windows take about 4.5 minutes each and must not share a shard, so there is
-        # one shard for each test.
+        # The tests attach disks one after the other, so each shard has its binaries by name and
+        # stays under the time limit. The last one takes every binary that no other row names, so
+        # that a new one is never left out.
         include:
-          - { shard: 1, shards: 7 }
-          - { shard: 2, shards: 7 }
-          - { shard: 3, shards: 7 }
-          - { shard: 4, shards: 7 }
-          - { shard: 5, shards: 7 }
-          - { shard: 6, shards: 7 }
-          - { shard: 7, shards: 7 }
+          - { shard: content, filter: "binary(restore_disk_content)" }
+          - { shard: windows, filter: "binary(restore_disk_windows)" }
+          - { shard: processes, filter: "binary(restore_disk_processes)" }
+          - { shard: failures, filter: "binary(restore_disk_failures)" }
+          - { shard: detached, filter: "binary(restore_disk_detached) + binary(restore_disk_skeleton)" }
+          - shard: others
+            filter: >-
+              binary(#restore_disk_*) - binary(restore_disk_content) - binary(restore_disk_windows)
+              - binary(restore_disk_processes) - binary(restore_disk_failures)
+              - binary(restore_disk_detached) - binary(restore_disk_skeleton)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,7 +161,7 @@ jobs:
         with:
           save-if: false
           shared-key: test
-      - run: cargo nextest run --locked --profile ci -E 'binary(#restore_disk_*)' --partition slice:${{ matrix.shard }}/${{ matrix.shards }}
+      - run: cargo nextest run --locked --profile ci -E '${{ matrix.filter }}'
 
   msrv:
     runs-on: ubuntu-latest
