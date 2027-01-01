@@ -1,0 +1,222 @@
+//! A copy of what a snapshot held, for comparisons after the snapshot is gone.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+
+/// How much is read at once.
+pub const WINDOW: usize = 1 << 20;
+/// To find out quickly whether a window is zero.
+pub static ZEROS: [u8; WINDOW] = [0; WINDOW];
+/// How many wrong units a failed test names.
+const NAMED: usize = 20;
+/// In the name of every file that Windows keeps snapshots in.
+const SHADOW_STORAGE: &str = "{3808876b-c176-4e48-b7ae-04046e6cc752}";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// Of the partition, in bytes.
+    pub len: u64,
+    /// In bytes.
+    pub cluster_size: u64,
+    /// The whole ones that the file system has.
+    pub clusters: u64,
+}
+
+/// An NTFS volume or snapshot, read without the code of the backup.
+pub trait RawVolume {
+    fn shape(&self) -> Shape;
+
+    /// One bit for each cluster, least significant bit first. A set bit means used.
+    fn bitmap(&self) -> Vec<u8>;
+
+    /// Both are multiples of the sector size.
+    fn read(&self, offset: u64, len: usize) -> Vec<u8>;
+
+    /// The path of the file that each of these clusters belongs to. One that belongs to no file
+    /// is left out.
+    fn owners(&self, clusters: &[u64]) -> Vec<(u64, String)>;
+}
+
+/// The used clusters of a volume, and everything after the last whole one. A *unit* is a cluster
+/// or what follows the last one, in pieces of the same size.
+pub struct ReferenceCopy {
+    shape: Shape,
+    bitmap: Vec<u8>,
+    /// The windows that are not zero.
+    content: File,
+    /// Where each window is in `content`. `None` if all its used units are zero.
+    places: Vec<Option<u64>>,
+    /// Those of which the snapshot itself did not keep the content.
+    unsteady: BTreeSet<u64>,
+}
+
+impl ReferenceCopy {
+    /// `content` is empty, and open for reading and writing.
+    pub fn take(volume: &impl RawVolume, mut content: File) -> Self {
+        let shape = volume.shape();
+        let (len, cluster_size) = (shape.len, shape.cluster_size);
+        assert!((WINDOW as u64).is_multiple_of(cluster_size), "{shape:?}");
+        assert!(shape.clusters * cluster_size <= len, "{shape:?}");
+        let bitmap = volume.bitmap();
+        assert_eq!(bitmap.len() as u64, shape.clusters.div_ceil(8));
+        let mut copy = Self {
+            shape,
+            bitmap,
+            content: content.try_clone().unwrap(),
+            places: Vec::new(),
+            unsteady: BTreeSet::new(),
+        };
+        let windows = copy.windows().map(|range| copy.used_part(volume, range));
+        copy.places = windows.map(|it| append(&mut content, &it?)).collect();
+        copy
+    }
+
+    /// Reads the snapshot once more, right before it is released. The only used clusters that
+    /// may differ from the first time are those of the files that Windows keeps snapshots in:
+    /// it goes on writing to those, and does not keep their old content.
+    ///
+    /// Panics if any other differs, because then there is nothing that a backup could equal.
+    pub fn look_again(&mut self, volume: &impl RawVolume) {
+        assert_eq!(volume.shape(), self.shape);
+        assert!(volume.bitmap() == self.bitmap, "another bitmap");
+        let changed = self.windows().filter_map(|range| {
+            let now = self.used_part(volume, range.clone())?;
+            Some(self.differing(range.start, &now))
+        });
+        let changed: Vec<_> = changed.flatten().collect();
+        println!("{} units changed in the snapshot", changed.len());
+        let owners: BTreeMap<_, _> = volume.owners(&changed).into_iter().collect();
+        let is_shadow_storage = |unit: &u64| {
+            let owner = owners.get(unit).map(|owner| owner.to_ascii_lowercase());
+            owner.is_some_and(|owner| owner.contains(SHADOW_STORAGE))
+        };
+        let (unsteady, wrong): (BTreeSet<_>, BTreeSet<_>) =
+            changed.iter().partition(|unit| is_shadow_storage(unit));
+        let named: Vec<_> = wrong.iter().take(NAMED).collect();
+        let named: Vec<_> = named.iter().map(|&it| (it, owners.get(it))).collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of other files: {named:?}",
+            wrong.len()
+        );
+        self.unsteady = unsteady;
+    }
+
+    pub const fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    /// Everything after the last whole cluster counts as used.
+    pub fn is_used(&self, unit: u64) -> bool {
+        unit >= self.shape.clusters || is_set(&self.bitmap, unit)
+    }
+
+    /// Whether the unit belongs to a file that Windows wrote to while there was a snapshot.
+    pub fn is_unsteady(&self, unit: u64) -> bool {
+        self.unsteady.contains(&unit)
+    }
+
+    pub fn unsteady_units(&self) -> usize {
+        self.unsteady.len()
+    }
+
+    pub const fn units(&self) -> u64 {
+        self.shape.len.div_ceil(self.shape.cluster_size)
+    }
+
+    pub fn used_units(&self) -> u64 {
+        (0..self.units()).filter(|&it| self.is_used(it)).count() as u64
+    }
+
+    /// The units that lie at least partly in these bytes.
+    pub const fn units_of(&self, bytes: &Range<u64>) -> Range<u64> {
+        let size = self.shape.cluster_size;
+        bytes.start / size..bytes.end.div_ceil(size)
+    }
+
+    /// Content of the snapshot, in which all that is unused is zero.
+    pub fn read(&self, offset: u64, len: usize) -> Vec<u8> {
+        assert!(offset + len as u64 <= self.shape.len);
+        let mut bytes = vec![0; len];
+        let mut rest = &mut bytes[..];
+        let mut position = offset;
+        while !rest.is_empty() {
+            // Less than `WINDOW`.
+            let inside = position as usize % WINDOW;
+            let (part, after) = rest.split_at_mut(rest.len().min(WINDOW - inside));
+            self.read_within_window(position, part);
+            position += part.len() as u64;
+            rest = after;
+        }
+        bytes
+    }
+
+    /// Leaves `part` as it is if nothing of the window is kept.
+    fn read_within_window(&self, position: u64, part: &mut [u8]) {
+        let window = WINDOW as u64;
+        let place = self.places[usize::try_from(position / window).unwrap()];
+        if let Some(place) = place {
+            let mut content = &self.content;
+            let start = SeekFrom::Start(place + position % window);
+            content.seek(start).unwrap();
+            content.read_exact(part).unwrap();
+        }
+    }
+
+    /// The used units whose content is not as in `bytes`, which start at `offset`, the start of
+    /// a unit.
+    pub fn differing(&self, offset: u64, bytes: &[u8]) -> Vec<u64> {
+        let expected = self.read(offset, bytes.len());
+        if expected == bytes {
+            return Vec::new();
+        }
+        let size = self.shape.cluster_size;
+        assert!(offset.is_multiple_of(size));
+        let size = usize::try_from(size).unwrap();
+        let pairs = expected.chunks(size).zip(bytes.chunks(size));
+        let units = (offset / self.shape.cluster_size..).zip(pairs);
+        units
+            .filter(|(_, (expected, found))| expected != found)
+            .map(|(unit, _)| unit)
+            .collect()
+    }
+
+    /// The ranges of bytes that are read at once.
+    fn windows(&self) -> impl Iterator<Item = Range<u64>> + use<> {
+        let len = self.shape.len;
+        let starts = (0..len).step_by(WINDOW);
+        starts.map(move |start| start..len.min(start + WINDOW as u64))
+    }
+
+    /// The content with zeros for what is unused, or `None` if nothing is used.
+    fn used_part(&self, volume: &impl RawVolume, range: Range<u64>) -> Option<Vec<u8>> {
+        let units = self.units_of(&range);
+        if !units.clone().any(|unit| self.is_used(unit)) {
+            return None;
+        }
+        let len = usize::try_from(range.end - range.start).unwrap();
+        let mut bytes = volume.read(range.start, len);
+        assert_eq!(bytes.len(), len);
+        let size = usize::try_from(self.shape.cluster_size).unwrap();
+        let contents = units.zip(bytes.chunks_mut(size));
+        let unused = contents.filter(|(unit, _)| !self.is_used(*unit));
+        unused.for_each(|(_, content)| content.fill(0));
+        Some(bytes)
+    }
+}
+
+/// Returns where the window starts in `content`, or `None` if it is zero and not written.
+fn append(content: &mut File, window: &[u8]) -> Option<u64> {
+    if *window == ZEROS[..window.len()] {
+        return None;
+    }
+    let start = content.stream_position().unwrap();
+    content.write_all(window).unwrap();
+    Some(start)
+}
+
+pub fn is_set(bitmap: &[u8], index: u64) -> bool {
+    bitmap[usize::try_from(index / 8).unwrap()] >> (index % 8) & 1 != 0
+}

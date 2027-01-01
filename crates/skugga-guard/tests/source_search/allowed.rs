@@ -97,6 +97,12 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ),
     // Opens disks and snapshots for reading, and volumes without any access.
     ("crates/skugga-windows/src/device.rs", Purpose::Read),
+    // Reads disks, volumes and snapshots, and asks about them. One change on a handle that the
+    // caller opened: a new file gets compressed.
+    (
+        "crates/skugga-windows/tests/common/device.rs",
+        Purpose::Read,
+    ),
     // Reads a disk.
     ("crates/skugga-windows/tests/vss_device.rs", Purpose::Read),
     // Reads volumes and snapshots, and asks for their length.

@@ -87,9 +87,10 @@ jobs:
       matrix:
         # `shards` must be the number of rows. A shard without a test fails.
         include:
-          - { shard: 1, shards: 3 }
-          - { shard: 2, shards: 3 }
-          - { shard: 3, shards: 3 }
+          - { shard: 1, shards: 4 }
+          - { shard: 2, shards: 4 }
+          - { shard: 3, shards: 4 }
+          - { shard: 4, shards: 4 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
