@@ -9,8 +9,17 @@ use crate::Error;
 use crate::error::TargetOp;
 use crate::target::{BlockTarget, DiskGeometry};
 
-/// Both ends of a disk are erased first. They hold the partition tables, whatever wrote them.
-const TABLE_AREA: u64 = 1 << 20;
+/// How much is erased at each end of a disk, and of a partition without content. The ends of a
+/// disk hold the partition tables, whatever wrote them.
+const END_LEN: u64 = 1 << 20;
+
+/// The first and the last MiB of `range`, or all of it if it is not longer than both together.
+/// A part can be empty.
+pub(crate) fn ends_of(range: Range<u64>) -> [Range<u64>; 2] {
+    let first = range.start..range.end.min(range.start.saturating_add(END_LEN));
+    let last = first.end.max(range.end.saturating_sub(END_LEN))..range.end;
+    [first, last]
+}
 
 /// A disk that may be written. Whoever makes one has found out that it holds neither the
 /// repository nor anything else that must be kept, and keeps others from restoring to it.
@@ -86,7 +95,7 @@ impl<D: TargetDisk> DiskTarget<D> {
         Ok(Self {
             disk,
             description,
-            zeros: vec![0; TABLE_AREA as usize],
+            zeros: vec![0; END_LEN as usize],
             zeros_written: 0,
             is_read_back,
         })
@@ -121,10 +130,7 @@ impl<D: TargetDisk> DiskTarget<D> {
 
     /// Both ends of the disk, or all of it if it is smaller.
     fn table_areas(&self) -> [Range<u64>; 2] {
-        let len = self.description.len;
-        let first = 0..len.min(TABLE_AREA);
-        let last = first.end.max(len.saturating_sub(TABLE_AREA))..len;
-        [first, last]
+        ends_of(0..self.description.len)
     }
 
     /// Erases one range, which is not longer than a table area.
@@ -201,6 +207,10 @@ impl<D: TargetDisk> BlockTarget for DiskTarget<D> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.disk.flush()
+    }
+
+    fn keeps_old_content(&self) -> bool {
+        true
     }
 
     fn erased_to_read_back(&self) -> Option<Vec<Range<u64>>> {

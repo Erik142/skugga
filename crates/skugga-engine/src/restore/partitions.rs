@@ -1,8 +1,50 @@
-//! What a restore says about the partitions of a backup.
+//! The partitions of a backup: what a restore says about them, and what it clears of those
+//! without content.
 
-use skugga_format::manifest::{ManifestContent, StreamContent, UnreadableRanges};
+use std::ops::Range;
 
+use skugga_format::manifest::{Encryption, ManifestContent, StreamContent, UnreadableRanges};
+
+use super::Restore;
+use super::plan::Place;
+use crate::Error;
 use crate::report::{UnreadablePartition, UnstoredPartition};
+use crate::target_disk::ends_of;
+
+impl Restore<'_> {
+    /// Fills both ends of each partition without content with zeros, if the target would keep old
+    /// content there. Returns what was filled, in bytes from the start of the disk.
+    pub(super) fn clear_unstored(&mut self) -> Result<Vec<Range<u64>>, Error> {
+        if !self.target.keeps_old_content() {
+            return Ok(Vec::new());
+        }
+        let content = self.manifest.content();
+        let sector_size = u64::from(content.disk.logical_sector_size);
+        let streams = content.streams.iter();
+        let unstored = streams.filter(|stream| stream.content == StreamContent::NotStored);
+        let ends: Vec<_> = unstored
+            .flat_map(|stream| {
+                // The manifest is valid, so the partition is on the disk.
+                let start = stream.first_lba * sector_size;
+                ends_of(start..start + stream.len)
+            })
+            .filter(|end| !end.is_empty())
+            .collect();
+        for end in &ends {
+            self.before_chunk()?;
+            self.write_zeros(Place {
+                offset: end.start,
+                len: end.end - end.start,
+            })?;
+        }
+        Ok(ends)
+    }
+}
+
+pub(super) fn holds_bitlocker(content: &ManifestContent) -> bool {
+    let mut streams = content.streams.iter();
+    streams.any(|stream| stream.encryption == Encryption::BitLocker)
+}
 
 pub(super) fn unstored(content: &ManifestContent) -> Vec<UnstoredPartition> {
     let streams = content.streams.iter();

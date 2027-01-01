@@ -16,12 +16,22 @@ use crate::progress::Phase;
 
 impl Restore<'_> {
     /// `erased` are the ranges that were filled with zeros before the content was written. What of
-    /// them lies in no stored partition still has to hold zeros.
-    pub(super) fn read_back(&mut self, erased: &[Range<u64>]) -> Result<(), Error> {
+    /// them lies in no stored partition still has to hold zeros, and so have the `cleared` ends of
+    /// the partitions without content.
+    pub(super) fn read_back(
+        &mut self,
+        erased: &[Range<u64>],
+        cleared: &[Range<u64>],
+    ) -> Result<(), Error> {
         self.progress.start_phase(Phase::ReadBack);
         // As large as the largest chunk.
         let mut buffer = vec![0; self.chunk_size.bytes() as usize];
-        for range in outside(erased, &self.stored_partitions()) {
+        // The cleared ends are left out of the erased ranges, so that each byte is read once.
+        let mut taken = self.stored_partitions();
+        taken.extend_from_slice(cleared);
+        taken.sort_by_key(|range| range.start);
+        let rest = outside(erased, &taken);
+        for range in rest.into_iter().chain(cleared.iter().cloned()) {
             self.expect_zeros(range, &mut buffer)?;
         }
         for region in Region::all_of(self.manifest, self.chunk_size) {
@@ -31,18 +41,16 @@ impl Restore<'_> {
         expect_not_cancelled(self.cancel)
     }
 
-    /// Where the partitions with content are, in bytes, sorted.
+    /// Where the partitions with content are, in bytes.
     fn stored_partitions(&self) -> Vec<Range<u64>> {
         let streams = self.manifest.content().streams.iter();
         let stored = streams.filter(|stream| stream.content != StreamContent::NotStored);
-        let mut places: Vec<_> = stored
+        stored
             .map(|stream| {
                 let start = stream.first_lba * self.sector_size();
                 start..start + stream.len
             })
-            .collect();
-        places.sort_by_key(|place| place.start);
-        places
+            .collect()
     }
 
     fn read_back_region(&self, region: &Region<'_>, buffer: &mut [u8]) -> Result<(), Error> {
