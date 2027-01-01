@@ -3115,7 +3115,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_unstored`; RUNNER at P3
 - Gate: host [P], runner [R]
 
-#### T-116 — Failures on a real disk: damage, detach, lost lock          [ ] todo
+#### T-116 — Failures on a real disk: damage, detach, lost lock          [x] done
 - Type: hardware-validation (virtual disk of the runner)
 - Requirements: FR-04, FR-08, FR-09, FR-12, FR-13
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
@@ -3130,7 +3130,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: RUNNER at P4
 - Gate: runner [R]
 
-#### T-117 — Killed restores and two restores at once          [ ] todo
+#### T-117 — Killed restores and two restores at once          [x] done
 - Type: hardware-validation
 - Requirements: FR-13, FR-14, FR-21
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G3
@@ -3143,7 +3143,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: RUNNER at P4
 - Gate: runner [R]
 
-#### T-118 — Each incremental backup restores its own moment          [ ] todo
+#### T-118 — Each incremental backup restores its own moment          [x] done
 - Type: slice
 - Requirements: FR-01
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G3
@@ -3245,6 +3245,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: T-114 built; AC-17 runner pending. One test of T-107 renamed to `missing_consent_is_refused` because reading back is now supported. The offset of a read-back difference is the start of the chunk.
 - 2027-01-01: CI run 53189810082 green, AC-17 passes; Windows test 2/5 took 9.6 min (existing maintenance_memory 377 s), so the Windows test matrix gets a sixth shard. T-115 built; AC-21 runner pending.
 - 2027-01-01: CI run 53192665161 green (P3): AC-21 passes; Windows test shards now at most 6.8 min, restore-disk at most 7.9 min.
+- 2027-01-01: T-116 to T-118 done. CI run 53199338472 green (P4): AC-03, AC-06, AC-11 (3 unchanged, 13 incomplete, 4 complete of 20 kills), AC-12, AC-13, AC-19, AC-22. AC-06 and AC-19 compare the whole disk with a FAT32 volume on it, because NTFS writes its log on every mount; Q-Z did not arise.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
