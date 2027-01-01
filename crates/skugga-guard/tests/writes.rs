@@ -12,6 +12,8 @@ mod ledger;
 #[allow(dead_code, reason = "shared with the tests of the harness")]
 mod vhdx;
 
+use std::time::{Duration, Instant};
+
 use disk::{content, restore, state};
 use skugga_guard::{AuthorisedDisk, Error, authorize};
 use vhdx::{Harness, Vhdx};
@@ -93,4 +95,85 @@ fn authorised_disk_can_be_taken_offline() {
 
     assert_eq!(state(number).0, offline, "after the write");
     assert!(content(number) == expected, "not only the sector changed");
+}
+
+/// Larger than what one call to Windows transfers, and with a buffer whose address is not aligned.
+#[test]
+fn authorised_disk_reads_back_what_it_wrote() {
+    const LEN: usize = (2 << 20) + 4096;
+    let harness = Harness::start().unwrap();
+    let vhdx = attached(&harness, "read-back");
+    let number = vhdx.disk_number().unwrap();
+    let mut expected = content(number);
+    let attributes = state(number).0;
+    let data: Vec<u8> = (1..=251).cycle().take(1 + LEN).collect();
+
+    let mut disk = authorize(number, &restore()).unwrap();
+    println!("{:?}, online: {}", disk.model(), disk.was_online());
+    assert!(disk.was_online());
+    // The start, somewhere, and the end.
+    for start in [0, 12 << 20, expected.len() - LEN] {
+        let offset = u64::try_from(start).unwrap();
+        disk.write_at(offset, &data[1..]).unwrap();
+        disk.flush().unwrap();
+        let mut read = vec![0; 1 + LEN];
+        disk.read_at(offset, &mut read[1..]).unwrap();
+        assert!(read[1..] == data[1..], "at {start}");
+        expected[start..start + LEN].copy_from_slice(&data[1..]);
+    }
+    disk.reread_table().unwrap();
+    drop(disk);
+
+    assert_eq!(state(number).0, attributes);
+    assert!(
+        content(number) == expected,
+        "not only these sectors changed"
+    );
+}
+
+/// Disk-restore FR-09 and FR-12.
+#[test]
+fn authorised_disk_can_return_online() {
+    let harness = Harness::start().unwrap();
+    let vhdx = attached(&harness, "online");
+    let number = vhdx.disk_number().unwrap();
+    let before = content(number);
+    let (online, _) = state(number);
+
+    let mut disk = authorize(number, &restore()).unwrap();
+    disk.take_offline().unwrap();
+    assert_eq!(state(number).0, online | OFFLINE);
+    disk.bring_online().unwrap();
+    assert_eq!(state(number).0, online);
+    assert!(content(number) == before, "the content has changed");
+
+    disk.take_offline().unwrap();
+    let expected = write_sector(&mut disk, before);
+    let error = disk.bring_online().unwrap_err();
+    assert!(matches!(error, Error::StaysOffline { .. }), "{error:?}");
+    drop(disk);
+    assert_eq!(state(number).0, online | OFFLINE);
+    assert!(content(number) == expected, "not only the sector changed");
+
+    let disk = authorize(number, &restore()).unwrap();
+    assert!(!disk.was_online());
+}
+
+/// Disk-restore FR-21, in one process.
+#[test]
+fn disk_in_use_is_refused_until_it_is_dropped() {
+    let harness = Harness::start().unwrap();
+    let vhdx = attached(&harness, "in-use");
+    let number = vhdx.disk_number().unwrap();
+    let first = authorize(number, &restore()).unwrap();
+
+    let started = Instant::now();
+    let error = authorize(number, &restore()).unwrap_err();
+    let time = started.elapsed();
+    assert!(matches!(error, Error::InUse { .. }), "{error:?}");
+    assert!(time < Duration::from_secs(1), "{time:?}");
+    skugga_guard::check(number).unwrap();
+
+    drop(first);
+    authorize(number, &restore()).unwrap();
 }

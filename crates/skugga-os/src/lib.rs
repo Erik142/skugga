@@ -26,9 +26,9 @@ pub use file_id::FileId;
 pub use windows::{
     Volume, allocated_size, allow_reads_after_the_clusters, change_time, computer_name,
     create_admin_file, create_admin_folder, create_image, disk, file_id, file_system, final_path,
-    is_administrator, is_volume_dirty, link_count, ntfs_volume, offline, page_files, program_data,
-    rights, set_sparse, shared_folder, system_partition, volume, volume_bitmap, volume_disks,
-    volume_extents, volume_length, volume_names, volume_path, windows_folder,
+    is_administrator, is_volume_dirty, link_count, lock_disk, ntfs_volume, offline, page_files,
+    program_data, rights, set_sparse, shared_folder, system_partition, volume, volume_bitmap,
+    volume_disks, volume_extents, volume_length, volume_names, volume_path, windows_folder,
 };
 
 /// What a disk of Windows says about itself. `None` means that the disk has no such thing.

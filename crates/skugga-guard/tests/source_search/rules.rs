@@ -49,9 +49,10 @@ pub const WRITE_REQUESTS: [&str; 6] = [
 pub const ACCESS_MODE: &str = concat!("access", "_mode(");
 const HARMLESS_ACCESS: [&str; 2] = ["0", "FILE_READ_DATA"];
 
-/// What takes a disk offline: the function, and what it sends to Windows.
-pub const OFFLINE: [&str; 2] = [
+/// What takes a disk offline or brings it online: the functions, and what they send to Windows.
+pub const OFFLINE: [&str; 3] = [
     concat!("take", "_offline"),
+    concat!("bring", "_online"),
     concat!("SET_DISK", "_ATTRIBUTES"),
 ];
 
@@ -184,7 +185,7 @@ fn check_line(file: &str, purpose: Option<Purpose>, line: &str) -> Vec<&'static 
     }
     if !matches!(purpose, Some(Guard | Offline)) {
         let names = OFFLINE.into_iter();
-        found.extend(names.filter(|name| takes_offline(line, name)));
+        found.extend(names.filter(|name| changes_online(line, name)));
     }
     if purpose != Some(Deletion) {
         found.extend(DELETION.into_iter().filter(|name| line.contains(name)));
@@ -264,7 +265,7 @@ fn names_cmdlet(line: &str, cmdlet: &str) -> bool {
 
 /// Whether `line` has `name`, except as a method. Only a disk that the guard authorised has a
 /// method of this name.
-fn takes_offline(line: &str, name: &str) -> bool {
+fn changes_online(line: &str, name: &str) -> bool {
     line.match_indices(name).any(|(at, _)| {
         let rest = &line[at + name.len()..];
         let is_method = rest.starts_with("(&self") || rest.starts_with("(&mut self");

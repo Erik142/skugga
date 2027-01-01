@@ -134,11 +134,13 @@ fn add_write_requests(sample: &mut Sample) {
 }
 
 fn add_offline(sample: &mut Sample) {
-    let [take, set] = OFFLINE;
+    let [take, bring, set] = OFFLINE;
     let code = format!("{}DISK_{set}", CONTROL_CODES[0]);
     for (line, what) in [
         (format!("disk::{take}(&file)?;"), take),
         (format!("use skugga_os::offline::{take};"), take),
+        (format!("disk::{bring}(&file)?;"), bring),
+        (format!("use skugga_os::offline::{bring};"), bring),
         (format!("size_of::<{set}>()"), set),
         (format!("request(disk, {code}, &input)"), set),
     ] {
@@ -146,17 +148,19 @@ fn add_offline(sample: &mut Sample) {
         sample.add_for(&others, &line, &[what]);
         sample.add(("rs", Some(Purpose::Offline)), &line, &[]);
     }
-    let call = format!("{take}(&file)");
-    sample.add(("rs", None), &call, &[take]);
-    // There is one such file at most.
-    sample.add(("rs", Some(Purpose::Guard)), &call, &[]);
-    // Of a disk that the guard authorised.
-    for line in [
-        format!("disk.{take}().unwrap();"),
-        format!("fn {take}(&self) -> io::Result<()>;"),
-        format!("pub fn {take}(&mut self) {{"),
-    ] {
-        sample.add(("rs", None), &line, &[]);
+    // There is one guard file at most.
+    let calls = format!("{take}(&file); {bring}(&file)");
+    sample.add(("rs", Some(Purpose::Guard)), &calls, &[]);
+    for name in [take, bring] {
+        sample.add(("rs", None), &format!("{name}(&file)"), &[name]);
+        // Of a disk that the guard authorised.
+        for line in [
+            format!("disk.{name}().unwrap();"),
+            format!("fn {name}(&self) -> io::Result<()>;"),
+            format!("pub fn {name}(&mut self) {{"),
+        ] {
+            sample.add(("rs", None), &line, &[]);
+        }
     }
 }
 
@@ -182,6 +186,7 @@ fn add_deletion(sample: &mut Sample) {
         (format!("{}X", CONTROL_CODES[0]), CONTROL_CODES[0]),
         (format!("\"{}0\"", DEVICE_PATHS[4].0), DEVICE_PATHS[4].1),
         (format!("{}(x)", OFFLINE[0]), OFFLINE[0]),
+        (format!("{}(x)", OFFLINE[1]), OFFLINE[1]),
         (format!("run(\"{}\")", PROGRAMS[3]), PROGRAMS[3]),
     ] {
         sample.add(("rs", Some(Purpose::Deletion)), &line, &[what]);
@@ -319,4 +324,19 @@ fn second_guard_file_and_missing_listed_file_are_reported() {
         Finding::new("gone.rs", 1, MISSING),
     ];
     assert_eq!(found, expected);
+}
+
+/// The samples above only show that the search finds the names that it knows.
+#[test]
+fn names_of_the_offline_functions_are_those_of_the_code() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skugga-os/src/windows/offline.rs");
+    let code = fs::read_to_string(file).unwrap();
+    let [take, bring, set] = OFFLINE;
+    for text in [
+        format!("fn {take}("),
+        format!("fn {bring}("),
+        set.to_owned(),
+    ] {
+        assert!(code.contains(&text), "{text}");
+    }
 }
