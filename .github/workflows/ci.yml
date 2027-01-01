@@ -125,9 +125,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `shards` must be the number of rows. A shard without a test fails.
+        # `shards` must be the number of rows. A shard without a test fails. The tests go to the
+        # shards in turn, by the name of their binary. Those of restore_disk_content and
+        # restore_disk_windows take about 4 minutes each, so they must not share a shard.
         include:
-          - { shard: 1, shards: 1 }
+          - { shard: 1, shards: 4 }
+          - { shard: 2, shards: 4 }
+          - { shard: 3, shards: 4 }
+          - { shard: 4, shards: 4 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

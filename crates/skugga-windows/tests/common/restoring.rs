@@ -17,6 +17,7 @@ use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use skugga_windows::WindowsTarget;
 
+use super::vhdx::names::VolumeName;
 use super::vhdx::queries::{Partition, Query, is_offline, partitions_of};
 
 /// How much [`fill`] writes at once.
@@ -83,17 +84,35 @@ impl Asked<'_> {
 
     /// The partitions in bytes, sorted. Waits until there are as many as expected, but not for long.
     pub fn partitions(&self, expected: usize) -> Vec<Range<usize>> {
-        let started = Instant::now();
-        let mut found = self.listed();
-        while found.len() != expected && started.elapsed() < LIMIT {
-            thread::sleep(Duration::from_millis(500));
-            found = self.listed();
-        }
-        println!("after {:?}: {found:?}", started.elapsed());
+        let found = self.wait_until(|found| found.len() == expected);
         let place = |it: &Partition| it.offset as usize..(it.offset + it.size) as usize;
         let mut places: Vec<_> = found.iter().map(place).collect();
         places.sort_by_key(|it| it.start);
         places
+    }
+
+    /// The volumes in which Windows finds NTFS, in their order on the disk. Waits as
+    /// [`Self::partitions`] does.
+    pub fn ntfs_volumes(&self, expected: usize) -> Vec<VolumeName> {
+        let is_ntfs =
+            |it: &Partition| it.volume.is_some() && it.file_system.as_deref() == Some("NTFS");
+        let count = |found: &[Partition]| found.iter().filter(|it| is_ntfs(it)).count();
+        let mut found = self.wait_until(|found| count(found) == expected);
+        found.retain(is_ntfs);
+        found.sort_by_key(|it| it.offset);
+        found.into_iter().filter_map(|it| it.volume).collect()
+    }
+
+    /// Returns the last answer if the time is over.
+    fn wait_until(&self, is_complete: impl Fn(&[Partition]) -> bool) -> Vec<Partition> {
+        let started = Instant::now();
+        let mut found = self.listed();
+        while !is_complete(&found) && started.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(500));
+            found = self.listed();
+        }
+        println!("after {:?}: {found:?}", started.elapsed());
+        found
     }
 
     fn listed(&self) -> Vec<Partition> {
