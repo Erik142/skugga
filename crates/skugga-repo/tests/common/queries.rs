@@ -16,6 +16,10 @@ pub enum Query {
     Volumes,
     /// All snapshots of the computer, for [`volume_of_snapshot`].
     Snapshots,
+    /// Every disk and whether it is offline, for [`is_offline`].
+    Disks,
+    /// Every partition with its file system and volume, for [`partitions_of`].
+    Partitions,
 }
 
 impl Query {
@@ -52,8 +56,73 @@ impl Query {
             }
             Query::Volumes => "Get-CimInstance Win32_Volume | ForEach-Object { $_.DeviceID }",
             Query::Snapshots => r"& $env:SystemRoot\System32\vssadmin.exe list shadows",
+            Query::Disks => "Get-Disk | ForEach-Object { '{0} {1}' -f $_.Number, $_.IsOffline }",
+            // Not every partition has a volume, and the last such answer must not fail the script.
+            Query::Partitions => {
+                "Get-Partition | ForEach-Object { \
+                 $volume = $_ | Get-Volume -ErrorAction SilentlyContinue; \
+                 '{0}|{1}|{2}|{3}|{4}' -f $_.DiskNumber, $_.Offset, $_.Size, \
+                 $volume.FileSystem, $volume.Path }; exit 0"
+            }
         }
     }
+}
+
+/// From the list of [`Query::Disks`].
+pub fn is_offline(list: &str, disk: u32) -> Result<bool, String> {
+    let number = disk.to_string();
+    let found = list.lines().find_map(|line| {
+        let (found, answer) = line.trim().split_once(' ')?;
+        (found == number).then_some(answer)
+    });
+    match found {
+        Some("True") => Ok(true),
+        Some("False") => Ok(false),
+        _ => Err(format!(
+            "whether disk {disk} is offline is not told: {list}"
+        )),
+    }
+}
+
+/// A partition as Windows lists it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Partition {
+    pub offset: u64,
+    pub size: u64,
+    /// None if Windows finds none, or has no volume for the partition.
+    pub file_system: Option<String>,
+    pub volume: Option<VolumeName>,
+}
+
+/// Those of one disk, from the list of [`Query::Partitions`].
+pub fn partitions_of(list: &str, disk: u32) -> Result<Vec<Partition>, String> {
+    let mut found = Vec::new();
+    for line in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (number, partition) =
+            parse_partition(line).ok_or_else(|| format!("no partition: {line:?}"))?;
+        if number == disk {
+            found.push(partition);
+        }
+    }
+    Ok(found)
+}
+
+fn parse_partition(line: &str) -> Option<(u32, Partition)> {
+    let fields: Vec<_> = line.split('|').collect();
+    let [disk, offset, size, file_system, volume] = fields[..] else {
+        return None;
+    };
+    let volume = match volume {
+        "" => None,
+        name => Some(VolumeName::parse(name)?),
+    };
+    let partition = Partition {
+        offset: offset.parse().ok()?,
+        size: size.parse().ok()?,
+        file_system: Some(file_system.to_owned()).filter(|it| !it.is_empty()),
+        volume,
+    };
+    Some((disk.parse().ok()?, partition))
 }
 
 /// The program can end with an error only because there is no snapshot. Its text says so.

@@ -31,6 +31,14 @@ pub enum Kind<'a> {
     /// Makes a partition in the free space of the disk, and formats that. All other kinds are about
     /// the volume that was made first.
     AddVolume(NewVolume),
+    /// Takes the disk offline. Windows removes its volumes, so the disk forgets them.
+    Offline,
+    /// Brings the disk online. One that has volumes from before a restore took it offline is
+    /// refused, because they are gone: ask with a new [`Disk`].
+    Online,
+    /// Checks a volume without repair. It may be one that was not made here, as after a restore,
+    /// but has to lie on this disk alone.
+    CheckVolume(&'a VolumeName),
 }
 
 /// A change whose disk has just passed the check. It is started at once, or not at all. Only
@@ -82,6 +90,9 @@ impl<'a> Disk<'a> {
             Kind::LimitShadowStorage => self.start(Change::LimitShadowStorage(&self.volume()?)),
             Kind::DeleteSnapshot(id) => self.delete_snapshot(id),
             Kind::AddVolume(new) => self.add_volume(new),
+            Kind::Offline => self.set_offline(true),
+            Kind::Online => self.set_offline(false),
+            Kind::CheckVolume(volume) => self.check_volume(volume),
         }
     }
 
@@ -188,6 +199,21 @@ impl<'a> Disk<'a> {
         let disk = AttachedDisk::new(&self.vhdx.image, self.number);
         self.start(Change::AddVolume(disk, new))?;
         self.remember_volume()
+    }
+
+    fn set_offline(&self, offline: bool) -> Result<(), String> {
+        let disk = AttachedDisk::new(&self.vhdx.image, self.number);
+        self.start(Change::SetOffline(disk, offline))?;
+        if offline {
+            self.volumes.borrow_mut().clear();
+            self.letter.set(None);
+        }
+        Ok(())
+    }
+
+    fn check_volume(&self, volume: &VolumeName) -> Result<(), String> {
+        self.expect_own(volume)?;
+        self.start(Change::CheckVolume(volume))
     }
 
     fn remember_volume(&self) -> Result<(), String> {
