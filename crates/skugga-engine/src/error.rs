@@ -1,5 +1,6 @@
 //! The error type of all engine operations.
 
+use std::borrow::Cow;
 use std::io;
 
 use skugga_format::Feature;
@@ -14,7 +15,7 @@ use crate::disk::{HResult, SnapshotStage};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid argument: {detail}")]
-    InvalidArgument { detail: &'static str },
+    InvalidArgument { detail: Cow<'static, str> },
     /// The source may be intact, but this version cannot back it up.
     #[error("not supported by this version: {what}")]
     Unsupported { what: &'static str },
@@ -35,8 +36,15 @@ pub enum Error {
     Snapshot { stage: SnapshotStage, code: HResult },
     #[error("{op} failed")]
     Target { op: TargetOp, source: io::Error },
+    /// This disk must not be written, and nothing was.
+    #[error("disk {disk} may not be written: {reason}")]
+    GuardRefused { disk: u32, reason: String },
+    /// A restore stopped before it wrote to a disk, whose content is as it was. But the disk was
+    /// online before.
+    #[error("nothing was written, but the disk could not be brought online again")]
+    LeftOffline { source: Box<Self> },
     /// A restore stopped after it began to change the target, which is not usable now. After any
-    /// other error of a restore, the target is as it was.
+    /// other error of a restore except [`Self::LeftOffline`], the target is as it was.
     #[error("the target is incomplete")]
     IncompleteTarget { source: Box<Self> },
     /// `partition` is its number in the partition table.
@@ -120,12 +128,26 @@ pub enum TargetOp {
     Write { offset: u64 },
     #[error("flushing the target")]
     Flush,
+    #[error("taking the target offline")]
+    TakeOffline,
+    /// Overwriting both ends of a disk with zeros. `offset` is where the write started.
+    #[error("erasing the target at offset {offset}")]
+    Erase { offset: u64 },
+    /// Comparing what was written. `offset` is where the read started.
+    #[error("reading the target back at offset {offset}")]
+    ReadBack { offset: u64 },
 }
 
 impl Error {
     /// For `map_err`.
     pub(crate) const fn target(op: TargetOp) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Target { op, source }
+    }
+
+    /// For `map_err`, once the target of a restore was changed.
+    pub(crate) fn incomplete(self) -> Self {
+        let source = Box::new(self);
+        Self::IncompleteTarget { source }
     }
 }
 
@@ -142,7 +164,9 @@ impl From<skugga_repo::Error> for Error {
     fn from(error: skugga_repo::Error) -> Self {
         use skugga_repo::Error as Repo;
         match error {
-            Repo::InvalidArgument { detail } => Self::InvalidArgument { detail },
+            Repo::InvalidArgument { detail } => Self::InvalidArgument {
+                detail: detail.into(),
+            },
             Repo::NotEmpty => Self::NotEmpty,
             Repo::NotARepository => Self::NotARepository,
             Repo::Cancelled => Self::Cancelled,
@@ -183,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_failed_write_names_an_offset() {
+    fn failed_step_is_named_with_its_offset() {
         let cases = [
             (TargetOp::Examine, "examining the target failed"),
             (TargetOp::Open, "opening the target failed"),
@@ -199,6 +223,15 @@ mod tests {
                 "writing the target at offset 7 failed",
             ),
             (TargetOp::Flush, "flushing the target failed"),
+            (TargetOp::TakeOffline, "taking the target offline failed"),
+            (
+                TargetOp::Erase { offset: 7 },
+                "erasing the target at offset 7 failed",
+            ),
+            (
+                TargetOp::ReadBack { offset: 7 },
+                "reading the target back at offset 7 failed",
+            ),
         ];
         for (op, expected) in cases {
             let error = Error::target(op)(io::ErrorKind::PermissionDenied.into());

@@ -38,7 +38,7 @@ impl SourceDisk for FakeDisk {
         assert!(!volumes.is_empty());
         match self.holds_repository {
             true => Err(Error::InvalidArgument {
-                detail: "the repository is on the source",
+                detail: "the repository is on the source".into(),
             }),
             false => Ok(()),
         }

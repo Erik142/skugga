@@ -68,10 +68,11 @@ pub enum Warning {
 /// What a finished restore did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreReport {
-    /// Bytes of the data chunks and of both partition tables. All else reads as zeros without
-    /// having been written.
+    /// Bytes of the data chunks and of both partition tables. On a disk also those of the chunks
+    /// of zeros, which an image file reads as zeros without having been written.
     pub written_bytes: u64,
-    /// Partitions whose content the backup does not hold. They read as zeros.
+    /// Partitions whose content the backup does not hold. In an image file they read as zeros. On
+    /// a disk they keep old content, like all other space that the backup does not hold.
     pub unstored: Vec<UnstoredPartition>,
     /// Partitions of which parts could not be read when the backup was made. Those are zeros.
     pub unreadable: Vec<UnreadablePartition>,

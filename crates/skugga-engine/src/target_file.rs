@@ -8,6 +8,7 @@ mod flush;
 pub(crate) mod outside;
 mod platform;
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
@@ -106,7 +107,7 @@ impl TargetFile {
             flush(directory, Flushed::Directory).map_err(Error::target(TargetOp::Flush))?;
             Ok(file)
         });
-        locked.map_err(incomplete)
+        locked.map_err(Error::incomplete)
     }
 
     fn path(&self) -> PathBuf {
@@ -188,7 +189,7 @@ impl BlockTarget for TargetFile {
         };
         platform::make_sparse(&file.0);
         let resized = file.0.set_len(disk.len);
-        resized.map_err(|source| incomplete(Error::target(TargetOp::SetLen)(source)))?;
+        resized.map_err(|source| Error::target(TargetOp::SetLen)(source).incomplete())?;
         self.len = disk.len;
         self.prepared = Some(file);
         Ok(())
@@ -209,12 +210,6 @@ impl BlockTarget for TargetFile {
     fn flush(&mut self) -> io::Result<()> {
         flush(self.file()?, Flushed::Target)?;
         self.expect_unchanged()
-    }
-}
-
-fn incomplete(source: Error) -> Error {
-    Error::IncompleteTarget {
-        source: Box::new(source),
     }
 }
 
@@ -347,7 +342,9 @@ const fn exists() -> Error {
 }
 
 const fn refused(detail: &'static str) -> Error {
-    Error::InvalidArgument { detail }
+    Error::InvalidArgument {
+        detail: Cow::Borrowed(detail),
+    }
 }
 
 #[cfg(test)]
