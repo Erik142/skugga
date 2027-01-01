@@ -148,7 +148,7 @@ Not verified here: that a restored image boots or passes `chkdsk` (M3, M4), and 
 - Writing to disks or volumes, and the write guard - M3.
 - Restoring to another size or sector size, single partitions or files - M4 or later.
 - Rescuing what is readable from a damaged backup - deferred; it needs its own rules for marking gaps.
-- Reading the target back after the restore - M3, where the medium can differ from what was written.
+- Reading the target back after the restore - settled for disks by [disk-restore](disk-restore.md) FR-15 (on request, before the partition tables are written). Still open for image files.
 - Restoring to standard output, VHDX or qcow2 - not needed; other tools convert raw images.
 
 ### Risks
