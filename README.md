@@ -20,8 +20,9 @@ Deduplicated, compressed and verifiable.
 > [!CAUTION]
 > **skugga is not stable and not ready for everyday use. Do not trust it with data you cannot lose.**
 > Backing up a disk of a running Windows is new: tried on virtual disks on Windows Server only, and some of
-> its content tests fail now and then. The repository format may still change, so a later version may not read
-> what you store today. Nothing is encrypted. There is no stable release.
+> its content tests failed now and then and have not run since they were changed. The repository format may
+> still change, so a later version may not read what you store today. Nothing is encrypted. There is no stable
+> release.
 
 ## What works today
 

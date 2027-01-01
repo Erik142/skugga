@@ -19,8 +19,8 @@ skugga backup disk.img --repo repo --label laptop
 
 ## Back up a disk of a running Windows
 
-> Experimental: some tests that compare such a backup with its snapshot fail now and then
-> ([test plan](test-plan.md), section 12). Do not rely on it.
+> Experimental: some tests that compare such a backup with its snapshot failed now and then, and have
+> not run since they were changed ([test plan](test-plan.md), section 12). Do not rely on it.
 
 Run as administrator.
 
@@ -47,7 +47,8 @@ skugga backup --disk 1 --repo D:\repo --exclude 3
   as a power cut would leave them. The file system is consistent.
 - Snapshots are removed before the command ends. After Ctrl-C or a crash, Windows removes them itself after
   some minutes; a new run does not have to wait and deletes no snapshot that it did not create.
-- The clusters of VSS's own shadow storage are stored too.
+- The clusters of VSS's own shadow storage are stored too. Whether restore points and Previous Versions work
+  after a restore is not tested.
 
 ## Restore
 

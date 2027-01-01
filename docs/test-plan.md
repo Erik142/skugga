@@ -122,7 +122,7 @@ Samba on the rented host stands in for TrueNAS. A final manual run against a rea
 | 5 Clone | Round trip; second clone writes only differing chunks (counted); target altered between runs is repaired; interruption; boot | T1, T4, T5 | Clone boots; write count as expected |
 | 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network | T5 | End-to-end recovery without Windows |
 
-The rule "a second run with no changes stores zero data chunks" holds for images only. On Windows, taking the snapshot itself changes the volume, so vss-backup AC-09 applies instead: at most as many new blobs as chunks differ between the two snapshots. AC-10 measures and prints these numbers for a volume that no test writes to.
+The rule "a second run with no changes stores zero data chunks" holds for images only. On Windows, taking the snapshot itself changes the volume, so vss-backup AC-09 applies instead: at most as many new blobs as chunks differ between the two snapshots or have shadow storage files that were read differently. AC-10 measures and prints these numbers for a volume that no test writes to.
 
 NTFS test images for M2 are committed under `crates/skugga-engine/tests/data/ntfs`, each with its `$Bitmap` and a record of cluster size, cluster count and serial number. `tools/make-ntfs-fixtures.sh` made them with ntfs-3g in a throwaway Debian container; the tests need neither. Volumes formatted by Windows follow in M3.
 
@@ -212,13 +212,15 @@ Criteria of [vss-backup.md](https://github.com/Erik142/skugga/blob/main/reqs/vss
 
 | Item | State |
 |---|---|
-| AC-01, AC-04 (content equals the snapshot) | FAIL now and then |
-| AC-03 (several volumes, one moment) | FAILS now and then |
-| AC-09, AC-10 (incremental runs) | FAIL now and then |
-| `repeated_backups_equal_their_snapshots` (no criterion) | FAILS now and then |
+| AC-01, AC-04 (content equals the snapshot) | Failed now and then; check changed, NOT RUN since |
+| AC-03 (several volumes, one moment) | Failed now and then; check changed, NOT RUN since |
+| AC-09, AC-10 (incremental runs) | Failed now and then; check changed, NOT RUN since |
+| `repeated_backups_equal_their_snapshots` (no criterion) | Failed now and then; check changed, NOT RUN since |
 | AC-20, snapshot deleted by its id | NOT BUILT: `vssadmin`, which the harness deletes with, does not delete a snapshot of this type. The other half (shadow storage overflows) passed |
 
-The differences of AC-01, AC-04, AC-09, AC-10 and the repeated backups are on clusters of VSS's shadow storage files. That AC-03 has the same cause is not confirmed. The decision on what to do is pending.
+The differences of AC-01, AC-04, AC-09, AC-10 and the repeated backups are on clusters of VSS's shadow storage files, for which a snapshot can return something else at each read. Decided: the checks skip the content of these clusters, and only these, if Windows names such a file as their owner. Each test prints how many it skipped. AC-09 and AC-10 count chunks with such clusters as differing.
+
+That AC-03 has the same cause is not confirmed. The test now prints the place and owner of each block with a number, and skips only those in shadow storage files, so a second one elsewhere still fails.
 
 ### Not verified
 
@@ -232,6 +234,7 @@ The differences of AC-01, AC-04, AC-09, AC-10 and the repeated backups are on cl
 | Windows 11 | [VM] | NOT VERIFIED (shadow storage defaults and writers can differ) |
 | Real disks, vendor storage drivers, databases during a snapshot | - | NOT VERIFIED |
 | The volume that Windows itself runs from | - | NOT VERIFIED |
+| Restore points and Previous Versions work after a restore (the stored shadow storage files may not be usable) | [VM] | NOT VERIFIED |
 | A repository on Storage Spaces is refused | - | NOT VERIFIED on a real pool (fake only) |
 | 30-minute run of `fuzz_manifest` with failed writers | T2 | PENDING; it ran for 10 minutes |
 
