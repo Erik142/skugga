@@ -12,7 +12,7 @@ const BYTES_IN_USE: usize = 24;
 const IN_USE: u16 = 1;
 
 /// Fixups protect units of this size, whatever the sector size (`NTFS_BLOCK_SIZE` in ntfs-3g).
-const FIXUP_UNIT: usize = 512;
+pub(super) const FIXUP_UNIT: usize = 512;
 /// Length of the header before the earliest place of the fixup table.
 const FIXUP_HEADER_LEN: usize = 8;
 
