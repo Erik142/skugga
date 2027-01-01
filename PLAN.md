@@ -3085,7 +3085,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_interrupted`; `--test disk_restore_cancel`
 - Gate: host [P]
 
-#### T-114 — Read back before the tables; memory bound          [ ] todo
+#### T-114 — Read back before the tables; memory bound          [x] done
 - Type: slice
 - Requirements: FR-15, NFR-01, input `--read-back`
 - Agent: implementer    Priority: P1    Size: M    Parallel group: -
@@ -3242,6 +3242,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: T-107 to T-110 done. CI run 53172295840 (push P1) green, all jobs under 10 min. Restore to a VHDX 82 MiB/s (2 GiB), fill 165, read 321; a detach ended the restore in 5 ms with `IncompleteTarget`.
 - 2027-01-01: T-111, T-112 done. CI run 53183047952 (P2) green: AC-01, AC-02, AC-08 pass (`chkdsk` 0, A72 holds). Skipped as shadow storage in AC-01: 4 clusters (V2), 2 (V3). AC-01 274 s and AC-02 256 s of the 300 s test limit: thin margin, job about 7.7 min.
 - 2027-01-01: T-113 done (tests only; the engine already met AC-10, AC-14, AC-20; 14 planted faults all caught).
+- 2027-01-01: T-114 built; AC-17 runner pending. One test of T-107 renamed to `missing_consent_is_refused` because reading back is now supported. The offset of a read-back difference is the start of the chunk.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
