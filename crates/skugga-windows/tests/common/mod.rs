@@ -28,6 +28,8 @@ pub mod listing;
 pub mod reader;
 pub mod reference;
 #[cfg(windows)]
+pub mod restoring;
+#[cfg(windows)]
 pub mod run;
 pub mod seam;
 #[cfg(windows)]
