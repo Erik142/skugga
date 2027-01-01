@@ -405,7 +405,7 @@ In WinPE the running system is a RAM disk, so protecting it does not block the i
 - Offline is persistent: the disk stays offline after a restart until somebody brings it online.
 - `AuthorisedDisk` has no `flush`, and `identity()` does not include the model.
 
-**Source search.** The test `source_search_finds_violations` (`crates/skugga-guard/tests`) reads every file that git knows except `*.md` and fails if a file that is not listed names what opens or changes a disk. It has more purposes than the four of BR-07 (also *offline*, *script* and *mention*), and reports program names in the middle of a command too. It is a text search, with gaps (see the [test plan](test-plan.md), section 11).
+**Source search.** The test `source_search_finds_violations` (`crates/skugga-guard/tests`) reads every file that git knows except `*.md` and fails if a file that is not listed names what opens or changes a disk. It has more purposes than the four of BR-07 (also *offline*, *script*, *mention* and *deletion*; only files with the last one may name what deletes a snapshot), and reports program names in the middle of a command too. It is a text search, with gaps (see the [test plan](test-plan.md), section 11).
 
 Inside a VM the guest's own disks are virtual, but the guest sees them as physical; the guard refuses them, so an error cannot destroy the test VM. The M6 WinPE test is the sole exception: a release build writing a blank virtual disk in a throwaway VM (needs user approval, see section 14).
 
@@ -426,7 +426,7 @@ Requester, as built (`crates/skugga-windows/shim/vss.cpp`, `crates/skugga-engine
 
 **Failed writers (BR-02).** If a writer failed, everything is released and the snapshot is taken once more; a failure seen after prepare releases before any snapshot is created. If a writer fails again, the backup goes on, warns with name and code of each, and records them in the manifest. The exit code is 0.
 
-**Older snapshots (BR-03).** Nothing deletes a snapshot that the run did not create. If `StartSnapshotSet` answers `0x80042316` (another snapshot is being created), it is tried again every 5 s for up to 120 s, then the backup fails with `Snapshot`.
+**Older snapshots (BR-03).** Nothing deletes a snapshot that the run did not create. If `StartSnapshotSet` answers `0x80042316` (another snapshot is being created), it is tried again every 5 s for up to 120 s, then the backup fails with `Snapshot`. The tests can delete a snapshot by its id (`shim/delete.cpp`), which is compiled only with the feature `delete-snapshots`; a release build with it fails.
 
 The report has the time from the request to the creation (`snapshot created after`). No limit applies to it beyond that of each step.
 

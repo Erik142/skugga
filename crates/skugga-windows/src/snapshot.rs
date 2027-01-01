@@ -13,20 +13,26 @@ use crate::answers;
 use crate::device::{Device, Devices};
 use crate::vss::{self, Call, Id, Session};
 
-/// Takes the snapshots of volumes that a [`WindowsDisk`](crate::WindowsDisk) has named.
+/// Takes the snapshots of volumes that a [`WindowsDisk`](crate::WindowsDisk) has named. A clone
+/// knows the same calls and ids.
+#[derive(Clone)]
 pub struct VssSnapshots {
     devices: Devices,
     calls: Calls,
+    ids: Ids,
 }
 
 /// The steps of all sessions that were released.
 type Calls = Arc<Mutex<Vec<Call>>>;
+/// The ids of the snapshots of all sessions.
+type Ids = Arc<Mutex<Vec<Id>>>;
 
 impl VssSnapshots {
     pub fn new(devices: &Devices) -> Self {
         Self {
             devices: devices.clone(),
             calls: Calls::default(),
+            ids: Ids::default(),
         }
     }
 
@@ -34,6 +40,12 @@ impl VssSnapshots {
     pub fn calls(&self) -> Vec<Call> {
         let calls = self.calls.lock();
         calls.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The id of every snapshot that was asked for, the newest last. It may be gone already.
+    pub fn ids(&self) -> Vec<Id> {
+        let ids = self.ids.lock();
+        ids.unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -44,6 +56,7 @@ impl SnapshotProvider for VssSnapshots {
             session: None,
             snapshots: Vec::new(),
             calls: Arc::clone(&self.calls),
+            ids: Arc::clone(&self.ids),
         })
     }
 }
@@ -57,6 +70,8 @@ struct VssSession {
     snapshots: Vec<(String, Id)>,
     /// Gets the steps of `session` at the end.
     calls: Calls,
+    /// Gets each id at once.
+    ids: Ids,
 }
 
 impl Drop for VssSession {
@@ -101,6 +116,8 @@ impl SnapshotSession for VssSession {
         for volume in volumes {
             let id = self.session().add_volume(&volume.name)?;
             self.snapshots.push((volume.name.clone(), id));
+            let ids = self.ids.lock();
+            ids.unwrap_or_else(PoisonError::into_inner).push(id);
         }
         Ok(())
     }

@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::child::{Child, run_as_child};
+use common::deletion;
 use common::fault_storage::FaultStorage;
 use common::fixtures::{Fixture, random};
 use common::folder::Folder;
@@ -22,6 +23,7 @@ use common::listing::Listing;
 use common::run::{Run, back_up_during, expect_no_backup, new_repository, watched};
 use common::seam::Watcher;
 use common::vhdx::disks::{Disk, Kind};
+use common::vhdx::names::SnapshotId;
 use common::vhdx::volumes::{FileSystem, NewVolume};
 use common::vhdx::{Harness, Vhdx};
 use skugga_engine::Error;
@@ -32,7 +34,7 @@ use skugga_engine::report::Report;
 use skugga_repo::Repository;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::storage::ObjectKind;
-use skugga_windows::Devices;
+use skugga_windows::{Devices, VssSnapshots};
 
 /// Of 1 GiB, with more than 32 MiB that do not compress.
 const VOLUME: Fixture = Fixture::new(4096);
@@ -323,14 +325,33 @@ fn write_all(file: &mut File, byte: u8) {
     file.sync_all().unwrap();
 }
 
-/// The second half of AC-20: shadow storage of the smallest size overflows. The first half, a
-/// snapshot that is deleted by its id, is not tested: the harness deletes with `vssadmin` alone, and
-/// that deletes only snapshots of the type "client-accessible", which one for a backup is not.
+/// AC-20, on a volume of its own for each way to lose the snapshot.
 #[test]
 fn lost_snapshot_creates_no_backup() {
+    let harness = deletion::start_harness().unwrap();
+    expect_source_error(&harness, "overflow", |_, file, _| {
+        let started = Instant::now();
+        write_all(file, 2);
+        println!("overwritten in {:?}", started.elapsed());
+    });
+    expect_source_error(&harness, "deleted", |disk, _, snapshots| {
+        // If a writer failed, the backup has released an earlier one.
+        let id = *snapshots.ids().last().unwrap();
+        let id = SnapshotId::from(id.bytes);
+        disk.change(Kind::DeleteSnapshot(id)).unwrap();
+        println!("deleted {id}");
+    });
+}
+
+/// Backs up a volume whose snapshot `lose` ends, before anything is read. `lose` gets a file that
+/// fills most of the volume.
+fn expect_source_error(
+    harness: &Harness,
+    name: &str,
+    lose: impl FnOnce(&Disk, &mut File, &VssSnapshots),
+) {
     const GONE_LIMIT: Duration = Duration::from_secs(60);
-    let harness = Harness::start().unwrap();
-    let vhdx = attached(&harness, "overflow");
+    let vhdx = attached(harness, name);
     let disk = Disk::of(&vhdx).unwrap();
     let new = NewVolume {
         start_mib: None,
@@ -342,26 +363,28 @@ fn lost_snapshot_creates_no_backup() {
     let root = disk.root().unwrap();
     let mut file = File::create_new(root.join("file")).unwrap();
     write_all(&mut file, 1);
-    let folder = Folder::new("overflow");
+    let folder = Folder::new(name);
     let listing = Listing::new(&root, folder.path());
     let repository = new_repository(folder.path());
 
     let number = vhdx.disk_number().unwrap();
-    let result = back_up_during(&Devices::default(), number, &repository, || {
-        assert_eq!(listing.ids().len(), 1);
+    let result = back_up_during(&Devices::default(), number, &repository, |snapshots| {
+        assert_eq!(listing.ids().len(), 1, "{name}");
         let started = Instant::now();
-        write_all(&mut file, 2);
-        println!("overwritten in {:?}", started.elapsed());
+        lose(&disk, &mut file, snapshots);
         while !listing.ids().is_empty() {
             assert!(
                 started.elapsed() < GONE_LIMIT,
-                "the snapshot is still there"
+                "{name}: the snapshot is still there"
             );
             thread::sleep(Duration::from_secs(1));
         }
-        println!("gone after {:?}", started.elapsed());
+        println!("{name}: gone after {:?}", started.elapsed());
     });
 
-    assert!(matches!(result, Err(Error::Source { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Source { .. })),
+        "{name}: {result:?}"
+    );
     expect_no_backup(&repository);
 }

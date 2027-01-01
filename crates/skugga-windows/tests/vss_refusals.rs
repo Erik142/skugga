@@ -118,7 +118,7 @@ fn changed_partition_table_creates_no_backup() {
     let repository = new_repository(folder.path());
     let devices = Devices::default();
 
-    let result = back_up_during(&devices, number, &repository, || {
+    let result = back_up_during(&devices, number, &repository, |_| {
         let added = NewVolume {
             start_mib: None,
             mib: Some(300),

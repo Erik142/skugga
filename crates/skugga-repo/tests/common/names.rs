@@ -60,6 +60,12 @@ impl From<[u8; 16]> for SnapshotId {
     }
 }
 
+impl SnapshotId {
+    pub fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 impl Display for SnapshotId {
     /// As Windows writes it: the first three numbers have their lowest byte first in memory.
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {

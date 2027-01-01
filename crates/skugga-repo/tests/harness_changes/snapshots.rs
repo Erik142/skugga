@@ -63,16 +63,18 @@ fn snapshot_is_deleted_only_if_it_is_of_the_disk() {
 #[test]
 fn commands_name_only_the_volume_or_the_snapshot() {
     let own = volume_of(5);
-    let id = SnapshotId::from([
+    let bytes = [
         0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
         0xFF,
-    ]);
+    ];
+    let id = SnapshotId::from(bytes);
+    assert_eq!(id.bytes(), bytes);
+    assert_eq!(id.to_string(), "{00112233-4455-6677-8899-aabbccddeeff}");
     let volume = r"\\?\Volume{0a000000-0000-0000-0000-000000000005}";
     let words = |text: String| text.split(' ').map(Into::into).collect();
     let fs_util = |text| Start::FsUtil(words(text));
     let vss_admin = |text| Start::VssAdmin(words(text));
     let limit = format!(r"add shadowstorage /for={volume}\ /on={volume}\ /maxsize=320MB");
-    let delete = "delete shadows /shadow={00112233-4455-6677-8899-aabbccddeeff} /quiet";
     let cases = [
         (
             Change::SetDirty(&own),
@@ -83,28 +85,38 @@ fn commands_name_only_the_volume_or_the_snapshot() {
             fs_util(format!("volume dismount {volume}")),
         ),
         (Change::LimitShadowStorage(&own), vss_admin(limit)),
-        (Change::DeleteSnapshot(id), vss_admin(delete.to_owned())),
+        (Change::DeleteSnapshot(id), Start::DeleteSnapshot(id)),
     ];
     for (change, expected) in cases {
         assert_eq!(change.start(), expected);
     }
 }
 
-/// `vssadmin` could also delete the oldest snapshot, or all of a volume or of the computer.
+/// `vssadmin` could delete the oldest snapshot, or all of a volume or of the computer, and VSS a
+/// whole set. The source search shows that no other file deletes one.
 #[test]
 fn no_deletion_without_an_id_exists() {
-    let programs = include_str!("../common/programs.rs");
-    assert_eq!(programs.matches("\"delete\"").count(), 1);
-    assert_eq!(programs.matches("/shadow={id}").count(), 1);
+    let shim = include_str!("../../../skugga-windows/shim/delete.cpp");
+    let call = concat!("Delete", "Snapshots(");
+    assert_eq!(shim.matches(call).count(), 1);
+    assert_eq!(shim.matches("VSS_OBJECT_").count(), 1);
+    assert_eq!(shim.matches("VSS_OBJECT_SNAPSHOT,").count(), 1);
     for source in [
-        programs,
+        include_str!("../common/programs.rs"),
         include_str!("../common/disks.rs"),
         include_str!("../common/image.rs"),
         include_str!("../common/queries.rs"),
         include_str!("../common/vhdx.rs"),
     ] {
         let source = source.to_ascii_lowercase();
-        for other in ["/all", "/oldest", "delete shadows", "resize"] {
+        for other in [
+            "/all",
+            "/oldest",
+            "\"delete\"",
+            "delete shadows",
+            "/shadow=",
+            "resize",
+        ] {
             assert!(!source.contains(other), "{other}");
         }
     }

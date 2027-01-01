@@ -49,7 +49,8 @@ Some tests run on certain systems only; see the [test plan](test-plan.md). The W
 VHDX files and shares work on GitHub-hosted runners only; on any other Windows computer they fail on purpose.
 
 On Windows, build with the MSVC toolchain: the C++ shim of `skugga-windows` needs the VSS headers and
-libraries, and is not compiled for other targets, so a GNU build of `skugga` is not supported.
+libraries, and is not compiled for other targets, so a GNU build of `skugga` is not supported. The tests of
+`skugga-windows` enable its feature `delete-snapshots`, which does not compile with `--release`.
 
 ## Fuzzing
 

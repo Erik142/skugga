@@ -55,6 +55,14 @@ pub const OFFLINE: [&str; 2] = [
     concat!("SET_DISK", "_ATTRIBUTES"),
 ];
 
+/// What deletes a snapshot for a test: the function of VSS, those of the shim and of its crate, and
+/// the feature without which neither exists.
+pub const DELETION: [&str; 3] = [
+    concat!("Delete", "Snapshots"),
+    concat!("vss_delete", "_snapshot"),
+    concat!("delete", "-snapshots"),
+];
+
 /// The programs of BR-06.
 pub const PROGRAMS: [&str; 9] = [
     concat!("disk", "part"),
@@ -160,15 +168,15 @@ fn check_list(files: &[String], allowed: &[(&str, Purpose)]) -> Vec<Finding> {
 }
 
 fn check_line(file: &str, purpose: Option<Purpose>, line: &str) -> Vec<&'static str> {
-    use Purpose::{Guard, Harness, Mention, Offline, Read, RefusalTest, Script};
+    use Purpose::{Deletion, Guard, Harness, Mention, Offline, Read, RefusalTest, Script};
 
     let mut found = Vec::new();
-    if matches!(purpose, None | Some(Mention | Script)) {
+    if matches!(purpose, None | Some(Deletion | Mention | Script)) {
         found.extend(APIS.into_iter().filter(|api| names_api(line, api)));
         let codes = CONTROL_CODES.into_iter();
         found.extend(codes.filter(|code| line.contains(code)));
     }
-    if matches!(purpose, None | Some(Mention)) {
+    if matches!(purpose, None | Some(Deletion | Mention)) {
         found.extend(device_paths(line));
     }
     if matches!(purpose, Some(Read | RefusalTest | Offline | Script)) {
@@ -177,6 +185,9 @@ fn check_line(file: &str, purpose: Option<Purpose>, line: &str) -> Vec<&'static 
     if !matches!(purpose, Some(Guard | Offline)) {
         let names = OFFLINE.into_iter();
         found.extend(names.filter(|name| takes_offline(line, name)));
+    }
+    if purpose != Some(Deletion) {
+        found.extend(DELETION.into_iter().filter(|name| line.contains(name)));
     }
     if purpose == Some(Script) && line.contains(START) {
         found.push(START);

@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Deletes a snapshot by its id. Only the tests of this crate enable it, below.
+delete-snapshots = []
+
 [dependencies]
 skugga-engine = { path = "../skugga-engine" }
 skugga-os.workspace = true
@@ -19,6 +23,7 @@ skugga-repo = { path = "../skugga-repo" }
 cc = { version = "1.15.0", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
+skugga-windows = { path = ".", features = ["delete-snapshots"] }
 skugga-format.workspace = true
 windows-sys = { version = "0.61.2", default-features = false, features = [
     "Win32_Foundation",

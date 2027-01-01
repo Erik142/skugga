@@ -126,11 +126,11 @@ impl Machine for Fake {
                 self.0.borrow_mut().mount(&arguments[0], volume);
             }
             Start::FsUtil(arguments) => self.note(arguments[0].to_str().unwrap()),
-            Start::VssAdmin(arguments) => {
-                self.note(arguments[0].to_str().unwrap());
-                let is_deleted = |id| arguments[2] == *format!("/shadow={id}");
+            Start::VssAdmin(arguments) => self.note(arguments[0].to_str().unwrap()),
+            Start::DeleteSnapshot(deleted) => {
+                self.note("delete");
                 let mut state = self.0.borrow_mut();
-                state.snapshots.retain(|(id, _)| !is_deleted(*id));
+                state.snapshots.retain(|(id, _)| *id != deleted);
             }
         }
         Ok(String::new())

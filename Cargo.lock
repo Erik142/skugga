@@ -530,6 +530,7 @@ dependencies = [
  "skugga-guard",
  "skugga-os",
  "skugga-repo",
+ "skugga-windows",
  "windows-sys 0.61.2",
 ]
 

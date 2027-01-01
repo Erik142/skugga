@@ -1,6 +1,6 @@
-//! The only place that starts a program that can change disks (write-guard BR-06). It runs only
-//! on a hosted runner. A disk is named only by the image that the harness made, and a volume by its
-//! GUID.
+//! The only place that starts a program that can change disks, or the function that deletes a
+//! snapshot (write-guard BR-06). It runs only on a hosted runner. A disk is named only by the image
+//! that the harness made, and a volume by its GUID.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -98,7 +98,8 @@ pub enum Change<'a> {
     Dismount(&'a VolumeName),
     /// Allows the snapshots of the volume the least space that Windows takes, on the volume itself.
     LimitShadowStorage(&'a VolumeName),
-    /// The only form of a deletion.
+    /// The only form of a deletion. `vssadmin` would refuse a snapshot for a backup, which is not
+    /// of the type "client-accessible".
     DeleteSnapshot(SnapshotId),
 }
 
@@ -119,7 +120,12 @@ pub enum Start {
     /// `vssadmin` with these arguments.
     VssAdmin(Vec<OsString>),
     PowerShell(String),
+    /// No program, but the [`Deletion`] of the harness.
+    DeleteSnapshot(SnapshotId),
 }
+
+/// Deletes the snapshot with this id, and no other.
+pub type Deletion = fn(SnapshotId) -> Result<(), String>;
 
 impl Change<'_> {
     pub fn start(&self) -> Start {
@@ -152,12 +158,7 @@ impl Change<'_> {
                     "/maxsize=320MB".into(),
                 ])
             }
-            Change::DeleteSnapshot(id) => Start::VssAdmin(vec![
-                "delete".into(),
-                "shadows".into(),
-                format!("/shadow={id}").into(),
-                "/quiet".into(),
-            ]),
+            Change::DeleteSnapshot(id) => Start::DeleteSnapshot(*id),
         }
     }
 }
@@ -208,6 +209,7 @@ pub struct Programs {
     system: PathBuf,
     /// Where the script and the output are written. Two runs must not use it at the same time.
     directory: PathBuf,
+    deletion: Option<Deletion>,
 }
 
 impl Programs {
@@ -215,10 +217,12 @@ impl Programs {
     pub(super) fn new(
         directory: &Path,
         variable: impl Fn(&str) -> Option<String>,
+        deletion: Option<Deletion>,
     ) -> Result<Self, String> {
         Ok(Self {
             system: system_folder_of_runner(variable)?,
             directory: directory.to_owned(),
+            deletion,
         })
     }
 
@@ -243,6 +247,11 @@ impl Programs {
             Start::MountVol(arguments) => self.program("mountvol", &arguments),
             Start::FsUtil(arguments) => self.program("fsutil", &arguments),
             Start::VssAdmin(arguments) => self.program("vssadmin", &arguments),
+            Start::DeleteSnapshot(id) => {
+                let delete = self.deletion.ok_or("this harness deletes no snapshot")?;
+                STARTED.set(STARTED.get() + 1);
+                delete(id).map(|()| String::new())
+            }
         }
     }
 
@@ -363,7 +372,8 @@ thread_local! {
     static STARTED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// How many programs the current test has started. Other tests run on threads of their own.
+/// How many programs and deletions the current test has started. Other tests run on threads of
+/// their own.
 pub fn started() -> usize {
     STARTED.get()
 }

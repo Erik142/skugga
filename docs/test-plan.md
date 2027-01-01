@@ -33,7 +33,7 @@ A loopback share (`\\localhost\...`) says nothing about a real network, a NAS or
 
 **On the runner.** The VHDX harness and the share helper (`crates/skugga-repo/tests/common`) refuse to run anywhere but on a GitHub-hosted runner.
 
-- **Changes.** The harness creates, attaches and detaches images, and partitions, formats (NTFS), mounts and assigns or removes drive letters; for the backup tests it also adds several volumes (NTFS and FAT32), sets the dirty flag, dismounts, limits shadow storage and can delete a snapshot by its id. A change takes only objects made from an image that the same test attached, and right before it the write guard's `check` has to accept the disk. All programs that can change disks are started by one module (`programs.rs`). This rule (write-guard BR-06) holds for every setup script, also in a VM.
+- **Changes.** The harness creates, attaches and detaches images, and partitions, formats (NTFS), mounts and assigns or removes drive letters; for the backup tests it also adds several volumes (NTFS and FAT32), sets the dirty flag, dismounts, limits shadow storage and can delete a snapshot by its id. A change takes only objects made from an image that the same test attached, and right before it the write guard's `check` has to accept the disk. All programs that can change disks are started by one module (`programs.rs`). It also deletes snapshots, through a function of the VSS shim, because `vssadmin` refuses this type: one at a time, by the id it was created with, and only of a volume that the harness made. That function exists only with the feature `delete-snapshots` of `skugga-windows`, which its tests enable and a release build refuses. This rule (write-guard BR-06) holds for every setup script, also in a VM.
 - **Ledger.** `%ProgramData%\skugga\test-vhdx\ledger.txt`, in folders and a file that only Administrators and SYSTEM can change. Images lie in the same folder, and each is recorded before it is attached; only tests of the guard leave the entry out. One harness at a time holds the ledger.
 - **Marker.** The harness creates `%ProgramData%\skugga\NO-PHYSICAL-WRITES` on the runner.
 - **Cleanup.** Images are detached, deleted and removed from the ledger when the test ends, also after a panic. The next start removes what a killed run left in the ledger. An unrecorded image of a killed run stays.
@@ -212,7 +212,7 @@ Criteria of [vss-backup.md](https://github.com/Erik142/skugga/blob/main/reqs/vss
 
 | Item | State |
 |---|---|
-| AC-20, snapshot deleted by its id | NOT BUILT: `vssadmin`, which the harness deletes with, does not delete a snapshot of this type. The other half (shadow storage overflows) passed |
+| AC-20, snapshot deleted by its id | BUILT, NOT VERIFIED: it has not run in CI yet. The other half (shadow storage overflows) passed in run 53136098668, before the test was changed |
 
 ### Content checks and shadow storage
 

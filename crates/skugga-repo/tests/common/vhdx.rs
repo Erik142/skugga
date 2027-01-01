@@ -24,7 +24,7 @@ pub mod volumes;
 pub mod windows_disks;
 
 use image::Image;
-use programs::{Machine, Programs, Request};
+use programs::{Deletion, Machine, Programs, Request};
 
 /// Another test with a disk takes a minute or more, because of the pauses of `diskpart`.
 const LEDGER_LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -46,9 +46,25 @@ impl Harness {
     /// Fails on every computer other than a hosted runner.
     #[cfg(windows)]
     pub fn start() -> Result<Self, String> {
+        Self::start_with(None)
+    }
+
+    /// As [`Harness::start`], and the harness can delete a snapshot, with this function.
+    #[cfg(windows)]
+    pub fn start_deleting(deletion: Deletion) -> Result<Self, String> {
+        Self::start_with(Some(deletion))
+    }
+
+    #[cfg(windows)]
+    fn start_with(deletion: Option<Deletion>) -> Result<Self, String> {
         let program_data = explain("the folder for all users", skugga_os::program_data())?;
         let variable = |name: &str| std::env::var(name).ok();
-        Self::for_computer(&program_data, variable, ledger::FOR_ADMINISTRATORS)
+        Self::for_computer(
+            &program_data,
+            variable,
+            ledger::FOR_ADMINISTRATORS,
+            deletion,
+        )
     }
 
     /// Changes nothing if the computer is refused. `variable` reads an environment variable.
@@ -56,11 +72,12 @@ impl Harness {
         program_data: &Path,
         variable: impl Fn(&str) -> Option<String>,
         making: Making,
+        deletion: Option<Deletion>,
     ) -> Result<Self, String> {
         let [product, images] = FOLDERS.map(Path::new);
         let product = program_data.join(product);
         let directory = product.join(images);
-        let programs = Programs::new(&directory, variable)?;
+        let programs = Programs::new(&directory, variable, deletion)?;
         explain("the folder of skugga", (making.folder)(&product))?;
         let harness = Self::new(&directory, making, Box::new(programs))?;
         // After the start, which makes sure that no other harness does the same.

@@ -116,15 +116,16 @@ pub fn watched(devices: &Devices, watcher: Arc<dyn Watcher>) -> WatchedSnapshots
 }
 
 /// Backs up a disk with one volume in another thread. `act` runs in this one while the snapshot
-/// exists, and the backup waits for it before it reads anything.
+/// exists, and the backup waits for it before it reads anything. It gets what took the snapshot.
 pub fn back_up_during(
     devices: &Devices,
     disk: u32,
     repository: &Repository,
-    act: impl FnOnce(),
+    act: impl FnOnce(&VssSnapshots),
 ) -> Result<Report, Error> {
     let (pause, was_created, go_on) = Pause::new();
     let snapshots = watched(devices, Arc::new(pause));
+    let provider = snapshots.provider.clone();
     let result = thread::scope(move |scope| {
         let backup = scope.spawn(move || {
             let run = Run {
@@ -137,7 +138,7 @@ pub fn back_up_during(
         });
         // Otherwise the backup has failed before, and its result says why.
         if was_created.recv_timeout(LIMIT).is_ok() {
-            act();
+            act(&provider);
             go_on.send(()).unwrap();
         }
         backup.join().unwrap()

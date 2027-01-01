@@ -8,6 +8,8 @@ pub mod attempt;
 pub mod child;
 pub mod compare;
 #[cfg(windows)]
+pub mod deletion;
+#[cfg(windows)]
 pub mod device;
 pub mod evidence;
 #[cfg(windows)]

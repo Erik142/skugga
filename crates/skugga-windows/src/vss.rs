@@ -224,7 +224,7 @@ const NO_TEXT: ffi::Text = ffi::Text {
     units: [0; ffi::TEXT_CAPACITY],
 };
 
-fn check(result: i32) -> Result<(), HResult> {
+pub(crate) fn check(result: i32) -> Result<(), HResult> {
     if result < 0 {
         Err(HResult(result))
     } else {

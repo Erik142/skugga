@@ -301,11 +301,12 @@ fn other_computers_are_refused() {
     ];
     let program_data = tempfile::tempdir().unwrap();
     let place = program_data.path().to_str().unwrap();
+    let deletion = |id| panic!("{id} is deleted");
     let start = |variables: &[(&str, &str)]| {
         let variables = [variables, &[("SystemRoot", place)]].concat();
         let find = |name: &str| variables.iter().find(|it| it.0 == name);
         let variable = |name: &str| find(name).map(|it| it.1.to_owned());
-        Harness::for_computer(program_data.path(), variable, PLAIN)
+        Harness::for_computer(program_data.path(), variable, PLAIN, Some(deletion))
     };
     for case in cases {
         let error = start(case).err().unwrap_or_default();

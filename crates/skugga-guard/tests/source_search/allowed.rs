@@ -17,6 +17,9 @@ pub enum Purpose {
     /// Names a program where it does nothing to a disk, but never in a command. All else is
     /// reported as in a file that is not listed.
     Mention,
+    /// Deletes one snapshot for a test, or makes that possible. All else is reported as in a file
+    /// that is not listed.
+    Deletion,
     /// Shows that something is refused. Requests no write access.
     RefusalTest,
 }
@@ -98,6 +101,16 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     (
         "crates/skugga-repo/tests/vhdx_harness/images.rs",
         Purpose::Script,
+    ),
+    // The function that deletes a snapshot for the harness, and its feature, which only the tests
+    // of the crate enable.
+    ("crates/skugga-windows/Cargo.toml", Purpose::Deletion),
+    ("crates/skugga-windows/shim/delete.cpp", Purpose::Deletion),
+    ("crates/skugga-windows/src/deletion.rs", Purpose::Deletion),
+    ("crates/skugga-windows/src/lib.rs", Purpose::Deletion),
+    (
+        "crates/skugga-windows/tests/common/deletion.rs",
+        Purpose::Deletion,
     ),
     // Opens disks and snapshots for reading, and volumes without any access.
     ("crates/skugga-windows/src/device.rs", Purpose::Read),
