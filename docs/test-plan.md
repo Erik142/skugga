@@ -259,3 +259,7 @@ Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/d
 | Windows 11 | [VM] | NOT VERIFIED |
 | BitLocker | [VM] | NOT VERIFIED on a real volume |
 | Restore points and Previous Versions on a restored volume | [VM] | NOT VERIFIED |
+| A single linked pack reached through a loopback share: the SMB cache could still answer for it when the packs are looked up again | [R] | NOT VERIFIED |
+| The extra folder listings for the links, on a slow NAS, within the 5 s limit of the guard | - | NOT VERIFIED |
+| A linked `tombstones/` | - | NOT VERIFIED; neither protected nor tested |
+| Restore with a linked repository on a virtual disk (`restore_disk_linked`, added after run 53210699811) | [R] | PENDING; not run in CI yet |
