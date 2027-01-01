@@ -156,8 +156,12 @@ fn read_with_four_threads(
             (0..THREADS).for_each(start);
         });
     };
-    while most_at_once() < THREADS && started.elapsed() < LIMIT {
+    // At least once, so that the bytes are compared whatever was counted before.
+    loop {
         read_all();
+        if most_at_once() >= THREADS || started.elapsed() >= LIMIT {
+            break;
+        }
     }
     println!("{} at once after {:?}", most_at_once(), started.elapsed());
     assert_eq!(most_at_once(), THREADS);

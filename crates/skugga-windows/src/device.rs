@@ -48,19 +48,13 @@ impl Devices {
 
     /// Opens a whole disk for reading.
     pub(crate) fn disk(&self, number: u32) -> io::Result<Device> {
-        self.for_reading(&format!(r"\\.\PhysicalDrive{number}"))
+        self.for_reading(&format!(r"\\.\PhysicalDrive{number}"), |_| Ok(()))
     }
 
     /// Opens the snapshot of an NTFS volume for reading, up to the end of its partition.
     pub(crate) fn snapshot(&self, path: &str) -> io::Result<Device> {
-        let device = self.for_reading(path)?;
         // Windows keeps this for each handle.
-        let handles: Vec<_> = (0..HANDLES).map(|_| device.handle()).collect();
-        handles
-            .iter()
-            .try_for_each(|handle| skugga_os::allow_reads_after_the_clusters(handle))?;
-        drop(handles);
-        Ok(device)
+        self.for_reading(path, skugga_os::allow_reads_after_the_clusters)
     }
 
     /// Opens a volume without any access, which is enough to ask where it is.
@@ -69,10 +63,20 @@ impl Devices {
         OpenOptions::new().access_mode(0).open(path)
     }
 
-    fn for_reading(&self, path: &str) -> io::Result<Device> {
+    /// `prepare` runs on each handle before it is in the pool, so that it does not count as a call
+    /// in progress.
+    fn for_reading(
+        &self,
+        path: &str,
+        prepare: impl Fn(&File) -> io::Result<()>,
+    ) -> io::Result<Device> {
         const FILE_READ_DATA: u32 = 1;
         let most_lent = self.remember(path, FILE_READ_DATA);
-        let open = |_| OpenOptions::new().access_mode(FILE_READ_DATA).open(path);
+        let open = |_| {
+            let handle = OpenOptions::new().access_mode(FILE_READ_DATA).open(path)?;
+            prepare(&handle)?;
+            Ok(handle)
+        };
         let handles = (0..HANDLES).map(open).collect::<io::Result<_>>()?;
         Ok(Device {
             handles: Pool::new(handles, most_lent),
