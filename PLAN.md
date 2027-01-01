@@ -3040,7 +3040,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; RUNNER at P1; the findings are written into the status log
 - Gate: runner [R]    Risk/notes: decides A71 and A73; Q-Y.
 
-#### T-111 — A restored snapshot equals the reference and Windows accepts it          [ ] todo
+#### T-111 — A restored snapshot equals the reference and Windows accepts it          [x] done
 - Type: slice
 - Requirements: FR-01, FR-03, BR-04
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G2
@@ -3054,7 +3054,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: RUNNER at P2
 - Gate: runner [R]    Risk/notes: AC-04 [VM] stays PENDING.
 
-#### T-112 — Every disk needs `--overwrite`, and the target is described first          [ ] todo
+#### T-112 — Every disk needs `--overwrite`, and the target is described first          [x] done
 - Type: slice
 - Requirements: FR-07, FR-16 (engine), input `--overwrite`
 - Agent: implementer    Priority: P0    Size: S    Parallel group: G2
@@ -3240,6 +3240,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 ### Task status log   (orchestrator updates checkboxes; never delete history)
 - 2027-01-01: plan created, T-107 to T-121, all todo.
 - 2027-01-01: T-107 to T-110 done. CI run 53172295840 (push P1) green, all jobs under 10 min. Restore to a VHDX 82 MiB/s (2 GiB), fill 165, read 321; a detach ended the restore in 5 ms with `IncompleteTarget`.
+- 2027-01-01: T-111, T-112 done. CI run 53183047952 (P2) green: AC-01, AC-02, AC-08 pass (`chkdsk` 0, A72 holds). Skipped as shadow storage in AC-01: 4 clusters (V2), 2 (V3). AC-01 274 s and AC-02 256 s of the 300 s test limit: thin margin, job about 7.7 min.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
