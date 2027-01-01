@@ -2672,7 +2672,7 @@ Push points (Q-L):
 - Verification: GATE; `cargo test --locked -p skugga-repo --test harness_changes`; RUNNER (P2)
 - Gate: host + [R]
 
-#### T-96 — The Windows disk source and provider          [ ] todo
+#### T-96 — The Windows disk source and provider          [x] done
 - Type: slice
 - Requirements: FR-01, FR-05, FR-19, FR-20, FR-25, NFR-03
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -2888,3 +2888,4 @@ Push points (Q-L):
 - 2027-01-01: T-89 and T-90 done. P2 run 53057646717: snapshot devices answer the dirty flag and the bitmap; two test bugs (4K physical sectors on 512 B disks, case of COMPUTERNAME), fixed, run 53058581626.
 - 2027-01-01: the 30-minute fuzz run of T-90 is still open (ran 10 minutes).
 - 2027-01-01: run 53058581626 green, longest job 420 s. T-93, T-94 and T-95 done.
+- 2027-01-01: run 53065367142 green with 5 Windows shards, longest job 414 s. T-96 done: AC-07, AC-31 and the first whole backup of a running volume pass. Until T-101 a repository in a VHDX on a stored volume is not recognised.
