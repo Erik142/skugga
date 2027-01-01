@@ -66,12 +66,14 @@ impl Child {
         assert!(status.success(), "{status}: {lines:?}");
     }
 
-    /// Kills the child, which must still be running, and waits until it is gone.
-    pub fn kill(mut self) {
+    /// Kills the child, which must still be running, and waits until it is gone. Returns the lines
+    /// that it wrote to stderr and nobody has read.
+    pub fn kill(mut self) -> Vec<String> {
         assert_eq!(self.child.try_wait().unwrap(), None, "the child has ended");
         self.child.kill().unwrap();
         let status = self.child.wait().unwrap();
         assert!(!status.success(), "{status}");
+        self.lines.iter().collect()
     }
 }
 
