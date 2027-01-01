@@ -5,7 +5,7 @@ fail-fast = false
 status-level = "pass"
 final-status-level = "slow"
 # A test that hangs ends after 5 minutes, so that the log names it before the job ends after 10. The
-# longest test takes 220 s, and the rest of its job 260 s.
+# longest snapshot test takes 90 s, and a shard of them 400 s in all.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Tests that attach real disk images take turns. Under nextest each test is its own process, and

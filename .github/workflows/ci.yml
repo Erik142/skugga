@@ -88,22 +88,11 @@ jobs:
       matrix:
         # `shards` must be the number of rows. A shard without a test fails.
         include:
-          - { shard: 1, shards: 16 }
-          - { shard: 2, shards: 16 }
-          - { shard: 3, shards: 16 }
-          - { shard: 4, shards: 16 }
-          - { shard: 5, shards: 16 }
-          - { shard: 6, shards: 16 }
-          - { shard: 7, shards: 16 }
-          - { shard: 8, shards: 16 }
-          - { shard: 9, shards: 16 }
-          - { shard: 10, shards: 16 }
-          - { shard: 11, shards: 16 }
-          - { shard: 12, shards: 16 }
-          - { shard: 13, shards: 16 }
-          - { shard: 14, shards: 16 }
-          - { shard: 15, shards: 16 }
-          - { shard: 16, shards: 16 }
+          - { shard: 1, shards: 5 }
+          - { shard: 2, shards: 5 }
+          - { shard: 3, shards: 5 }
+          - { shard: 4, shards: 5 }
+          - { shard: 5, shards: 5 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
