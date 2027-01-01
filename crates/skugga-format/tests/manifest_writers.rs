@@ -33,12 +33,12 @@ const fn spec(tag: u16, critical: bool) -> SectionSpec {
 /// Of 16 sectors.
 fn stream(source: SourceKind) -> Stream {
     let consistency = match source {
-        SourceKind::Disk | SourceKind::Volume => Consistency::Vss,
+        SourceKind::Disk => Consistency::Vss,
         SourceKind::ImageFile => Consistency::UnchangedFile,
     };
     Stream {
         index: 0,
-        partition_number: u32::from(source != SourceKind::Volume),
+        partition_number: 1,
         type_guid: [3; 16],
         partition_guid: [4; 16],
         attributes: 0,
@@ -55,9 +55,8 @@ fn stream(source: SourceKind) -> Stream {
     }
 }
 
-/// One partition on a disk of its own, or a volume.
+/// One partition on a disk of its own.
 fn content(source: SourceKind) -> ManifestContent {
-    let is_volume = source == SourceKind::Volume;
     let mut content = ManifestContent {
         info: BackupInfo {
             created: 0,
@@ -70,10 +69,7 @@ fn content(source: SourceKind) -> ManifestContent {
             logical_sector_size: 512,
             physical_sector_size: 512,
             total_sectors: 256,
-            partition_style: match is_volume {
-                true => PartitionStyle::None,
-                false => PartitionStyle::Gpt,
-            },
+            partition_style: PartitionStyle::Gpt,
             guid: [5; 16],
             partition_count: 1,
         },
@@ -89,9 +85,7 @@ fn content(source: SourceKind) -> ManifestContent {
         failed_writers: None,
         unreadable: vec![],
     };
-    if !is_volume {
-        with_tables(&mut content, 0);
-    }
+    with_tables(&mut content, 0);
     content
 }
 
@@ -282,7 +276,6 @@ fn invalid_writers() -> Vec<(SourceKind, FailedWriters, &'static str)> {
     let disk = |writers, detail| (SourceKind::Disk, writers, detail);
     vec![
         (SourceKind::ImageFile, list(1, vec![one()]), source),
-        (SourceKind::Volume, list(1, vec![one()]), source),
         disk(list(0, vec![]), "list of failed writers is empty"),
         disk(list(1, vec![]), "list of failed writers is empty"),
         disk(list(65, many(65)), "more than 64 failed writers are listed"),

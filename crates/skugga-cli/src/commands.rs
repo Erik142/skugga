@@ -24,7 +24,7 @@ use crate::forget::forget;
 use crate::output::{Results, settle, warn_of_names};
 use crate::prune::{prune, rebuild_index};
 use crate::text::{escape, utc, with_causes};
-use crate::verify::{retire, verify};
+use crate::verify::{retire, state, verify};
 
 pub(crate) fn run(command: Command) -> Result<(), Failure> {
     let out = &mut io::stdout().lock();
@@ -213,7 +213,6 @@ pub(crate) fn summary(backup: &Backup) -> String {
     let (info, size) = (&backup.info, backup.disk_bytes);
     let source = match info.source {
         SourceKind::Disk => "disk",
-        SourceKind::Volume => "volume",
         SourceKind::ImageFile => "image file",
     };
     let (id, time) = (backup.id, utc(info.created));
@@ -243,7 +242,8 @@ fn list(out: &mut dyn Write, repo: &Path) -> Result<(), Failure> {
     let mut causes = Vec::new();
     for damaged in backups.damaged {
         let cause = escape(&with_causes(&damaged.error));
-        writeln!(out, "damaged  {}  {cause}", damaged.file)?;
+        let state = state(&damaged.error);
+        writeln!(out, "{state}  {}  {cause}", damaged.file)?;
         causes.push(damaged.error.into());
     }
     let written = out.finish().map_err(Failure::from);

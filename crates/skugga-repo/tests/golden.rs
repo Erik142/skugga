@@ -182,13 +182,19 @@ fn system() -> Volume {
     )
 }
 
+fn not_stored() -> Stream {
+    let mut stream = stream(1, 300, 32 * UNIT);
+    stream.content = StreamContent::NotStored;
+    stream.file_system = FileSystem::Unknown;
+    stream.consistency = Consistency::NotApplicable;
+    stream.encryption = Encryption::Unknown;
+    stream.volume_serial = 0;
+    stream
+}
+
 /// A GPT disk with a FAT partition, one that is not stored and an NTFS partition.
 fn disk_backup() -> Backup {
     let (esp, system) = (esp(), system());
-    let mut reserved = stream(1, 300, 32 * UNIT);
-    reserved.content = StreamContent::NotStored;
-    reserved.file_system = FileSystem::Unknown;
-    reserved.consistency = Consistency::NotApplicable;
     let mut content = ManifestContent {
         info: info("golden disk", SourceKind::Disk, 1_800_000_000),
         disk: Disk {
@@ -200,7 +206,7 @@ fn disk_backup() -> Backup {
             partition_count: 3,
         },
         raw_extents: vec![],
-        streams: vec![esp.stream.clone(), reserved, system.stream.clone()],
+        streams: vec![esp.stream.clone(), not_stored(), system.stream.clone()],
         omitted: vec![OmittedRanges {
             stream_index: 2,
             ranges: vec![OmittedRange {
@@ -225,11 +231,9 @@ fn disk_backup() -> Backup {
     }
 }
 
-/// A later volume backup that shares a chunk with the disk backup.
-fn volume_backup() -> Backup {
-    let mut only = stream(0, 0, 2 * CHUNK);
-    only.partition_number = 0;
-    only.consistency = Consistency::NotApplicable;
+/// A later backup of a small disk that shares a chunk with the first one.
+fn small_disk_backup() -> Backup {
+    let mut only = stream(0, 3, 2 * CHUNK);
     only.encryption = Encryption::None;
     let only = volume(
         only,
@@ -238,15 +242,15 @@ fn volume_backup() -> Backup {
             Source::Data(pattern(7, CHUNK)),
         ],
     );
-    let content = ManifestContent {
-        info: info("golden volume", SourceKind::Volume, 1_800_000_100),
+    let mut content = ManifestContent {
+        info: info("golden small disk", SourceKind::Disk, 1_800_000_100),
         disk: Disk {
             logical_sector_size: SECTOR as u32,
             physical_sector_size: SECTOR as u32,
-            total_sectors: only.stream.len / SECTOR,
-            partition_style: PartitionStyle::None,
-            guid: [0; 16],
-            partition_count: 0,
+            total_sectors: only.stream.len / SECTOR + 5,
+            partition_style: PartitionStyle::Gpt,
+            guid: [0x45; 16],
+            partition_count: 1,
         },
         raw_extents: vec![],
         streams: vec![only.stream.clone()],
@@ -255,6 +259,7 @@ fn volume_backup() -> Backup {
         failed_writers: None,
         unreadable: vec![],
     };
+    with_tables(&mut content, 0);
     Backup {
         content,
         volumes: vec![only],
@@ -273,7 +278,7 @@ fn info(label: &str, source: SourceKind, created: u64) -> BackupInfo {
 
 /// In the order of creation, which is the order of the backup list.
 fn recorded() -> [Backup; 2] {
-    [disk_backup(), volume_backup()]
+    [disk_backup(), small_disk_backup()]
 }
 
 fn store(session: &mut Session<'_>, volume: &Volume) {
@@ -352,9 +357,7 @@ fn check_backup(repository: &Repository, id: &ObjectId, expected: &Backup) {
     let label = &expected.content.info.label;
     let manifest = repository.manifest(id).unwrap();
     assert_eq!(manifest.content(), &expected.content, "{label}");
-    if expected.content.info.source != SourceKind::Volume {
-        assert_tables_match(manifest.content());
-    }
+    assert_tables_match(manifest.content());
     let reader = repository.reader().unwrap();
     for volume in &expected.volumes {
         let map = reader.read_blob(&volume.stream.map_ids[0]).unwrap();

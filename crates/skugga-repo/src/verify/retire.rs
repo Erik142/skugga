@@ -36,7 +36,8 @@ impl Repository {
     /// be read may be intact, and stays.
     ///
     /// Fails like [`start_session`](Self::start_session), and with [`Error::Unsupported`] if any
-    /// manifest, index file or tombstone has a higher minor version than this program writes.
+    /// manifest, index file or tombstone has a higher major or minor version than this program
+    /// writes.
     /// Cancelling has no effect once everything was read.
     pub fn retire_damaged(&self, cancel: &CancelToken) -> Result<RetireReport, Error> {
         self.retire_damaged_reporting(cancel).map_err(|it| it.error)

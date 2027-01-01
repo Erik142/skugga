@@ -277,13 +277,18 @@ impl PackOutline {
         self.directory.clone()
     }
 
+    /// Whether header, directory and footer are as they were written, whoever wrote them.
+    pub fn is_intact(&self, directory: &[u8]) -> bool {
+        metadata_hash(&[&self.header_bytes, directory, &self.hashed_footer]) == self.hash
+    }
+
     /// Verifies header, directory and footer, and returns the directory entries.
     pub fn entries(
         &self,
         directory: &[u8],
         chunk_size: ChunkSize,
     ) -> Result<Vec<PackEntry>, FormatError> {
-        if metadata_hash(&[&self.header_bytes, directory, &self.hashed_footer]) != self.hash {
+        if !self.is_intact(directory) {
             return Err(FormatError::corrupt("checksum does not match"));
         }
         if let Some(refusal) = self.refusal {

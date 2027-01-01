@@ -9,11 +9,14 @@ mod decode;
 mod encode;
 mod writers;
 
+pub use check::{MAX_PHYSICAL_SECTOR_SIZE, NOT_STORED_UNIT};
 pub use codes::{
     Consistency, Encryption, ExtentRole, FileSystem, OmitReason, PartitionStyle, SourceKind,
     StreamContent,
 };
 pub use writers::{FailedWriter, FailedWriters};
+
+use std::ops::Range;
 
 use crate::FormatError;
 use crate::blob::BlobId;
@@ -64,10 +67,9 @@ pub type Guid = [u8; 16];
 pub struct ManifestContent {
     pub info: BackupInfo,
     pub disk: Disk,
-    /// One of each role for a disk, none for a volume. The tables in them are valid and agree
-    /// with `disk` and `streams`.
+    /// One of each role. The tables in them are valid and agree with `disk` and `streams`.
     pub raw_extents: Vec<RawExtent>,
-    /// One per partition or volume: 1 to 128, by ascending index, inside the disk and without
+    /// One per partition: 1 to 128, by ascending index, inside the disk and without
     /// overlap.
     pub streams: Vec<Stream>,
     /// At most one per stream, by ascending stream index.
@@ -94,12 +96,12 @@ pub struct BackupInfo {
 pub struct Disk {
     /// 512 or 4096.
     pub logical_sector_size: u32,
+    /// A power of two from the logical one to 1 MiB. Equals the logical one if it is not known.
     pub physical_sector_size: u32,
     pub total_sectors: u64,
-    /// `None` for a volume backup and only then.
     pub partition_style: PartitionStyle,
     pub guid: Guid,
-    /// For a disk, the number of streams.
+    /// The number of streams.
     pub partition_count: u32,
 }
 
@@ -112,11 +114,15 @@ pub struct RawExtent {
     pub bytes: Vec<u8>,
 }
 
-/// One partition or volume.
+/// One partition.
+///
+/// If its content is not stored, the fields that describe the content are fixed: an unknown file
+/// system, an allocation unit of 4096 bytes, no serial number, and an unknown encryption, or none
+/// if the partition is Microsoft reserved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
     pub index: u32,
-    /// Position in the entry array, from 1. 0 for a volume backup and only then.
+    /// Position in the entry array, from 1.
     pub partition_number: u32,
     pub type_guid: Guid,
     pub partition_guid: Guid,
@@ -151,17 +157,21 @@ impl Stream {
     }
 }
 
-/// Used ranges of one stream that were left out. Restore already sees them as unused.
+/// Used ranges of one stream that were left out. Its region maps have them as unused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OmittedRanges {
+    /// Of a stream of used units.
     pub stream_index: u32,
+    /// Ascending and without overlap.
     pub ranges: Vec<OmittedRange>,
 }
 
-/// In bytes from the start of the stream.
+/// In bytes from the start of the stream. Whole allocation units, of which only the last one of
+/// the stream may be short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OmittedRange {
     pub offset: u64,
+    /// Not 0.
     pub len: u64,
     pub reason: OmitReason,
 }
@@ -279,10 +289,78 @@ impl Manifest {
         Ok(Self { header, content })
     }
 
-    /// Parses the content of a region map that this manifest refers to. A map has no version of
+    /// Parses the content of the map of a region of one of these streams. A map has no version of
     /// its own, so it is judged by the one of the manifest.
-    pub fn parse_map(&self, raw: &[u8], shape: &RegionShape) -> Result<RegionMap, FormatError> {
-        self.header.judge(RegionMap::parse(raw, shape))
+    pub fn parse_map(
+        &self,
+        raw: &[u8],
+        (stream, region): (&Stream, usize),
+        chunk_size: ChunkSize,
+    ) -> Result<RegionMap, FormatError> {
+        let shape =
+            stream
+                .region_shape(region, chunk_size)
+                .ok_or(FormatError::InvalidArgument {
+                    detail: "the stream does not have this region",
+                })?;
+        let map = self.header.judge(RegionMap::parse(raw, &shape))?;
+        self.check_omitted(&map, (stream, region), chunk_size)?;
+        Ok(map)
+    }
+
+    /// Checks that the map of a region has all units as unused that were left out.
+    /// [`parse_map`](Self::parse_map) does it too. This is for a map that was parsed for another
+    /// region of the same length, allocation unit and content.
+    pub fn check_omitted(
+        &self,
+        map: &RegionMap,
+        (stream, region): (&Stream, usize),
+        chunk_size: ChunkSize,
+    ) -> Result<(), FormatError> {
+        let mut omitted = self.omitted_in(stream, region, chunk_size);
+        let is_used = omitted.any(|bytes| map.is_any_used(&bytes));
+        let detail = "region map marks an omitted range as used";
+        let checked = is_used.then_some(Err(FormatError::corrupt(detail)));
+        self.header.judge(checked.unwrap_or(Ok(())))
+    }
+
+    /// A hash of what was left out of a region of one of these streams. It is the same for all
+    /// regions from which nothing was.
+    pub fn omitted_digest(
+        &self,
+        (stream, region): (&Stream, usize),
+        chunk_size: ChunkSize,
+    ) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        for bytes in self.omitted_in(stream, region, chunk_size) {
+            hasher.update(&bytes.start.to_le_bytes());
+            hasher.update(&bytes.end.to_le_bytes());
+        }
+        hasher.finalize().into()
+    }
+
+    /// What was left out of a region of one of these streams, in bytes from the start of the
+    /// region.
+    fn omitted_in(
+        &self,
+        stream: &Stream,
+        region: usize,
+        chunk_size: ChunkSize,
+    ) -> impl Iterator<Item = Range<u64>> {
+        let start = (region as u64).saturating_mul(region_len(chunk_size));
+        let end = start.saturating_add(region_len(chunk_size));
+        let mut lists = self.content.omitted.iter();
+        let list = lists.find(|list| list.stream_index == stream.index);
+        let ranges = list.map_or(&[][..], |list| &list.ranges);
+        // They ascend without overlap. There can be millions, and as many regions.
+        let first = ranges.partition_point(|range| range.offset + range.len <= start);
+        let ranges = ranges[first..].iter();
+        ranges
+            .take_while(move |range| range.offset < end)
+            .map(move |range| {
+                let range_end = (range.offset + range.len).min(end);
+                range.offset.max(start) - start..range_end - start
+            })
     }
 
     fn parse_content(

@@ -28,16 +28,20 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use fixture::{noise_chunks, packs};
+use fixture::packs;
 use forged::{FORGED, forge_chunk, store};
 use images::noise;
 use skugga_engine::Error;
 use skugga_engine::target_file::Existing;
 use skugga_format::blob::{BlobId, BlobType};
-use skugga_format::header::{self, TRAILER_LEN};
+use skugga_format::config::ChunkSize;
+use skugga_format::header::{self, HEADER_LEN, ObjectId, TRAILER_LEN};
+use skugga_format::manifest::{Manifest, OmitReason, OmittedRange, OmittedRanges, StreamContent};
+use skugga_repo::cancel::CancelToken;
 use skugga_repo::error::MissingObject;
 use skugga_repo::storage::{LocalStorage, LockMode, LockName, ObjectKind, ObjectName, Storage};
-use stored_backup::StoredBackup;
+use skugga_repo::verify::{DamagedObject, VerifyOptions};
+use stored_backup::{CHUNK, StoredBackup};
 use tempfile::TempDir;
 
 const OLD: &[u8] = b"precious";
@@ -208,11 +212,26 @@ fn missing_data_leaves_target_untouched() {
 
 #[test]
 fn volume_backup_is_refused() {
-    let mut backup = StoredBackup::new();
-    backup.id = fixture::back_up(&backup.repository, "", &noise_chunks(0..2)).unwrap();
-
-    for error in Targets::new().restore(&backup) {
-        assert!(matches!(error, Error::Unsupported { .. }), "{error:?}");
+    let backup = StoredBackup::new();
+    let name = ObjectName::Manifest(backup.id);
+    let path = backup.root.path().join(name.to_string());
+    let mut file = fs::read(&path).unwrap();
+    file.truncate(file.len() - TRAILER_LEN);
+    // The source kind, which follows the headers of the file and of its first section, and the
+    // creation time.
+    file[HEADER_LEN + 16 + 8] = 2;
+    for minor in [0, 1] {
+        file[10] = minor;
+        let mut file = file.clone();
+        header::seal(&mut file);
+        fs::write(&path, file).unwrap();
+        for error in Targets::new().restore(&backup) {
+            let is_expected = match minor {
+                0 => matches!(error, Error::Corrupt { object, .. } if object == name),
+                _ => matches!(error, Error::UnsupportedFormat { .. }),
+            };
+            assert!(is_expected, "minor version {minor}: {error:?}");
+        }
     }
 }
 
@@ -225,5 +244,75 @@ fn locked_repository_leaves_target_untouched() {
 
     for error in Targets::new().restore(&backup) {
         assert!(matches!(error, Error::Locked), "{error:?}");
+    }
+}
+
+const USED_BUT_OMITTED: &str = "region map marks an omitted range as used";
+
+/// Adds a backup of the same content as `backup`, stored by used units, all of which are used.
+fn add_with_omitted(backup: &StoredBackup, id: ObjectId, ranges: Vec<OmittedRange>) {
+    let repository = &backup.repository;
+    let mut content = repository.manifest(&backup.id).unwrap().content().clone();
+    content.streams[0].content = StreamContent::UsedUnits;
+    if !ranges.is_empty() {
+        content.omitted = vec![OmittedRanges {
+            stream_index: content.streams[0].index,
+            ranges,
+        }];
+    }
+    let chunk_size = ChunkSize::new(repository.chunk_size()).unwrap();
+    let manifest = Manifest::new(repository.id(), id, content, chunk_size).unwrap();
+    fixture::write_file(
+        backup.root.path(),
+        ObjectName::Manifest(id),
+        &manifest.encode(),
+    );
+}
+
+/// format-freeze AC-02.
+#[test]
+fn omitted_units_must_be_unused() {
+    let mut backup = StoredBackup::new();
+    // Refers to the same map, and is checked first.
+    let valid = ObjectId::from_bytes([0; 16]);
+    add_with_omitted(&backup, valid, vec![]);
+    // The last unit of the stream.
+    let range = OmittedRange {
+        offset: 2 * CHUNK as u64 - 4096,
+        len: 4096,
+        reason: OmitReason::PageFile,
+    };
+    add_with_omitted(&backup, FORGED, vec![range]);
+    let name = ObjectName::Manifest(FORGED);
+
+    let cancel = CancelToken::default();
+    let report = backup.repository.verify(&VerifyOptions::default(), &cancel);
+    let findings = report.unwrap().findings;
+    let [finding] = &findings[..] else {
+        panic!("{findings:?}");
+    };
+    assert_eq!(finding.object, DamagedObject::File(name));
+    assert_eq!(finding.backups, [FORGED]);
+    assert!(
+        matches!(finding.error, skugga_repo::Error::Corrupt { object, detail }
+            if object == name && detail == USED_BUT_OMITTED),
+        "{finding:?}"
+    );
+
+    let pruned = backup.repository.prune(&cancel);
+    let object = MissingObject::File(name);
+    assert!(
+        matches!(&pruned, Err(skugga_repo::Error::PruneStopped { object: found, .. })
+            if *found == object),
+        "{pruned:?}"
+    );
+
+    backup.id = FORGED;
+    for error in Targets::new().restore(&backup) {
+        assert!(
+            matches!(&error, Error::Corrupt { object, detail }
+                if *object == name && *detail == USED_BUT_OMITTED),
+            "{error:?}"
+        );
     }
 }

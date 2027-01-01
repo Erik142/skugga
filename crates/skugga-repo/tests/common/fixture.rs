@@ -1,4 +1,4 @@
-//! Small synthetic backups: one volume whose chunks are given as byte vectors.
+//! Small synthetic backups: a disk with one partition whose chunks are given as byte vectors.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,8 +8,8 @@ use skugga_format::blob::{Blob, BlobId, BlobType, RECORD_HEADER_LEN};
 use skugga_format::config::ChunkSize;
 use skugga_format::header::{self, ObjectId, TRAILER_LEN};
 use skugga_format::manifest::{
-    BackupInfo, Consistency, Disk, Encryption, FileSystem, Manifest, ManifestContent,
-    PartitionStyle, SourceKind, Stream, StreamContent,
+    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, Manifest, ManifestContent,
+    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent,
 };
 use skugga_format::pack::{FOOTER_LEN, PackEntry, PackOutline};
 use skugga_format::region_map::{AllocationUnit, Chunk, RegionMap, RegionShape};
@@ -19,8 +19,20 @@ use skugga_repo::session::{Session, SessionOptions};
 use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 use skugga_repo::{CreateOptions, Error, Repository};
 
+#[allow(
+    clippy::duplicate_mod,
+    reason = "some of the tests with this file use the builder themselves"
+)]
+#[path = "../../../skugga-format/tests/support/gpt_builder.rs"]
+pub mod gpt_builder;
+
+gpt_builder::define_with_tables!();
+
 pub const CHUNK_SIZE: u32 = 64 << 10;
-const SECTOR_SIZE: u32 = 512;
+/// What the disk of a backup has in addition to its partition: the protective MBR, two table
+/// headers and two entry arrays, one sector each.
+pub const TABLE_SECTORS: u64 = 5;
+pub const SECTOR_SIZE: u32 = 512;
 const UNIT_SIZE: u32 = 4096;
 
 pub fn chunk_size() -> ChunkSize {
@@ -54,7 +66,7 @@ pub fn noise_chunks(seeds: std::ops::Range<u64>) -> Vec<Vec<u8>> {
     seeds.map(|seed| noise(seed, CHUNK_SIZE as usize)).collect()
 }
 
-/// The region map of a volume with these chunks, at most 1024, in which every unit is used.
+/// The region map of a partition with these chunks, at most 1024, in which every unit is used.
 pub fn region_map(chunks: Vec<Chunk>) -> RegionMap {
     let len = chunks.len() as u64 * u64::from(CHUNK_SIZE);
     region_map_of(len, chunks)
@@ -76,18 +88,18 @@ fn region_map_with(len: u64, chunks: Vec<Chunk>, used: Vec<u8>) -> RegionMap {
     RegionMap::new(&shape, chunks, used).unwrap()
 }
 
-/// A backup of a volume of `chunk_count` chunks, at most 1024, described by the map `map_id`.
+/// A backup of a partition of `chunk_count` chunks, at most 1024, described by the map `map_id`.
 pub fn content(label: &str, chunk_count: usize, map_id: BlobId) -> ManifestContent {
     let len = chunk_count as u64 * u64::from(CHUNK_SIZE);
     content_of(label, len, vec![map_id])
 }
 
-/// A backup of a volume of `len` bytes, a multiple of 512, with one map for each region.
+/// A backup of a partition of `len` bytes, a multiple of 512, with one map for each region.
 pub fn content_of(label: &str, len: u64, map_ids: Vec<BlobId>) -> ManifestContent {
-    ManifestContent {
+    let mut content = ManifestContent {
         info: BackupInfo {
             created: 1_800_000_000,
-            source: SourceKind::Volume,
+            source: SourceKind::Disk,
             tool_version: "test".into(),
             host: "host".into(),
             label: label.into(),
@@ -95,39 +107,46 @@ pub fn content_of(label: &str, len: u64, map_ids: Vec<BlobId>) -> ManifestConten
         disk: Disk {
             logical_sector_size: SECTOR_SIZE,
             physical_sector_size: SECTOR_SIZE,
-            total_sectors: len / u64::from(SECTOR_SIZE),
-            partition_style: PartitionStyle::None,
+            total_sectors: len / u64::from(SECTOR_SIZE) + TABLE_SECTORS,
+            partition_style: PartitionStyle::Gpt,
             guid: [0; 16],
-            partition_count: 0,
+            partition_count: 1,
         },
         raw_extents: vec![],
-        streams: vec![Stream {
-            index: 0,
-            partition_number: 0,
-            type_guid: [0; 16],
-            partition_guid: [0; 16],
-            attributes: 0,
-            first_lba: 0,
-            len,
-            allocation_unit: AllocationUnit::new(UNIT_SIZE).unwrap(),
-            content: StreamContent::UsedUnits,
-            consistency: Consistency::NotApplicable,
-            encryption: Encryption::None,
-            file_system: FileSystem::Ntfs,
-            name: [0; 72],
-            volume_serial: 0,
-            map_ids,
-        }],
+        streams: vec![stream(len, map_ids)],
         omitted: vec![],
         statistics: None,
         failed_writers: None,
         unreadable: vec![],
+    };
+    with_tables(&mut content, 0);
+    content
+}
+
+/// Partition 1, behind the primary table.
+fn stream(len: u64, map_ids: Vec<BlobId>) -> Stream {
+    Stream {
+        index: 0,
+        partition_number: 1,
+        type_guid: [5; 16],
+        partition_guid: [0; 16],
+        attributes: 0,
+        first_lba: 3,
+        len,
+        allocation_unit: AllocationUnit::new(UNIT_SIZE).unwrap(),
+        content: StreamContent::UsedUnits,
+        consistency: Consistency::Vss,
+        encryption: Encryption::None,
+        file_system: FileSystem::Ntfs,
+        name: [0; 72],
+        volume_serial: 0,
+        map_ids,
     }
 }
 
 /// Stores the chunks and their map. Returns what remains to be committed.
 ///
-/// A commit accepts only full chunks here, because their number gives the length of the volume.
+/// A commit accepts only full chunks here, because their number gives the length of the partition.
 /// A shorter one is stored as well, but the map has a zero chunk in its place. Which units of
 /// that are used depends on the blob, so that other chunks give another map.
 pub fn store(
@@ -209,7 +228,7 @@ pub fn back_up_without_reuse(repository: &Repository, root: &Path, chunks: &[Vec
     id
 }
 
-/// Publishes the manifest of a volume of `len` bytes with this map, which a session may refuse to
+/// Publishes the manifest of a partition of `len` bytes with this map, which a session may refuse to
 /// commit. The length decides the id.
 pub fn forge_backup(root: &Path, repository: &Repository, len: u64, map: BlobId) -> ObjectId {
     let id = ObjectId::from_bytes([len.to_le_bytes(); 2].concat().try_into().unwrap());

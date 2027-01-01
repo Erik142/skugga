@@ -119,7 +119,7 @@ Terms: *live* = referenced by a manifest that exists, directly or through a map.
 | Live blob only in a missing or truncated pack | Prune stops (FR-15). The user forgets the backup, or backs up a source that still has the data |
 | `manifests/` is missing although there are packs (`verify`, `list`) | Said so, exit code 3 |
 | Repository vanishes | `Storage`; nothing more is deleted |
-| Newer minor version | Forget, prune, `--retire-damaged`: `Unsupported`; verify runs |
+| Newer minor version, or a manifest, index file or tombstone of a newer major version | Forget, prune, `--retire-damaged`: `Unsupported`; verify runs |
 | Cancelled | `Cancelled`; state as after an interruption |
 | No terminal and no `--yes` at forget | Exit code 2; nothing deleted |
 
@@ -141,7 +141,8 @@ One criterion = one test. "Aged" = the tombstone's file time was set back by 72 
 **Forget**
 - AC-08 `forget_deletes_only_chosen_manifests` (FR-10): Given three backups, When one is forgotten, Then only its manifest is gone And the others have their full content.
 - AC-09 `forget_with_unknown_id_deletes_nothing` (FR-11): Given one valid and one unknown id, and one valid and one ambiguous id, When forgotten, Then `InvalidArgument` is returned And all backups are listed.
-- AC-10 `forget_removes_damaged_manifest` (FR-12, FR-13): Given a damaged manifest, one of a newer major version and one without read permission, When each is forgotten by its full id, Then only the damaged one is deleted.
+- AC-10 `forget_removes_damaged_manifest` (FR-12, FR-13): Given a damaged manifest and one without read permission, When each is forgotten by its full id, Then only the damaged one is deleted.
+- AC-37 `forget_refuses_beside_a_newer_manifest` (FR-13): Given a damaged manifest, an intact one and one of a newer major version, When each is forgotten by its full id, Then each time `Unsupported` is returned And none is deleted. (Split from AC-10 by [format-freeze](format-freeze.md) FR-04.)
 - AC-11 `forget_needs_confirmation` (FR-14): Given input that is no terminal, When run without `--yes`, Then the exit code is 2 and nothing is deleted And with `--yes` it is 0.
 
 **Prune**

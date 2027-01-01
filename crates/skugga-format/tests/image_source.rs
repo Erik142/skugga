@@ -25,10 +25,10 @@ const SOURCE_KIND: usize = HEADER_LEN + 16 + 8;
 /// Where the consistency is, from the end of the file: the only stream, with one map, comes last.
 const CONSISTENCY_FROM_END: usize = TRAILER_LEN + 160 + 32 - 69;
 
-fn stream(partition_number: u32, consistency: Consistency) -> Stream {
+fn stream(consistency: Consistency) -> Stream {
     Stream {
         index: 0,
-        partition_number,
+        partition_number: 1,
         type_guid: [3; 16],
         partition_guid: [4; 16],
         attributes: 0,
@@ -47,7 +47,6 @@ fn stream(partition_number: u32, consistency: Consistency) -> Stream {
 
 /// A backup with one stream.
 fn content(source: SourceKind, consistency: Consistency) -> ManifestContent {
-    let is_volume = source == SourceKind::Volume;
     let mut content = ManifestContent {
         info: BackupInfo {
             created: 1_800_000_000,
@@ -60,24 +59,18 @@ fn content(source: SourceKind, consistency: Consistency) -> ManifestContent {
             logical_sector_size: SECTOR_SIZE,
             physical_sector_size: SECTOR_SIZE,
             total_sectors: 2 * SECTORS,
-            partition_style: if is_volume {
-                PartitionStyle::None
-            } else {
-                PartitionStyle::Gpt
-            },
+            partition_style: PartitionStyle::Gpt,
             guid: [5; 16],
             partition_count: 1,
         },
         raw_extents: vec![],
-        streams: vec![stream(u32::from(!is_volume), consistency)],
+        streams: vec![stream(consistency)],
         omitted: vec![],
         statistics: None,
         failed_writers: None,
         unreadable: vec![],
     };
-    if !is_volume {
-        with_tables(&mut content, 0);
-    }
+    with_tables(&mut content, 0);
     content
 }
 
@@ -109,15 +102,10 @@ fn image_source_round_trips_in_manifest() {
     assert_eq!(parsed.encode(), file);
 
     let detail = "consistency does not match the source kind";
-    for source in [SourceKind::Disk, SourceKind::Volume] {
-        let built = new(content(source, Consistency::UnchangedFile));
-        assert_eq!(
-            built,
-            Err(FormatError::InvalidArgument { detail }),
-            "{source:?}"
-        );
-        let valid = new(content(source, Consistency::Locked)).unwrap().encode();
-        let read = parse(&with_consistency(valid, 4));
-        assert_eq!(read, Err(FormatError::Corrupt { detail }), "{source:?}");
-    }
+    let built = new(content(SourceKind::Disk, Consistency::UnchangedFile));
+    assert_eq!(built, Err(FormatError::InvalidArgument { detail }));
+    let valid = content(SourceKind::Disk, Consistency::Locked);
+    let valid = new(valid).unwrap().encode();
+    let read = parse(&with_consistency(valid, 4));
+    assert_eq!(read, Err(FormatError::Corrupt { detail }));
 }

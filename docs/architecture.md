@@ -114,7 +114,7 @@ Details that are easy to miss:
 **Restore to a raw image (M2; Windows since M3).** The target is a regular file (section 9). The steps, in this order:
 
 1. Open the target without changing it, lock it against other restores (section 9), and take the shared readers lock, which keeps packs from being removed until the end.
-2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. A backup of a single volume is refused with `Unsupported`. After these checks, which can take long, the readers lock is checked (section 7); if it is lost, the restore returns `Storage` with the target unchanged.
+2. Check the backup: the manifest keeps all rules of the format, including that its tables describe its streams; every region map is valid; every blob is indexed with the length of its chunk, in a pack that exists with the right length. The content of data blobs is not read. After these checks, which can take long, the readers lock is checked (section 7); if it is lost, the restore returns `Storage` with the target unchanged.
 3. Flush the directory, and an existing file too, so that a file system that cannot flush is refused before anything changes. Discard the old content or create the file, then set its length. After creating it, its directory is flushed again. On Windows, the file is marked sparse before its length is set.
 4. Write the data chunks, each only after its content matched its id, and the zero chunks. Flush. For each part of the disk that is planned together (section 5), the zero chunks come first, then the data chunks in the order in which the packs hold them, not in disk order. A chunk that could not be read together with its neighbours, or is damaged, is read once more alone, with all copies of its blob. The first failure in this order ends the restore.
 5. Write the backup table, flush, write the primary table, flush. Each flush also checks that the path still leads to the written file, and that the file has one name and the right length. Only then report success.
@@ -211,7 +211,7 @@ Apple M1 Max, repository on the internal SSD and in the page cache, 2026-12-31. 
 - `verify`, `prune` and `rebuild-index` finish their work and then exit with 3 if they reported damage, or with 1 if they only reported files that could not be read, could not be deleted, or need a newer version. Damage because of which no backup is incomplete is a warning and exits with 0: a bad copy of a blob that has an intact one, or a missing pack that no backup needs. A prune or `--retire-damaged` that fails after it found or deleted something prints its report first, and damage outranks the failure in the exit code. A skipped sweep, a prune without backups and a damaged index file that a rebuild replaced exit with 0 too.
 - Verify, prune and the rebuild of the index report no progress. A full verify is silent until its report.
 - `Report` contains warnings (unencrypted output, weaker consistency, omitted ranges) so the CLI and later the GUI cannot lose them. `RestoreReport` does the same for the parts of a partition that could not be read when the backup was made (format.md section 8): the restore succeeds, and the CLI warns once for each partition. `list` shows their total size.
-- `verify`, `prune` and `rebuild-index` print `unsupported` instead of `damaged` for an object that needs a newer version, because it may be intact.
+- `list`, `verify`, `prune` and `rebuild-index` print `unsupported` instead of `damaged` for an object that needs a newer version, because it may be intact.
 
 ## 7. Repository commit protocol
 
@@ -250,7 +250,7 @@ Every other error is `Storage`. Creating a repository also flushes the directory
 
 **Links.** A link in place of `packs/`, `index/`, `manifests/`, `tombstones/`, `tmp/` or `locks/` can lead into another repository, whose files would then be listed and deleted. Listing, publishing, deleting and flushing through one fails with `Storage` (not a directory), so such a repository cannot be written to, verified or pruned until the link is replaced by the directory. Nothing is deleted by a restore, so it works if only `packs/` is a link. It has to list the index files, and `list` the manifests, so they need these directories to be real. A linked directory below `packs/` is not listed, and neither is a directory there with another name than two hex digits; the packs of a linked one can be read, and count as there, but nothing is published or deleted there, and prune stops if a backup needs one. Linked files are not listed as usable ones, but are reported: `list` and `verify` show a linked manifest as damaged, `verify` a linked index, and `rebuild-index` leaves a linked index or pack out and says so. A linked manifest can still be restored, but not forgotten. Prune stops at anything with the name of a manifest that is no regular file, and such a tombstone counts as unreadable. The path of the repository itself may be a link, for example to a mounted share. Known gap: `std` cannot delete relative to an open directory, so someone who puts a link in place between the check and the deletion is not stopped.
 
-**Files of another repository.** If the header of a file can be read and names another repository, the file is `Foreign` and not damaged, whatever its checksum says. Somebody else may need it, so it is never deleted or superseded: forget refuses it, rebuilding the index leaves it alone, and prune stops at such a manifest or index file, and keeps such a pack or tombstone.
+**Files of another repository.** If an intact file names another repository in its header, the file is `Foreign` and not damaged. If its checksum is wrong, it is damaged, because a flipped bit in the repository id looks the same. Somebody else may need an intact file of another repository, so it is never deleted or superseded: forget refuses it, rebuilding the index leaves it alone, and prune stops at such a manifest or index file, and keeps such a pack or tombstone.
 
 ### Access permissions
 
@@ -314,11 +314,11 @@ Verify also reads the header, directory and footer of each indexed pack and comp
 
 ### Forget
 
-Forget deletes manifests and nothing else. All of them are checked first. Both locks are checked before each deletion (section 7). If one of the ids is unknown, or one manifest cannot be read or has a newer format version, none is deleted. A damaged manifest can be deleted.
+Forget deletes manifests and nothing else. All of them are checked first. Both locks are checked before each deletion (section 7). If one of the ids is unknown, or one manifest cannot be read, none is deleted. A damaged manifest can be deleted.
 
 Before the first deletion, forget flushes the names of all other manifests, all index files and all packs. A commit does this too, but other writers may not have, and a crash must not undo the publication of what a remaining backup needs after an older one was deleted.
 
-Forget, prune and `--retire-damaged` refuse a repository in which any manifest, index file or tombstone has a higher minor version than this program writes, not only one whose `repo.cfg` has (format.md section 10).
+Forget, prune and `--retire-damaged` refuse a repository in which any manifest, index file or tombstone has a higher major or minor version than this program writes, or is unsupported for another reason, not only one whose `repo.cfg` is (format.md section 10).
 
 ### Prune
 

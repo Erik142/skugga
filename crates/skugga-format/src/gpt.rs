@@ -17,6 +17,11 @@ use crate::FormatError;
 use crate::bytes::Reader;
 use crate::manifest::{Guid, RawExtent};
 
+/// Type of a Microsoft reserved partition, E3C9E316-0B5C-4DB8-817D-F92DF00215AE.
+pub const MICROSOFT_RESERVED: Guid = [
+    0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+];
+
 /// Largest accepted table, from the start of its extent to the end.
 pub const MAX_TABLE_LEN: u64 = 1 << 20;
 /// Limits of a manifest (`docs/format.md` section 12).

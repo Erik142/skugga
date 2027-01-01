@@ -1,17 +1,18 @@
 //! Checking that everything a backup refers to is stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 
+use skugga_format::FormatError;
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::config::ChunkSize;
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::{Manifest, Stream};
+use skugga_format::manifest::{Manifest, Stream, StreamContent};
 use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 
 use crate::cancel::CancelToken;
 use crate::error::Error;
-use crate::mem_index::BlobLocation;
+use crate::mem_index::{BlobLocation, EntryKey};
 use crate::reader::{BlobReader, check_still_there, missing_blob};
 use crate::repository::files;
 use crate::storage::{ObjectKind, ObjectName};
@@ -160,17 +161,21 @@ impl<'a> Region<'a> {
     /// Takes the content of the blob [`map_id`](Self::map_id). Whether an unusable map is damaged
     /// or from a newer version depends on the manifest, so backups that share it can differ.
     pub fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
-        let shape = self
-            .stream
-            .region_shape(self.number, self.chunk_size)
-            .ok_or(Error::InvalidArgument {
-                detail: "the manifest is not from this repository",
-            })?;
-        // The bytes of the map match its id, so the backup refers to a wrong one.
-        let name = ObjectName::Manifest(self.backup());
-        self.manifest
-            .parse_map(raw, &shape)
-            .map_err(|error| Error::format(name, error))
+        let place = (self.stream, self.number);
+        let map = self.manifest.parse_map(raw, place, self.chunk_size);
+        map.map_err(|error| self.blame_backup(error))
+    }
+
+    /// Checks a map that was parsed for another region with the same [`MapLayout`].
+    pub(crate) fn check_omitted(&self, map: &RegionMap) -> Result<(), Error> {
+        let place = (self.stream, self.number);
+        let checked = self.manifest.check_omitted(map, place, self.chunk_size);
+        checked.map_err(|error| self.blame_backup(error))
+    }
+
+    /// The bytes of the map match its id, so the backup refers to a wrong one.
+    fn blame_backup(&self, error: FormatError) -> Error {
+        Error::format(ObjectName::Manifest(self.backup()), error)
     }
 
     /// The chunks of the map of this region with their lengths. They follow each other from
@@ -210,6 +215,76 @@ impl<'a> Region<'a> {
     pub(crate) fn len(&self) -> u64 {
         let rest = self.stream.len.saturating_sub(self.start());
         rest.min(self.max_len())
+    }
+}
+
+/// A map, named by one copy, and the parameters with which it is parsed. Backups share maps, and
+/// one that fits one region need not fit another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MapLayout {
+    map: EntryKey,
+    len: u64,
+    allocation_unit: u32,
+    all_used: bool,
+}
+
+/// What a map must describe in one region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MapUse {
+    pub(crate) layout: MapLayout,
+    /// Of the ranges that must be unused. They can take up as much memory as the manifest.
+    omitted: [u8; 32],
+}
+
+impl MapUse {
+    pub(crate) fn new(map: EntryKey, region: &Region<'_>) -> Self {
+        let Region {
+            manifest,
+            stream,
+            number,
+            chunk_size,
+            ..
+        } = *region;
+        Self {
+            layout: MapLayout {
+                map,
+                len: region.len(),
+                allocation_unit: stream.allocation_unit.bytes(),
+                all_used: stream.content == StreamContent::AllSectors,
+            },
+            omitted: manifest.omitted_digest((stream, number), chunk_size),
+        }
+    }
+}
+
+/// The maps that were walked, each in all its uses.
+#[derive(Debug, Default)]
+pub(crate) struct WalkedMaps {
+    uses: HashSet<MapUse>,
+    /// Regions that differ only in what was left out often follow each other, and share a map
+    /// that is expensive to parse.
+    last: Option<(MapLayout, RegionMap)>,
+}
+
+impl WalkedMaps {
+    /// Returns whether the use is new.
+    pub(crate) fn insert(&mut self, map_use: MapUse) -> bool {
+        self.uses.insert(map_use)
+    }
+
+    pub(crate) fn remove(&mut self, map_use: &MapUse) {
+        self.uses.remove(map_use);
+    }
+
+    /// The last map that was kept, if it is the one of this use. It was not compared with what
+    /// was left out here.
+    pub(crate) fn take_last(&mut self, map_use: &MapUse) -> Option<RegionMap> {
+        let last = self.last.take_if(|(layout, _)| *layout == map_use.layout);
+        last.map(|(_, map)| map)
+    }
+
+    pub(crate) fn keep(&mut self, map_use: &MapUse, map: RegionMap) {
+        self.last = Some((map_use.layout, map));
     }
 }
 

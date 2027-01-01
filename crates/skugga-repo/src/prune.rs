@@ -11,11 +11,12 @@ mod permit;
 mod repack;
 mod sweep;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use skugga_format::header::ObjectId;
 
 use crate::cancel::CancelToken;
+use crate::check::WalkedMaps;
 use crate::error::{Error, Interrupted, StorageOp};
 pub use crate::removal::Undeleted;
 use crate::removal::WriterLock;
@@ -91,7 +92,8 @@ impl Repository {
     /// Everything that the backups need must be there. Otherwise this fails with
     /// [`Error::PruneStopped`] and changes nothing. The content of chunks is not read for that.
     /// A repository without backups is left as it is. One with a manifest, index file or tombstone
-    /// of a higher minor version than this program writes is refused with [`Error::Unsupported`].
+    /// of a higher major or minor version than this program writes is refused with
+    /// [`Error::Unsupported`].
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
     pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {
@@ -179,7 +181,7 @@ impl<'r> Pruner<'r> {
             repository,
             cancel,
             copies: &mut copies,
-            walked: HashSet::new(),
+            walked: WalkedMaps::default(),
         };
         backups.iter().try_for_each(|&id| marker.mark(id))?;
         Ok(Self {
