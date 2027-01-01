@@ -333,6 +333,7 @@ fn lost_snapshot_creates_no_backup() {
     let vhdx = attached(&harness, "overflow");
     let disk = Disk::of(&vhdx).unwrap();
     let new = NewVolume {
+        start_mib: None,
         mib: None,
         file_system: FileSystem::Ntfs { cluster_size: 4096 },
     };

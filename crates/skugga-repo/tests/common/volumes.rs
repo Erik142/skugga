@@ -3,6 +3,8 @@
 /// A new partition with a file system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewVolume {
+    /// From the start of the disk. The first place that is free, if there is no number.
+    pub start_mib: Option<u32>,
     /// All that is free, if there is no number.
     pub mib: Option<u32>,
     pub file_system: FileSystem,
@@ -20,10 +22,14 @@ pub enum FileSystem {
 
 impl NewVolume {
     /// For `New-Partition`.
-    pub(super) fn size(self) -> String {
-        match self.mib {
+    pub(super) fn place(self) -> String {
+        let size = match self.mib {
             Some(mib) => format!("-Size {mib}MB"),
             None => "-UseMaximumSize".to_owned(),
+        };
+        match self.start_mib {
+            Some(start) => format!("-Offset {start}MB {size}"),
+            None => size,
         }
     }
 }

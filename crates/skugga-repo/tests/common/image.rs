@@ -139,12 +139,12 @@ impl<'a> AttachedDisk<'a> {
     /// Windows also makes its reserved partition. Stops at the first step that fails, so only the
     /// partition that was just made is formatted. Unlike `diskpart`, this needs no pause.
     pub(super) fn add_volume(self, new: NewVolume) -> Start {
-        let (find, size) = (self.find_expected(), new.size());
+        let (find, place) = (self.find_expected(), new.place());
         let file_system = new.file_system.arguments();
         Start::PowerShell(format!(
             "{find}$target = $disk[0]; if ($target.PartitionStyle -eq 'RAW') {{ \
              $target = $target | Initialize-Disk -PartitionStyle GPT -PassThru -Confirm:$false }}; \
-             $target | New-Partition {size} \
+             $target | New-Partition {place} \
              | Format-Volume {file_system} -NewFileSystemLabel TEST -Confirm:$false"
         ))
     }

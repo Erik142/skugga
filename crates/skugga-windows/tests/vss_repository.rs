@@ -108,6 +108,7 @@ fn repository_on_the_source_is_refused() {
     vhdx.attach().unwrap();
     let disk = Disk::of(&vhdx).unwrap();
     let new = NewVolume {
+        start_mib: None,
         mib: None,
         file_system: FileSystem::Ntfs { cluster_size: 4096 },
     };

@@ -50,6 +50,7 @@ fn attached(harness: &Harness) -> Vhdx<'_> {
 fn with_file<'a>(vhdx: &'a Vhdx) -> Disk<'a> {
     let disk = Disk::of(vhdx).unwrap();
     let new = NewVolume {
+        start_mib: None,
         mib: None,
         file_system: volumes::FileSystem::Ntfs { cluster_size: 4096 },
     };

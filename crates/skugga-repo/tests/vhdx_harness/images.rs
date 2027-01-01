@@ -163,25 +163,31 @@ fn volume_is_added_only_through_the_file_of_its_image() {
     let small = "-FileSystem NTFS -AllocationUnitSize 512";
     let large = "-FileSystem NTFS -AllocationUnitSize 65536";
     let cases = [
-        (Some(300), ntfs(512), "-Size 300MB", small),
-        (None, ntfs(65536), "-UseMaximumSize", large),
+        (None, Some(300), ntfs(512), "-Size 300MB", small),
+        (None, None, ntfs(65536), "-UseMaximumSize", large),
         (
+            Some(1043),
             Some(64),
             FileSystem::Fat32,
-            "-Size 64MB",
+            "-Offset 1043MB -Size 64MB",
             "-FileSystem FAT32",
         ),
     ];
     for new_image in [Image::new, Image::nested] {
         let image = new_image(directory, directory.join("a.vhdx")).unwrap();
-        for (mib, file_system, size, arguments) in cases {
+        for (start_mib, mib, file_system, place, arguments) in cases {
             let expected = format!(
                 "if ($target.PartitionStyle -eq 'RAW') {{ $target = $target \
                  | Initialize-Disk -PartitionStyle GPT -PassThru -Confirm:$false }}; \
-                 $target | New-Partition {size} \
+                 $target | New-Partition {place} \
                  | Format-Volume {arguments} -NewFileSystemLabel TEST -Confirm:$false"
             );
-            assert_eq!(added(&image, NewVolume { mib, file_system }), expected);
+            let new = NewVolume {
+                start_mib,
+                mib,
+                file_system,
+            };
+            assert_eq!(added(&image, new), expected);
         }
     }
 }

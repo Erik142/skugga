@@ -30,6 +30,7 @@ use vhdx::volumes::{FileSystem, NewVolume};
 
 const fn ntfs(mib: Option<u32>, cluster_size: u32) -> NewVolume {
     NewVolume {
+        start_mib: None,
         mib,
         file_system: FileSystem::Ntfs { cluster_size },
     }

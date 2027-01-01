@@ -2,6 +2,8 @@
 //! uses no code of the backup, so that both cannot make the same mistake.
 
 #[cfg(windows)]
+pub mod attempt;
+#[cfg(windows)]
 #[path = "../../../skugga-repo/tests/common/child.rs"]
 pub mod child;
 pub mod compare;

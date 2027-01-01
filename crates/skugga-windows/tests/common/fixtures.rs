@@ -51,6 +51,7 @@ impl Fixture {
     pub fn make(self, disk: &Disk) {
         let started = Instant::now();
         let new = NewVolume {
+            start_mib: None,
             mib: self.mib,
             file_system: FileSystem::Ntfs {
                 cluster_size: self.cluster_size,

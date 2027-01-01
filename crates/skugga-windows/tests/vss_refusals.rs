@@ -52,6 +52,7 @@ fn stored(repository: &Repository, report: &Report) -> Stream {
 /// Makes a volume with FAT32, and returns where it is.
 fn add_fat(disk: &Disk) -> VolumeExtent {
     let fat = NewVolume {
+        start_mib: None,
         mib: Some(200),
         file_system: FileSystem::Fat32,
     };
@@ -119,6 +120,7 @@ fn changed_partition_table_creates_no_backup() {
 
     let result = back_up_during(&devices, number, &repository, || {
         let added = NewVolume {
+            start_mib: None,
             mib: Some(300),
             file_system: FileSystem::Ntfs { cluster_size: 4096 },
         };

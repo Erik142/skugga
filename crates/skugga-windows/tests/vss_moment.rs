@@ -187,6 +187,7 @@ fn several_volumes_share_one_moment() {
     vhdx.attach().unwrap();
     let disk = Disk::of(&vhdx).unwrap();
     let new = NewVolume {
+        start_mib: None,
         mib: Some(1 << 10),
         file_system: FileSystem::Ntfs { cluster_size: 4096 },
     };

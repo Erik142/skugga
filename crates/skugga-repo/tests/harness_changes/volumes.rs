@@ -20,6 +20,7 @@ fn harness_makes_the_volumes_of_the_tests() {
     let harness = Harness::start().unwrap();
     let image = harness.create_sized("volumes", 1, 512).unwrap();
     let fat = NewVolume {
+        start_mib: None,
         mib: None,
         file_system: FileSystem::Fat32,
     };
