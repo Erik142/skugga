@@ -6,8 +6,9 @@ pub enum Purpose {
     Guard,
     /// Asks Windows, or handles the text of device paths. Requests no write access.
     Read,
-    /// Takes a disk offline, on a handle that only the guard can open for writing. Changes nothing
-    /// else, and asks for no write access.
+    /// Takes a disk offline, brings it online, or makes Windows read its partition table again, on
+    /// a handle that only the guard can open for writing. Changes nothing else, and asks for no
+    /// write access.
     Offline,
     /// Changes the disks of the tests, under BR-06.
     Harness,
@@ -92,6 +93,10 @@ pub const ALLOWED: &[(&str, Purpose)] = &[
     ),
     (
         "crates/skugga-repo/tests/harness_changes/fake.rs",
+        Purpose::Script,
+    ),
+    (
+        "crates/skugga-repo/tests/harness_changes/restoring.rs",
         Purpose::Script,
     ),
     (

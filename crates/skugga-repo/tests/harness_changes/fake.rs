@@ -118,6 +118,9 @@ impl Machine for Fake {
     fn change(&self, change: Checked) -> Result<String, String> {
         match change.start() {
             Start::Diskpart(script) => self.format(script[0].split('"').nth(1))?,
+            Start::PowerShell(script) if script.contains("Set-Disk") => {
+                self.note(state_set_by(&script));
+            }
             Start::PowerShell(script) => self.format(script.split('\'').nth(1))?,
             start @ Start::NewImage { .. } => panic!("{start:?}"),
             Start::MountVol(arguments) => {
@@ -125,6 +128,7 @@ impl Machine for Fake {
                 self.note(volume.as_ref().map_or("remove", |_| "mount"));
                 self.0.borrow_mut().mount(&arguments[0], volume);
             }
+            Start::ChkDsk(_) => self.note("chk"),
             Start::FsUtil(arguments) => self.note(arguments[0].to_str().unwrap()),
             Start::VssAdmin(arguments) => self.note(arguments[0].to_str().unwrap()),
             Start::DeleteSnapshot(deleted) => {
@@ -181,6 +185,14 @@ impl Machine for Fake {
         let state = self.0.borrow();
         let found = state.letters.iter().find(|(place, _)| place == path);
         Ok(found.map(|(_, volume)| volume.clone()))
+    }
+}
+
+/// What the script that sets the state of a disk asks for.
+fn state_set_by(script: &str) -> &'static str {
+    match script.ends_with("$true") {
+        true => "offline",
+        false => "online",
     }
 }
 

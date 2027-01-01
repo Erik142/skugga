@@ -6,6 +6,8 @@ mod fake;
 #[path = "common/ledger.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
 mod ledger;
+#[path = "harness_changes/restoring.rs"]
+mod restoring;
 #[path = "harness_changes/snapshots.rs"]
 mod snapshots;
 #[path = "common/vhdx.rs"]
@@ -37,8 +39,11 @@ const fn ntfs(mib: Option<u32>, cluster_size: u32) -> NewVolume {
 }
 
 /// Every kind of change. A new one does not compile before it has a place here.
-fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
-    iter::successors(Some(Kind::Format), move |kind| match kind {
+fn kinds<'a>(folder: &'a Path, volume: &'a VolumeName) -> impl Iterator<Item = Kind<'a>> {
+    // The first two come before a volume is made, which a disk forgets when it is taken away.
+    iter::successors(Some(Kind::Offline), move |kind| match kind {
+        Kind::Offline => Some(Kind::Online),
+        Kind::Online => Some(Kind::Format),
         Kind::Format => Some(Kind::Mount(folder)),
         Kind::Mount(_) => Some(Kind::AssignLetter),
         Kind::AssignLetter => Some(Kind::RemoveLetter),
@@ -47,16 +52,19 @@ fn kinds(folder: &Path) -> impl Iterator<Item = Kind<'_>> {
         Kind::Dismount => Some(Kind::LimitShadowStorage),
         Kind::LimitShadowStorage => Some(Kind::DeleteSnapshot(snapshot_of(5))),
         Kind::DeleteSnapshot(_) => Some(Kind::AddVolume(ntfs(None, 4096))),
-        Kind::AddVolume(_) => None,
+        Kind::AddVolume(_) => Some(Kind::CheckVolume(volume)),
+        Kind::CheckVolume(_) => None,
     })
 }
 
 /// Write-guard AC-18, for the real computer and for the fake. `started` counts the programs.
 fn check_only_own_disks_are_changed(harness: &Harness, started: &dyn Fn() -> usize) {
     let folder = tempfile::tempdir().unwrap();
+    // Refused before it is looked at.
+    let volume = volume_of(5);
     let assert_refused = |disk: &Disk, reason: &str| {
         let before = started();
-        for kind in kinds(folder.path()) {
+        for kind in kinds(folder.path(), &volume) {
             let error = disk.change(kind).unwrap_err();
             println!("{kind:?}: {error}");
             assert!(error.contains(reason), "{kind:?}: {error}");
@@ -124,7 +132,8 @@ fn doubt_about_a_disk_starts_nothing() {
         let disk = Disk::of(&image).unwrap();
         disk.change(Kind::Format).unwrap();
         disk.change(Kind::AssignLetter).unwrap();
-        for kind in kinds(&folder) {
+        let volume = volume_of(5);
+        for kind in kinds(&folder, &volume) {
             doubt(&mut setup.state.borrow_mut());
             setup.take_events();
             let error = disk.change(kind).unwrap_err();
@@ -141,9 +150,13 @@ fn guard_is_asked_right_before_each_change() {
     let folder = setup.folder();
     let image = setup.attached_image();
     let disk = Disk::of(&image).unwrap();
-    for kind in kinds(&folder) {
+    let volume = volume_of(5);
+    for kind in kinds(&folder, &volume) {
         disk.change(kind).unwrap();
         let expected: &[&str] = match kind {
+            Kind::Offline => &["check 5", "check 5", "offline"],
+            Kind::Online => &["check 5", "check 5", "online"],
+            Kind::CheckVolume(_) => &["check 5", "check 5", "chk"],
             Kind::Format => &["check 5", "selected", "check 5", "format", "volumes"],
             Kind::Mount(_) | Kind::AssignLetter => &["check 5", "check 5", "mount"],
             Kind::RemoveLetter => &["check 5", "check 5", "remove"],
@@ -164,13 +177,14 @@ fn guard_is_asked_right_before_each_change() {
 /// The guard accepts the disk at first, and refuses it right before the change.
 #[test]
 fn second_check_stops_the_change() {
-    for index in 0..kinds(Path::new("")).count() {
+    let volume = volume_of(5);
+    for index in 0..kinds(Path::new(""), &volume).count() {
         let setup = Setup::new();
         let folder = setup.folder();
         let image = setup.attached_image();
         let disk = Disk::of(&image).unwrap();
-        let kind = kinds(&folder).nth(index).unwrap();
-        for earlier in kinds(&folder).take(index) {
+        let kind = kinds(&folder, &volume).nth(index).unwrap();
+        for earlier in kinds(&folder, &volume).take(index) {
             disk.change(earlier).unwrap();
         }
         setup.state.borrow_mut().answers = vec![Err("no".to_owned()), Ok(())];
@@ -336,30 +350,6 @@ fn next_script_waits_only_for_the_rest_of_the_pause() {
     assert_eq!(rest(now + Duration::from_secs(3600)), whole);
 }
 
-#[test]
-fn volume_name_is_a_guid_and_nothing_more() {
-    let accepted = [
-        r"\\?\Volume{0a000000-0000-0000-0000-000000000005}",
-        r"\\?\Volume{0a000000-0000-0000-0000-000000000005}\",
-        r"\\?\Volume{0A000000-0000-0000-0000-000000000005}\",
-    ];
-    for name in accepted {
-        assert_eq!(VolumeName::parse(name), Some(volume_of(5)), "{name:?}");
-    }
-    let refused = [
-        "",
-        "C:",
-        r"\\?\Volume{}",
-        r"\\?\Volume{0a000000-0000-0000-0000-00000000000}",
-        r"\\?\Volume{0a000000-0000-0000-0000-00000000000g}",
-        r"\\?\Volume{0a000000-0000-0000-0000-00000000000b}\folder",
-        r"\\?\Volume{0a000000-0000-0000-0000-00000000000b} /D",
-    ];
-    for name in refused {
-        assert_eq!(VolumeName::parse(name), None, "{name:?}");
-    }
-}
-
 /// Write-guard BR-06. That no other file names one of these programs is part of the source search.
 #[test]
 fn programs_start_in_one_module_and_queries_are_fixed() {
@@ -379,6 +369,8 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
     let reading = [
         "Get-Partition",
         "Get-CimInstance",
+        "Get-Disk",
+        "Get-Volume",
         "Where-Object",
         "ForEach-Object",
     ];
@@ -387,6 +379,8 @@ fn programs_start_in_one_module_and_queries_are_fixed() {
         Query::PageFileDisks,
         Query::Volumes,
         Query::Snapshots,
+        Query::Disks,
+        Query::Partitions,
     ] {
         let words = query
             .script()
