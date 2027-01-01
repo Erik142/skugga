@@ -1,6 +1,6 @@
 //! A copy of what a snapshot held, for comparisons after the snapshot is gone.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -48,8 +48,9 @@ pub struct ReferenceCopy {
     content: File,
     /// Where each window is in `content`. `None` if all its used units are zero.
     places: Vec<Option<u64>>,
-    /// Those of which the snapshot itself did not keep the content.
-    unsteady: BTreeSet<u64>,
+    /// Those of which the snapshot itself did not keep the content, with what they held when it was
+    /// read again.
+    unsteady: BTreeMap<u64, Vec<u8>>,
 }
 
 impl ReferenceCopy {
@@ -66,7 +67,7 @@ impl ReferenceCopy {
             bitmap,
             content: content.try_clone().unwrap(),
             places: Vec::new(),
-            unsteady: BTreeSet::new(),
+            unsteady: BTreeMap::new(),
         };
         let windows = copy.windows().map(|range| copy.used_part(volume, range));
         copy.places = windows.map(|it| append(&mut content, &it?)).collect();
@@ -83,25 +84,27 @@ impl ReferenceCopy {
         assert!(volume.bitmap() == self.bitmap, "another bitmap");
         let changed = self.windows().filter_map(|range| {
             let now = self.used_part(volume, range.clone())?;
-            Some(self.differing(range.start, &now))
+            let units = self.differing(range.start, &now).into_iter();
+            let with_content = units.map(|it| (it, self.unit_in(range.start, &now, it).to_vec()));
+            Some(with_content.collect::<Vec<_>>())
         });
-        let changed: Vec<_> = changed.flatten().collect();
+        let changed: BTreeMap<_, _> = changed.flatten().collect();
         println!("{} units changed in the snapshot", changed.len());
-        let owners: BTreeMap<_, _> = volume.owners(&changed).into_iter().collect();
+        let units: Vec<_> = changed.keys().copied().collect();
+        let owners: BTreeMap<_, _> = volume.owners(&units).into_iter().collect();
         let is_shadow_storage = |unit: &u64| {
             let owner = owners.get(unit).map(|owner| owner.to_ascii_lowercase());
             owner.is_some_and(|owner| owner.contains(SHADOW_STORAGE))
         };
-        let (unsteady, wrong): (BTreeSet<_>, BTreeSet<_>) =
-            changed.iter().partition(|unit| is_shadow_storage(unit));
-        let named: Vec<_> = wrong.iter().take(NAMED).collect();
-        let named: Vec<_> = named.iter().map(|&it| (it, owners.get(it))).collect();
+        let wrong: Vec<_> = units.iter().filter(|it| !is_shadow_storage(it)).collect();
+        let named = wrong.iter().take(NAMED).map(|&it| (it, owners.get(it)));
+        let named: Vec<_> = named.collect();
         assert!(
             wrong.is_empty(),
             "{} of other files: {named:?}",
             wrong.len()
         );
-        self.unsteady = unsteady;
+        self.unsteady = changed;
     }
 
     pub const fn shape(&self) -> Shape {
@@ -115,7 +118,7 @@ impl ReferenceCopy {
 
     /// Whether the unit belongs to a file that Windows wrote to while there was a snapshot.
     pub fn is_unsteady(&self, unit: u64) -> bool {
-        self.unsteady.contains(&unit)
+        self.unsteady.contains_key(&unit)
     }
 
     pub fn unsteady_units(&self) -> usize {
@@ -183,6 +186,60 @@ impl ReferenceCopy {
             .collect()
     }
 
+    /// As [`Self::differing`], for bytes that still have what the unused units hold.
+    pub fn differing_used(&self, offset: u64, bytes: &[u8]) -> Vec<u64> {
+        let mut bytes = bytes.to_vec();
+        self.clear_unused(offset, &mut bytes);
+        self.differing(offset, &bytes)
+    }
+
+    /// The position of a unit in the volume.
+    pub fn place(&self, unit: u64) -> Range<u64> {
+        let start = unit * self.shape.cluster_size;
+        start..self.shape.len.min(start + self.shape.cluster_size)
+    }
+
+    /// The content of one unit, within bytes that start at `offset`.
+    pub fn unit_in<'a>(&self, offset: u64, bytes: &'a [u8], unit: u64) -> &'a [u8] {
+        let place = self.place(unit);
+        let start = usize::try_from(place.start - offset).unwrap();
+        let len = usize::try_from(place.end - place.start).unwrap();
+        &bytes[start..bytes.len().min(start + len)]
+    }
+
+    /// What a used unit held when the snapshot was read for the first time.
+    pub fn first(&self, unit: u64) -> Vec<u8> {
+        let place = self.place(unit);
+        self.read(
+            place.start,
+            usize::try_from(place.end - place.start).unwrap(),
+        )
+    }
+
+    /// What a used unit held right before the snapshot was released.
+    pub fn second(&self, unit: u64) -> Vec<u8> {
+        let changed = self.unsteady.get(&unit).cloned();
+        changed.unwrap_or_else(|| self.first(unit))
+    }
+
+    /// The first used unit that held each of these contents, if there is one.
+    pub fn find(&self, wanted: &HashSet<Vec<u8>>) -> HashMap<Vec<u8>, u64> {
+        let size = usize::try_from(self.shape.cluster_size).unwrap();
+        let kept = self.windows().zip(&self.places);
+        let kept = kept.filter(|(_, place)| place.is_some());
+        let found = kept.flat_map(|(range, _)| {
+            let len = usize::try_from(range.end - range.start).unwrap();
+            let bytes = self.read(range.start, len);
+            let units = bytes.chunks(size).zip(self.units_of(&range));
+            let found = units.filter(|(content, _)| wanted.contains(*content));
+            let found = found.map(|(content, unit)| (content.to_vec(), unit));
+            found.collect::<Vec<_>>()
+        });
+        let found: Vec<_> = found.collect();
+        // The last one of each content stays.
+        found.into_iter().rev().collect()
+    }
+
     /// The ranges of bytes that are read at once.
     fn windows(&self) -> impl Iterator<Item = Range<u64>> + use<> {
         let len = self.shape.len;
@@ -193,17 +250,23 @@ impl ReferenceCopy {
     /// The content with zeros for what is unused, or `None` if nothing is used.
     fn used_part(&self, volume: &impl RawVolume, range: Range<u64>) -> Option<Vec<u8>> {
         let units = self.units_of(&range);
-        if !units.clone().any(|unit| self.is_used(unit)) {
+        if !units.into_iter().any(|unit| self.is_used(unit)) {
             return None;
         }
         let len = usize::try_from(range.end - range.start).unwrap();
         let mut bytes = volume.read(range.start, len);
         assert_eq!(bytes.len(), len);
-        let size = usize::try_from(self.shape.cluster_size).unwrap();
-        let contents = units.zip(bytes.chunks_mut(size));
+        self.clear_unused(range.start, &mut bytes);
+        Some(bytes)
+    }
+
+    /// `offset` is the start of a unit.
+    fn clear_unused(&self, offset: u64, bytes: &mut [u8]) {
+        let size = self.shape.cluster_size;
+        let units = offset / size..;
+        let contents = units.zip(bytes.chunks_mut(usize::try_from(size).unwrap()));
         let unused = contents.filter(|(unit, _)| !self.is_used(*unit));
         unused.for_each(|(_, content)| content.fill(0));
-        Some(bytes)
     }
 }
 

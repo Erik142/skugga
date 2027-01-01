@@ -1,16 +1,32 @@
 //! Lets a test act while the snapshots of a backup exist.
 
+use std::io;
 use std::sync::Arc;
 
 use skugga_engine::disk::{
-    FailedWriter, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession, Volume,
+    BitmapPiece, FailedWriter, HResult, SnapshotDevice, SnapshotProvider, SnapshotSession, Volume,
+    VolumeState,
 };
 
-/// Called in the thread of the snapshots. The backup waits meanwhile, and fails if this panics.
+/// What a snapshot has just returned to the backup.
+pub struct Read<'a> {
+    pub volume: &'a Volume,
+    /// To ask once more, with the handles of the backup.
+    pub device: &'a dyn SnapshotDevice,
+    /// In the volume.
+    pub offset: u64,
+    pub bytes: &'a [u8],
+}
+
+/// Called in the thread of the snapshots, except for [`Self::read`]. The backup waits meanwhile, and
+/// fails if this panics.
 pub trait Watcher: Send + Sync {
     /// The snapshots of all volumes were created, and that of `volume` is open. The backup has
     /// read nothing yet. Called once for each volume.
     fn created(&self, volume: &Volume);
+
+    /// The backup has read a part of a snapshot. Called by several threads at once.
+    fn read(&self, _: &Read<'_>) {}
 
     /// The backup has read everything, and the snapshots are about to be released.
     fn before_release(&self) {}
@@ -68,7 +84,11 @@ impl SnapshotSession for WatchedSession {
     fn open(&mut self, volume: &Volume) -> Result<Box<dyn SnapshotDevice>, HResult> {
         let device = self.session.open(volume)?;
         self.watcher.created(volume);
-        Ok(device)
+        Ok(Box::new(WatchedDevice {
+            device,
+            volume: volume.clone(),
+            watcher: Arc::clone(&self.watcher),
+        }))
     }
 
     fn expect_present(&mut self, volume: &Volume) -> Result<(), HResult> {
@@ -78,5 +98,36 @@ impl SnapshotSession for WatchedSession {
     fn complete(&mut self) -> Result<(), HResult> {
         self.watcher.before_release();
         self.session.complete()
+    }
+}
+
+struct WatchedDevice {
+    device: Box<dyn SnapshotDevice>,
+    volume: Volume,
+    watcher: Arc<dyn Watcher>,
+}
+
+impl SnapshotDevice for WatchedDevice {
+    fn size(&self) -> u64 {
+        self.device.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.device.read_at(offset, buf)?;
+        self.watcher.read(&Read {
+            volume: &self.volume,
+            device: &*self.device,
+            offset,
+            bytes: buf,
+        });
+        Ok(())
+    }
+
+    fn volume_state(&self) -> io::Result<VolumeState> {
+        self.device.volume_state()
+    }
+
+    fn bitmap(&self, first_cluster: u64, max_len: usize) -> io::Result<BitmapPiece> {
+        self.device.bitmap(first_cluster, max_len)
     }
 }

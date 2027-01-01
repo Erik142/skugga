@@ -11,9 +11,10 @@ use skugga_engine::disk::Volume;
 use skugga_windows::Devices;
 
 use super::device::Device;
+use super::evidence::{likeness, lines};
 use super::files::{FileContent, read_files};
-use super::reference::ReferenceCopy;
-use super::seam::Watcher;
+use super::reference::{RawVolume, ReferenceCopy};
+use super::seam::{Read, Watcher};
 
 /// A snapshot has this in its path.
 const SNAPSHOT: &str = "HarddiskVolumeShadowCopy";
@@ -23,8 +24,99 @@ pub struct Reference {
     pub volume: Volume,
     pub copy: ReferenceCopy,
     pub files: BTreeMap<PathBuf, FileContent>,
+    /// What the backup got from the snapshot for used units, where that was not what the reference
+    /// reader had read before.
+    pub seen: BTreeMap<u64, Vec<u8>>,
+    /// The files that the units in `seen` belong to in the snapshot.
+    pub owners: BTreeMap<u64, String>,
     /// Of the snapshot, which is gone after the backup.
-    path: String,
+    pub path: String,
+    /// When the reference reader began to read.
+    started: Instant,
+}
+
+impl Reference {
+    /// Keeps and prints what the backup has read if it differs, and asks at once again, because
+    /// later the snapshot may return something else.
+    fn witness(&mut self, read: &Read<'_>) {
+        // The content is read from the start of a unit, unlike some metadata.
+        if !read.offset.is_multiple_of(self.copy.shape().cluster_size) {
+            return;
+        }
+        let units = self.copy.differing_used(read.offset, read.bytes);
+        if units.is_empty() {
+            return;
+        }
+        let after = self.started.elapsed();
+        let again = ask_again(read);
+        let new_handle = Device::volume(&self.path).read(read.offset, read.bytes.len());
+        let live = Device::volume(&self.volume.name).read(read.offset, read.bytes.len());
+        let say = |unit: u64| {
+            let of = |bytes| self.copy.unit_in(read.offset, bytes, unit);
+            let first = self.copy.first(unit);
+            let got = ("the backup got", of(read.bytes));
+            let first = ("the first read", &first[..]);
+            let live = ("the live volume", of(&live));
+            let text = format!(
+                "got {}; same handles again {}; new handle {}",
+                likeness(got.1, &[live]),
+                likeness(of(&again), &[got, first, live]),
+                likeness(of(&new_handle), &[got, first, live]),
+            );
+            (unit, text)
+        };
+        println!(
+            "{}: {} units of a read of {} bytes at {} differ from the first read, {after:?} after its start:{}",
+            self.path,
+            units.len(),
+            read.bytes.len(),
+            read.offset,
+            lines(units.iter().map(|&unit| say(unit)))
+        );
+        for unit in units {
+            let content = self.copy.unit_in(read.offset, read.bytes, unit);
+            self.seen.insert(unit, content.to_vec());
+        }
+    }
+
+    /// Reads everything once more, and asks who owns what differed for the backup.
+    fn finish(&mut self) {
+        let started = Instant::now();
+        let snapshot = Device::volume(&self.path);
+        let units: Vec<_> = self.seen.keys().copied().collect();
+        self.owners = snapshot.owners(&units).into_iter().collect();
+        self.copy.look_again(&snapshot);
+        let unsteady = self.copy.unsteady_units();
+        let (path, time) = (&self.path, started.elapsed());
+        println!("{path}: {unsteady} units of shadow storage changed, seen in {time:?}");
+        if self.seen.is_empty() {
+            return;
+        }
+        let say = |(&unit, got): (&u64, &Vec<u8>)| {
+            let (first, second) = (self.copy.first(unit), self.copy.second(unit));
+            let known = [("the backup got", &got[..]), ("the first read", &first[..])];
+            let owner = self.owners.get(&unit).map_or("no file", String::as_str);
+            let text = format!("second read {}; of {owner}", likeness(&second, &known));
+            (unit, text)
+        };
+        println!(
+            "{path}: {} units differed for the backup:{}",
+            units.len(),
+            lines(self.seen.iter().map(say))
+        );
+    }
+}
+
+/// The same request once more, with the handles of the backup.
+fn ask_again(read: &Read<'_>) -> Vec<u8> {
+    /// Enough for every sector size.
+    const ALIGNMENT: usize = 4096;
+    let len = read.bytes.len();
+    let mut buffer = vec![0; len + ALIGNMENT];
+    let start = buffer.as_ptr().addr().wrapping_neg() % ALIGNMENT;
+    let part = &mut buffer[start..start + len];
+    read.device.read_at(read.offset, part).unwrap();
+    part.to_vec()
 }
 
 pub struct ReferenceReader {
@@ -81,17 +173,20 @@ impl Watcher for ReferenceReader {
             volume: volume.clone(),
             copy,
             files,
+            seen: BTreeMap::new(),
+            owners: BTreeMap::new(),
             path,
+            started,
         });
     }
 
+    fn read(&self, read: &Read<'_>) {
+        let mut references = self.references();
+        let reference = references.iter_mut().find(|it| it.volume == *read.volume);
+        reference.unwrap().witness(read);
+    }
+
     fn before_release(&self) {
-        for reference in &mut *self.references() {
-            let started = Instant::now();
-            reference.copy.look_again(&Device::volume(&reference.path));
-            let unsteady = reference.copy.unsteady_units();
-            let (path, time) = (&reference.path, started.elapsed());
-            println!("{path}: {unsteady} units of shadow storage changed, seen in {time:?}");
-        }
+        self.references().iter_mut().for_each(Reference::finish);
     }
 }

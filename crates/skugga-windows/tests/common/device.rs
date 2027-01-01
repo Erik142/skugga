@@ -6,6 +6,7 @@ use std::io;
 use std::mem::offset_of;
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -127,6 +128,19 @@ impl RawVolume for Device {
             owners.extend(read_owners(&answer));
         }
         owners
+    }
+}
+
+/// The fields of each boot sector that the parser of NTFS reads.
+pub fn print_boot_sectors(roots: &[PathBuf]) {
+    for root in roots {
+        let volume = Device::volume(root.to_str().unwrap());
+        let boot = volume.read(0, 4096);
+        println!(
+            "boot sector: {:?}, per record {:#04x}",
+            &boot[11..14],
+            boot[64]
+        );
     }
 }
 

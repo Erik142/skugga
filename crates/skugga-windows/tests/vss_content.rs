@@ -8,18 +8,18 @@ mod common;
 use std::path::Path;
 use std::time::Instant;
 
-use common::device::Device;
+use common::device::{Device, print_boot_sectors};
 use common::files::read_files;
 use common::fixtures::{Fixture, V1, V2, V3};
 use common::folder::Folder;
 use common::reader::Reference;
 use common::reference::RawVolume;
 use common::run::{back_up, back_up_with_references, new_repository};
-use common::stored::expect_equal;
+use common::stored::{expect_equal, volumes};
 use common::vhdx::disks::Disk;
 use common::vhdx::{Harness, Vhdx};
 use skugga_format::manifest::{
-    Consistency, ExtentRole, ManifestContent, RawExtent, SourceKind, Stream, StreamContent,
+    Consistency, ExtentRole, RawExtent, SourceKind, Stream, StreamContent,
 };
 use skugga_windows::{Devices, VssSnapshots};
 
@@ -46,7 +46,7 @@ fn check_backup(vhdx: &Vhdx, sector_size: u32, fixtures: &[Fixture]) {
     for fixture in fixtures {
         fixture.make(&disk);
     }
-    print_boot_sectors(&disk);
+    print_boot_sectors(&disk.roots());
     let folder = Folder::new(&format!("content-{sector_size}"));
     let repository = new_repository(folder.path());
     let number = vhdx.disk_number().unwrap();
@@ -67,30 +67,9 @@ fn check_backup(vhdx: &Vhdx, sector_size: u32, fixtures: &[Fixture]) {
         check_reference(&disk, sector_size, stream, reference);
         // Nothing in doubt, or the free space would be stored too.
         assert_eq!(stream.content, StreamContent::UsedUnits);
-        expect_equal(&repository, stream, &reference.copy);
+        expect_equal(&repository, stream, reference);
         println!("{shape:?} compared in {:?}", started.elapsed());
     }
-}
-
-/// The fields of each boot sector that the parser of NTFS reads.
-fn print_boot_sectors(disk: &Disk) {
-    for root in disk.roots() {
-        let volume = Device::volume(root.to_str().unwrap());
-        let boot = volume.read(0, 4096);
-        println!(
-            "boot sector: {:?}, per record {:#04x}",
-            &boot[11..14],
-            boot[64]
-        );
-    }
-}
-
-/// The streams with content.
-fn volumes(content: &ManifestContent) -> Vec<&Stream> {
-    let streams = content.streams.iter();
-    streams
-        .filter(|stream| stream.content != StreamContent::NotStored)
-        .collect()
 }
 
 /// Windows makes tables of 128 entries of 128 bytes, right after the first header and right before

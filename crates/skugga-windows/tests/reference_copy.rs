@@ -4,10 +4,12 @@
 #[allow(dead_code, reason = "shared with other tests")]
 mod common;
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::panic::{self, AssertUnwindSafe};
 
 use common::compare::{Difference, differences};
+use common::evidence::{distance, grouped, likeness, lines};
 use common::files::read_files;
 use common::folder::Folder;
 use common::reference::{RawVolume, ReferenceCopy, Shape, WINDOW};
@@ -227,4 +229,57 @@ fn files_are_told_apart_by_path_length_and_content() {
         assert!(!seen.contains(*file), "{} bytes", content.len());
         seen.push(**file);
     }
+}
+
+/// What a failed comparison says about a unit comes from these.
+#[test]
+fn copy_knows_both_reads_and_where_else_a_content_is() {
+    let folder = Folder::new("both");
+    let before = Fake::new();
+    let mut copy = before.copy(&folder, "a");
+    let mut after = before.clone();
+    after.bytes[3 * CLUSTER] ^= 1;
+    after.owners.push((3, SHADOW_STORAGE.to_owned()));
+    copy.look_again(&after);
+    let of = |volume: &Fake, unit: usize| volume.bytes[unit * CLUSTER..][..CLUSTER].to_vec();
+    assert_eq!(copy.first(3), of(&before, 3));
+    assert_eq!(copy.second(3), of(&after, 3));
+    assert_eq!(copy.second(6), of(&before, 6));
+    assert_eq!(
+        copy.first(CLUSTERS as u64),
+        before.bytes[CLUSTERS * CLUSTER..]
+    );
+
+    // The unused units between them have other bytes than the copy, which does not count.
+    assert_eq!(copy.differing_used(0, &after.bytes[..WINDOW]), [3]);
+    assert_eq!(copy.differing_used(0, &before.bytes[..WINDOW]), []);
+
+    let wanted = HashSet::from([of(&before, 6), of(&after, 3)]);
+    let found: Vec<_> = copy.find(&wanted).into_iter().collect();
+    assert_eq!(found, [(of(&before, 6), 6)]);
+}
+
+#[test]
+fn units_of_which_the_same_is_said_are_one_group() {
+    let same = |unit| (unit, "a".to_owned());
+    let said = [same(1), same(2), same(4), (5, "b".to_owned())];
+    let expected = [(1..3, "a"), (4..5, "a"), (5..6, "b")];
+    let expected = expected.map(|(units, text)| (units, text.to_owned()));
+    assert_eq!(grouped(said), expected);
+    assert_eq!(lines([]), "");
+    let many = lines((0..50).map(|it| same(it * 2)));
+    assert_eq!(many.lines().filter(|it| it.contains("1 units")).count(), 40);
+    assert!(many.ends_with("and 10 more groups"), "{many}");
+
+    let known: [(&str, &[u8]); 3] = [("x", &[1, 2]), ("y", &[1, 2]), ("z", &[0, 0])];
+    assert_eq!(likeness(&[1, 2], &known), "as x, as y");
+    assert_eq!(likeness(&[0, 0], &known), "all 0x00, as z");
+    assert_eq!(likeness(&[2, 1], &known), "as nothing known");
+    let places = [None, Some(3), Some(9)].map(|origin| distance(7, origin));
+    let expected = [
+        "no unit of the first read",
+        "the unit 4 before",
+        "the unit 2 after",
+    ];
+    assert_eq!(places, expected);
 }

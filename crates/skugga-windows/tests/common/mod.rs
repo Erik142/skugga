@@ -4,6 +4,7 @@
 pub mod compare;
 #[cfg(windows)]
 pub mod device;
+pub mod evidence;
 pub mod files;
 #[cfg(windows)]
 pub mod fixtures;

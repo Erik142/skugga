@@ -108,7 +108,7 @@ fn write_compressed(path: &Path, seed: u64) {
 }
 
 /// Xorshift, of which no part is zero or repeated.
-fn random(seed: u64, len: usize) -> Vec<u8> {
+pub fn random(seed: u64, len: usize) -> Vec<u8> {
     let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let words = (0..len.div_ceil(8)).flat_map(|_| {
         state ^= state << 13;
