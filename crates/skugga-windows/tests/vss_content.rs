@@ -46,6 +46,7 @@ fn check_backup(vhdx: &Vhdx, sector_size: u32, fixtures: &[Fixture]) {
     for fixture in fixtures {
         fixture.make(&disk);
     }
+    print_boot_sectors(&disk);
     let folder = Folder::new(&format!("content-{sector_size}"));
     let repository = new_repository(folder.path());
     let number = vhdx.disk_number().unwrap();
@@ -68,6 +69,19 @@ fn check_backup(vhdx: &Vhdx, sector_size: u32, fixtures: &[Fixture]) {
         assert_eq!(stream.content, StreamContent::UsedUnits);
         expect_equal(&repository, stream, &reference.copy);
         println!("{shape:?} compared in {:?}", started.elapsed());
+    }
+}
+
+/// The fields of each boot sector that the parser of NTFS reads.
+fn print_boot_sectors(disk: &Disk) {
+    for root in disk.roots() {
+        let volume = Device::volume(root.to_str().unwrap());
+        let boot = volume.read(0, 4096);
+        println!(
+            "boot sector: {:?}, per record {:#04x}",
+            &boot[11..14],
+            boot[64]
+        );
     }
 }
 
