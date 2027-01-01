@@ -9,6 +9,8 @@ use crate::repository::RepositoryPlace;
 use fake::{Ask, Done, Fake, FakeComputer, Images, NUMBER, State, Trouble};
 
 mod fake;
+mod in_use;
+mod online;
 mod writes;
 
 /// As in write-guard NFR-02.

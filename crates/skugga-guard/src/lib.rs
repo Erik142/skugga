@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(any(windows, test))]
+mod aligned;
+#[cfg(any(windows, test))]
 mod authorize;
 #[cfg(any(windows, test))]
 mod collect;

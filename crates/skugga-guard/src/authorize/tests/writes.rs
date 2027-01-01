@@ -7,20 +7,20 @@ use skugga_os::PartitionType;
 
 use super::*;
 
-const SECTOR: [u8; 512] = [0xA5; 512];
+pub const SECTOR: [u8; 512] = [0xA5; 512];
 
-fn authorise(disk: &Fake) -> AuthorisedDisk {
+pub fn authorise(disk: &Fake) -> AuthorisedDisk {
     decide_for(disk, FakeComputer::new(&[]), &restore()).unwrap()
 }
 
-fn done(disk: &Fake) -> Vec<Done> {
+pub fn done(disk: &Fake) -> Vec<Done> {
     disk.state().done.clone()
 }
 
 /// Each makes another disk of the one that has the number.
-type Change = fn(&mut State, &Images);
+pub type Change = fn(&mut State, &Images);
 
-const CHANGES: [(&str, Change); 5] = [
+pub const CHANGES: [(&str, Change); 5] = [
     ("size", |disk, _| disk.size += 512),
     ("serial number", |disk, _| {
         disk.serial_number = Some("S1".to_owned());

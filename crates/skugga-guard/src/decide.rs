@@ -15,6 +15,7 @@ use crate::refused::{GuardRefused, Place, Query, Reason};
 pub(crate) struct Grant {
     disk: u32,
     identity: Identity,
+    model: Option<String>,
 }
 
 impl Grant {
@@ -25,6 +26,10 @@ impl Grant {
     /// The disk that was examined. Another identity later means another disk.
     pub const fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// Refuses the disk unless new answers about it are complete, and give the same identity.
@@ -62,12 +67,18 @@ pub(crate) fn decide(facts: &Facts) -> Result<Grant, GuardRefused> {
 fn decide_for(build: Build, facts: &Facts) -> Result<Grant, GuardRefused> {
     let disk = facts.disk.requested;
     match examine(build, facts) {
-        Ok(identity) => Ok(Grant { disk, identity }),
+        Ok(Known {
+            identity, model, ..
+        }) => Ok(Grant {
+            disk,
+            identity,
+            model,
+        }),
         Err(reason) => Err(GuardRefused { disk, reason }),
     }
 }
 
-fn examine(build: Build, facts: &Facts) -> Result<Identity, Reason> {
+fn examine(build: Build, facts: &Facts) -> Result<Known, Reason> {
     let known = Known::from_answers(&facts.disk)?;
     if known.identity.bus_type == BusType::FILE_BACKED_VIRTUAL {
         check_virtual_disk(&known, facts)?;
@@ -77,7 +88,7 @@ fn examine(build: Build, facts: &Facts) -> Result<Identity, Reason> {
             Build::PhysicalDisks => check_physical_disk(&known, facts)?,
         }
     }
-    Ok(known.identity)
+    Ok(known)
 }
 
 /// A disk about which every query was answered, and no two answers disagree.
