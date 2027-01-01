@@ -171,8 +171,8 @@ fn raw_extent() -> Layout {
         growing.is(lens).by(resize_table),
     ];
     let role = vec![primary.one_of(&[1]), backup.one_of(&[2])];
-    let offset = "0 for role 1, the start of the entries for role 2 [E2]";
-    let len_text = "That of the bytes that follow, at most 1 MiB [E3]";
+    let offset = "0 for role 1 [E2], the start of the entries for role 2 [E4]";
+    let len_text = "That of the bytes that follow, at most 1 MiB [E6]";
     let role_text = "1 = protective MBR, primary GPT header and entries; 2 = backup GPT";
     Layout {
         name: "Raw extent",

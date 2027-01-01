@@ -1,11 +1,15 @@
-//! Memory use of the parsers on valid and hostile input (NFR-02).
+//! Memory use of the parsers on valid and hostile input (NFR-02), and of verify and prune for
+//! backups with long lists.
 //!
 //! The counting allocator sees Rust allocations only, not those inside the zstd C library.
 
+mod common;
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;
 #[path = "../../skugga-format/tests/support/gpt_builder.rs"]
 mod gpt_builder;
+#[path = "alloc_limits/maintenance.rs"]
+mod maintenance;
 
 gpt_builder::define_with_tables!();
 
@@ -431,4 +435,5 @@ fn parsing_allocation_is_bounded() {
     pack_cases();
     region_map_cases();
     decompression_cases();
+    maintenance::omitted_lists_case();
 }

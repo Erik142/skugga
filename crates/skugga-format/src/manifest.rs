@@ -9,6 +9,7 @@ mod decode;
 mod encode;
 mod writers;
 
+pub use check::{MAX_PHYSICAL_SECTOR_SIZE, NOT_STORED_UNIT};
 pub use codes::{
     Consistency, Encryption, ExtentRole, FileSystem, OmitReason, PartitionStyle, SourceKind,
     StreamContent,
@@ -302,26 +303,50 @@ impl Manifest {
                 .ok_or(FormatError::InvalidArgument {
                     detail: "the stream does not have this region",
                 })?;
-        let map = RegionMap::parse(raw, &shape).and_then(|map| {
-            let mut omitted = self.omitted_in(stream, region, chunk_size).into_iter();
-            match omitted.any(|bytes| map.is_any_used(&bytes)) {
-                true => Err(FormatError::corrupt(
-                    "region map marks an omitted range as used",
-                )),
-                false => Ok(map),
-            }
-        });
-        self.header.judge(map)
+        let map = self.header.judge(RegionMap::parse(raw, &shape))?;
+        self.check_omitted(&map, (stream, region), chunk_size)?;
+        Ok(map)
+    }
+
+    /// Checks that the map of a region has all units as unused that were left out.
+    /// [`parse_map`](Self::parse_map) does it too. This is for a map that was parsed for another
+    /// region of the same length, allocation unit and content.
+    pub fn check_omitted(
+        &self,
+        map: &RegionMap,
+        (stream, region): (&Stream, usize),
+        chunk_size: ChunkSize,
+    ) -> Result<(), FormatError> {
+        let mut omitted = self.omitted_in(stream, region, chunk_size);
+        let is_used = omitted.any(|bytes| map.is_any_used(&bytes));
+        let detail = "region map marks an omitted range as used";
+        let checked = is_used.then_some(Err(FormatError::corrupt(detail)));
+        self.header.judge(checked.unwrap_or(Ok(())))
+    }
+
+    /// A hash of what was left out of a region of one of these streams. It is the same for all
+    /// regions from which nothing was.
+    pub fn omitted_digest(
+        &self,
+        (stream, region): (&Stream, usize),
+        chunk_size: ChunkSize,
+    ) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        for bytes in self.omitted_in(stream, region, chunk_size) {
+            hasher.update(&bytes.start.to_le_bytes());
+            hasher.update(&bytes.end.to_le_bytes());
+        }
+        hasher.finalize().into()
     }
 
     /// What was left out of a region of one of these streams, in bytes from the start of the
     /// region.
-    pub fn omitted_in(
+    fn omitted_in(
         &self,
         stream: &Stream,
         region: usize,
         chunk_size: ChunkSize,
-    ) -> Vec<Range<u64>> {
+    ) -> impl Iterator<Item = Range<u64>> {
         let start = (region as u64).saturating_mul(region_len(chunk_size));
         let end = start.saturating_add(region_len(chunk_size));
         let mut lists = self.content.omitted.iter();
@@ -331,12 +356,11 @@ impl Manifest {
         let first = ranges.partition_point(|range| range.offset + range.len <= start);
         let ranges = ranges[first..].iter();
         ranges
-            .take_while(|range| range.offset < end)
-            .map(|range| {
+            .take_while(move |range| range.offset < end)
+            .map(move |range| {
                 let range_end = (range.offset + range.len).min(end);
                 range.offset.max(start) - start..range_end - start
             })
-            .collect()
     }
 
     fn parse_content(

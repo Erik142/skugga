@@ -261,18 +261,19 @@ If the physical sector size is unknown, as for image files, or not valid, a writ
 
 | Off | Size | Field | Valid |
 |---|---|---|---|
-| 0 | 8 | Offset on the disk | 0 for role 1, the start of the entries for role 2 [E2] |
-| 8 | 4 | Length | That of the bytes that follow, at most 1 MiB [E3] |
+| 0 | 8 | Offset on the disk | 0 for role 1 [E2], the start of the entries for role 2 [E4] |
+| 8 | 4 | Length | That of the bytes that follow, at most 1 MiB [E6] |
 | 12 | 4 | Role | 1 = protective MBR, primary GPT header and entries; 2 = backup GPT |
 
-The bytes follow. They are kept verbatim so that restore reproduces the original table. An extent consists of whole sectors and lies inside the disk [E4]. The primary ends with the sector that holds the end of the entries; the backup runs from the start of its entries to the end of the sector with its header [E2]. The backup need not be at the end of the disk.
+The bytes follow. They are kept verbatim so that restore reproduces the original table. An extent consists of whole sectors and lies inside the disk [E7]. The primary starts with the first sector of the disk [E2] and ends with the sector that holds the end of the entries [E3]. The backup starts with its entries [E4] and ends with the sector of its header [E5]. The backup need not be at the end of the disk.
 
 Together the extents are a valid GPT for the recorded disk size and sector size:
 
-- The first sector is a protective MBR [G1].
-- Each header has the signature, revision 1.0 and a header length from 92 to the sector size [G2], the right checksum [G3], and its own position in its field for that [G4]. An entry has 128 to 4096 bytes, a power of two [G5], and the checksum of the entries is right [G6].
-- Both headers agree on the disk GUID, the usable range and the entries [G7], and the backup header points to sector 1 [G8]. The backup table lies behind the primary one without overlapping it [G9].
-- A partition does not end before it starts [G10] and lies on the disk and inside the usable range [G11]. Partitions overlap neither each other [G12] nor the tables [G13].
+- The first sector is a protective MBR: its bytes 510 and 511 are 55 AA [G1], and at least one of its four entries, 16 bytes each from byte 446, has the type 0xEE in its byte 4 [G2]. Nothing else in it is checked.
+- Each header has the signature `EFI PART` [G3], revision 1.0 [G4], a header length from 92 to the sector size [G5], the right checksum [G6], and its own position in its field for that, which is sector 1 for the primary one [G7]. An entry has 128 to 4096 bytes, a power of two [G8].
+- The entries lie on the disk [G9]. Those of the primary table start behind the sector of its header [G10], and those of the backup end before the sector of its header [G11]. The checksum of the entries is right [G12].
+- The backup header states the position that the primary header names for it [G13]. Both headers agree on the disk GUID, the usable range, and number, size and checksum of the entries [G14]. The backup header points to sector 1 [G15], and the backup table lies behind the primary one without overlapping it [G16].
+- A partition does not end before it starts [G17], and lies inside the usable range [G18] and on the disk [G19]. Partitions overlap neither each other [G20] nor the tables [G21].
 
 The streams are the partitions of these tables, so there are as many streams as used entries. Each stream has the number of a different used entry [V3] and its type [V4], GUID [V5], attributes [V6], name [V7], first LBA [V8] and length [V9].
 
@@ -469,11 +470,11 @@ Checked before allocating. All arithmetic on file values is checked; overflow me
 | Zstd output | Bounded to the declared raw length; more or less is rejected [B7] |
 | Sections per manifest | 512 [L6] |
 | Streams | 128 [M3] |
-| Raw extent | 1 MiB [E3] |
+| Raw extent | 1 MiB [E6] |
 | Failed writers | 64 entries [W2] |
 | Each string | 1 KiB [I1] [W5] |
 | Stream length | 64 TiB [R4], multiple of the logical sector size [R5] |
-| Offsets | Every range inside its file; blob records are contiguous [P1]; streams [R7] and raw extents must not overlap [G9] [G13] |
+| Offsets | Every range inside its file; blob records are contiguous [P1]; streams [R7] and raw extents must not overlap [G16] [G21] |
 
 Counts are compared with the bytes actually remaining before any buffer is reserved, so a small file cannot request a large allocation.
 

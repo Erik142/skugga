@@ -5,7 +5,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use skugga_format::gpt::{Gpt, MICROSOFT_RESERVED, Partition, SectorSize};
-use skugga_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
+use skugga_format::manifest::{
+    Consistency, Encryption, FileSystem, Guid, NOT_STORED_UNIT, Stream, StreamContent,
+};
 use skugga_format::region_map::AllocationUnit;
 
 use crate::Error;
@@ -81,7 +83,7 @@ pub(crate) fn skip<'a>(
     Ok(without_content(stream))
 }
 
-/// `stream` as [`unknown`] made it, without its content.
+/// `stream` without its content, and without what would describe that.
 pub(crate) fn without_content<'a>(stream: Stream) -> Planned<'a> {
     let encryption = match stream.type_guid {
         MICROSOFT_RESERVED => Encryption::None,
@@ -91,6 +93,11 @@ pub(crate) fn without_content<'a>(stream: Stream) -> Planned<'a> {
         content: StreamContent::NotStored,
         consistency: Consistency::NotApplicable,
         encryption,
+        file_system: FileSystem::Unknown,
+        allocation_unit: AllocationUnit::new(NOT_STORED_UNIT)
+            .expect("the format has a valid unit for this"),
+        volume_serial: 0,
+        map_ids: Vec::new(),
         ..stream
     };
     Planned { stream, used: None }

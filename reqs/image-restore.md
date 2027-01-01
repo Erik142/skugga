@@ -127,7 +127,7 @@ One criterion = one test. Images are compared by a test helper that does not use
 
 ### Non-Functional Requirements
 - NFR-01: A restore uses at most 512 MiB plus 64 bytes per indexed blob of heap memory, measured as in image-backup.
-- NFR-02: Exactly one module opens a file for writing outside the repository. No crate source names a disk or volume device path.
+- NFR-02: Exactly one module opens a file for writing outside the repository. Disks are written only through the guard, and the source search of [write-guard](write-guard.md) BR-07 finds no violation. (The second sentence replaced "No crate source names a disk or volume device path", see write-guard, "Required document changes".)
 - NFR-03: All tests pass on macOS arm64 and Linux.
 
 ### Verification
@@ -135,7 +135,7 @@ One criterion = one test. Images are compared by a test helper that does not use
 |---|---|
 | FR-01 to FR-22 | Test: the AC naming that FR |
 | NFR-01 | Test with a counting allocator |
-| NFR-02 | Inspection by search, repeated at milestone end |
+| NFR-02 | First sentence: inspection by search, repeated at milestone end. Second: [write-guard](write-guard.md) AC-14 |
 | NFR-03 | Test run on both systems; otherwise NOT VERIFIED |
 
 Not verified here: that a restored image boots or passes `chkdsk` (M3, M4), and real power loss while writing.

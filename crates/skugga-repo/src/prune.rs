@@ -11,11 +11,12 @@ mod permit;
 mod repack;
 mod sweep;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use skugga_format::header::ObjectId;
 
 use crate::cancel::CancelToken;
+use crate::check::WalkedMaps;
 use crate::error::{Error, Interrupted, StorageOp};
 pub use crate::removal::Undeleted;
 use crate::removal::WriterLock;
@@ -180,7 +181,7 @@ impl<'r> Pruner<'r> {
             repository,
             cancel,
             copies: &mut copies,
-            walked: HashSet::new(),
+            walked: WalkedMaps::default(),
         };
         backups.iter().try_for_each(|&id| marker.mark(id))?;
         Ok(Self {

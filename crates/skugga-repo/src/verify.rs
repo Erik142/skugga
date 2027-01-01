@@ -10,7 +10,6 @@ mod content;
 mod findings;
 mod retire;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use skugga_format::blob::{BlobId, BlobType};
@@ -19,7 +18,7 @@ use skugga_format::manifest::Manifest;
 use skugga_format::region_map::RegionMap;
 
 use crate::cancel::CancelToken;
-use crate::check::{MapUse, Region};
+use crate::check::{MapUse, Region, WalkedMaps};
 use crate::error::Error;
 use crate::mem_index::{EntryKey, EntrySet, MemIndex};
 use crate::reader::{BlobReader, DamagedIndex, blame_file, check_still_there, expect_pack};
@@ -179,8 +178,7 @@ struct Verifier<'a> {
     bad: EntrySet,
     /// Packs of which the header, directory or footer is damaged or cannot be read.
     bad_metadata: Vec<ObjectId>,
-    /// Maps that were walked.
-    walked: HashSet<MapUse>,
+    walked: WalkedMaps,
     /// Whether some backup may be incomplete.
     is_affected: bool,
     findings: Findings,
@@ -201,7 +199,7 @@ impl<'a> Verifier<'a> {
             bad: EntrySet::new(&index),
             index,
             bad_metadata: Vec::new(),
-            walked: HashSet::new(),
+            walked: WalkedMaps::default(),
             is_affected: false,
             findings: Findings::new(damaged),
             backups: 0,
@@ -238,14 +236,41 @@ impl<'a> Verifier<'a> {
         Ok(())
     }
 
+    /// Skips a map that was walked before. One that cannot be used is reported later.
     fn mark_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
-        let Some(map) = self.map_to_mark(region)? else {
+        let copies = self.index.copies(region.map_id, BlobType::Map);
+        let Some(&first) = copies.first() else {
+            self.is_affected = true;
             return Ok(());
         };
-        for (id, len) in region.data(&map) {
-            self.mark_chunk(id, len);
+        let map_use = MapUse::new(first, region);
+        if !self.walked.insert(map_use) {
+            return Ok(());
+        }
+        let map = match self.walked.take_last(&map_use) {
+            // What it refers to was marked then.
+            Some(map) => region.check_omitted(&map).ok().map(|()| map),
+            None => self.mark_chunks(region, &copies)?,
+        };
+        match map {
+            Some(map) => self.walked.keep(&map_use, map),
+            None => self.is_affected = true,
         }
         Ok(())
+    }
+
+    /// Reads a map and marks the chunks in it. Returns `None` if the map cannot be used.
+    fn mark_chunks(
+        &mut self,
+        region: &Region<'_>,
+        copies: &[EntryKey],
+    ) -> Result<Option<RegionMap>, Error> {
+        let raw = self.read_map(copies)?;
+        let map = raw.and_then(|raw| region.parse_map(&raw).ok());
+        for (id, len) in map.iter().flat_map(|map| region.data(map)) {
+            self.mark_chunk(id, len);
+        }
+        Ok(map)
     }
 
     fn mark_chunk(&mut self, id: &BlobId, len: u64) {
@@ -268,20 +293,6 @@ impl<'a> Verifier<'a> {
                 Ok(None)
             }
         }
-    }
-
-    /// The map of a region, unless it was walked before or cannot be used.
-    fn map_to_mark(&mut self, region: &Region<'_>) -> Result<Option<RegionMap>, Error> {
-        let copies = self.index.copies(region.map_id, BlobType::Map);
-        if let Some(&map) = copies.first()
-            && !self.walked.insert(MapUse::new(map, region))
-        {
-            return Ok(None);
-        }
-        let raw = self.read_map(&copies)?;
-        let map = raw.and_then(|raw| region.parse_map(&raw).ok());
-        self.is_affected |= map.is_none();
-        Ok(map)
     }
 
     /// Whether a copy of a data blob can be the content of a chunk of this length.

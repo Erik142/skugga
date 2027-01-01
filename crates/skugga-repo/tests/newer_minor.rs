@@ -7,6 +7,7 @@ use std::path::Path;
 
 use skugga_format::Feature;
 use skugga_format::header::ObjectId;
+use skugga_repo::error::MissingObject;
 use skugga_repo::storage::{ObjectKind, ObjectName};
 use skugga_repo::{Error, Repository};
 
@@ -33,14 +34,31 @@ fn assert_refused<T: std::fmt::Debug>(result: Result<T, Error>, case: &str) {
     assert!(is_unsupported(&refused, expected), "{case}: {refused:?}");
 }
 
-/// The cause counts if prune stopped because of a manifest.
 fn assert_newer_major<T: std::fmt::Debug>(result: Result<T, Error>, case: &str) {
-    let refused = match result.expect_err(case) {
-        Error::PruneStopped { source, .. } => *source,
-        error => error,
-    };
+    let refused = result.expect_err(case);
     let expected = Feature::MajorVersion(2);
     assert!(is_unsupported(&refused, expected), "{case}: {refused:?}");
+}
+
+/// A manifest stops prune, and is named with the cause. An index file or a tombstone is refused
+/// while loading, before prune starts.
+fn assert_prune_refused<T: std::fmt::Debug>(
+    result: Result<T, Error>,
+    (name, case): (ObjectName, &str),
+) {
+    let case = &format!("{case}, {name}");
+    let result = match (result.expect_err(case), name) {
+        (Error::PruneStopped { object, source, .. }, ObjectName::Manifest(_)) => {
+            assert!(
+                matches!(object, MissingObject::File(file) if file == name),
+                "{case}: {object:?}"
+            );
+            *source
+        }
+        (error, ObjectName::Manifest(_)) => panic!("{case}: {error:?}"),
+        (error, _) => error,
+    };
+    assert_newer_major::<T>(Err(result), case);
 }
 
 /// The manifests, the index files and the tombstone.
@@ -85,9 +103,9 @@ fn newer_major_version_stops_deletions() {
         let repository = Repository::open(copy.path()).unwrap();
 
         assert_newer_major(repository.forget(&[first]), &format!("forget, {name}"));
-        assert_newer_major(prune(&repository), &format!("prune, {name}"));
+        assert_prune_refused(prune(&repository), (name, "prune"));
         let dry = repository.prune_dry_run(&Default::default());
-        assert_newer_major(dry, &format!("dry run, {name}"));
+        assert_prune_refused(dry, (name, "dry run"));
         assert_newer_major(retire(&repository), &format!("retire, {name}"));
 
         assert!(files(copy.path()) == before, "{name}");

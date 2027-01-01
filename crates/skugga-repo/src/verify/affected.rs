@@ -6,17 +6,17 @@ use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::ObjectId;
 use skugga_format::region_map::RegionMap;
 
-use crate::check::WRONG_CHUNK_LEN;
+use crate::check::{MapLayout, WRONG_CHUNK_LEN};
 
-use super::{EntryKey, Error, MapUse, ObjectName, Region, Verifier};
+use super::{EntryKey, Error, MapUse, ObjectName, Region, Verifier, WalkedMaps};
 
-/// The findings because of which a region cannot be read. Regions that can are not in it.
-type Unreadable = HashMap<MapUse, Vec<usize>>;
+/// The findings because of which a map or its chunks cannot be read. Maps that can are not in it.
+type Unreadable = HashMap<MapLayout, Vec<usize>>;
 
 impl Verifier<'_> {
     /// Walks all maps again. This must be the last step, because it needs to know all bad copies.
     pub(super) fn name_affected(&mut self, backups: &[ObjectId]) -> Result<(), Error> {
-        self.walked.clear();
+        self.walked = WalkedMaps::default();
         let mut unreadable = Unreadable::new();
         for backup in backups {
             self.name_causes(*backup, &mut unreadable)?;
@@ -50,12 +50,22 @@ impl Verifier<'_> {
             return Ok(self.findings.add_unlisted(region.map_id));
         };
         let map_use = MapUse::new(first, region);
-        if !self.walked.insert(map_use.clone()) {
-            return Ok(unreadable.get(&map_use).cloned().unwrap_or_default());
+        let known = |unreadable: &Unreadable| unreadable.get(&map_use.layout).cloned();
+        if !self.walked.insert(map_use) {
+            return Ok(known(unreadable).unwrap_or_default());
         }
-        let causes = match self.read_map(&copies)?.map(|raw| region.parse_map(&raw)) {
+        let last = self.walked.take_last(&map_use);
+        let map = match last {
+            Some(map) => Some(region.check_omitted(&map).map(|()| map)),
+            None => self.read_map(&copies)?.map(|raw| region.parse_map(&raw)),
+        };
+        let causes = match map {
             None => self.packs_of(&copies),
-            Some(Ok(map)) => self.causes_in_map(region, &map),
+            Some(Ok(map)) => {
+                let causes = self.causes_in_map(region, &map);
+                self.walked.keep(&map_use, map);
+                causes
+            }
             Some(Err(error)) => {
                 // The next backup that refers to this map here is damaged itself.
                 self.walked.remove(&map_use);
@@ -64,7 +74,7 @@ impl Verifier<'_> {
             }
         };
         if !causes.is_empty() {
-            unreadable.insert(map_use, causes.clone());
+            unreadable.insert(map_use.layout, causes.clone());
         }
         Ok(causes)
     }

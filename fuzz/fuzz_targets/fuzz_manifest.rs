@@ -9,8 +9,10 @@ mod common;
 mod gpt;
 
 use libfuzzer_sys::fuzz_target;
+use skugga_format::config::ChunkSize;
 use skugga_format::header::{HEADER_LEN, TRAILER_LEN, seal};
-use skugga_format::manifest::Manifest;
+use skugga_format::manifest::{Manifest, StreamContent};
+use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 
 const KNOWN_TAGS: [u16; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 const DISK_TAG: u16 = 2;
@@ -69,6 +71,38 @@ fn manifest_input(input: &[u8]) -> Option<(u8, Vec<u8>)> {
     Some((mode, file))
 }
 
+/// Larger maps would slow the target down.
+const MAX_UNITS: u64 = 1 << 14;
+
+/// Parses a map for the first region of each small stream of used units, in which every unit is
+/// used. It is refused if and only if something was left out there.
+fn check_maps(manifest: &Manifest, chunk_size: ChunkSize) {
+    let content = manifest.content();
+    let region_len = u64::from(CHUNKS_PER_REGION) * u64::from(chunk_size.bytes());
+    for stream in &content.streams {
+        let len = stream.len.min(region_len);
+        let units = len.div_ceil(stream.allocation_unit.bytes().into());
+        if stream.content != StreamContent::UsedUnits || units > MAX_UNITS {
+            continue;
+        }
+        let Some(shape) = stream.region_shape(0, chunk_size) else {
+            continue;
+        };
+        let mut used = vec![0xff; units.div_ceil(8) as usize];
+        if let (Some(last), rest @ 1..) = (used.last_mut(), units % 8) {
+            *last = (1 << rest) - 1;
+        }
+        let chunks = len.div_ceil(chunk_size.bytes().into()) as usize;
+        let map = RegionMap::new(&shape, vec![Chunk::Zero; chunks], used).expect("it is valid");
+        let mut omitted = content.omitted.iter();
+        let list = omitted.find(|list| list.stream_index == stream.index);
+        let first = list.and_then(|list| list.ranges.first());
+        let is_valid = first.is_none_or(|range| range.offset >= region_len);
+        let parsed = manifest.parse_map(&map.encode(), (stream, 0), chunk_size);
+        assert_eq!(parsed.is_ok(), is_valid);
+    }
+}
+
 fuzz_target!(|input: &[u8]| {
     let Some((mode, file)) = manifest_input(input) else {
         return;
@@ -93,6 +127,7 @@ fuzz_target!(|input: &[u8]| {
         assert!((1..=64).contains(&failed.recorded.len()));
         assert!(failed.total as usize >= failed.recorded.len());
     }
+    check_maps(&manifest, chunk_size);
     let encoded = manifest.encode();
     if common::check_encoding(&file, &KNOWN_TAGS, &encoded) {
         assert_eq!(parse(&encoded), Ok(manifest));

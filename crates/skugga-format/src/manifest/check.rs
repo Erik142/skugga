@@ -13,9 +13,10 @@ use crate::gpt::{
 use crate::region_map::region_len;
 
 const MAX_STRING_LEN: usize = 1024;
-const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
+/// Limit of [`Disk::physical_sector_size`].
+pub const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
 /// The allocation unit of a stream that is not stored.
-const NOT_STORED_UNIT: u32 = 4096;
+pub const NOT_STORED_UNIT: u32 = 4096;
 
 type Check = Result<(), &'static str>;
 
