@@ -17,6 +17,38 @@ skugga backup disk.img --repo repo --label laptop
 - Ctrl-C ends the process. No partial backup appears. The next run reuses only what an index already lists
   (one is written for every 8 GiB of new data) and stores the rest again. `prune` can free the leftovers.
 
+## Back up a disk of a running Windows
+
+> Experimental: some tests that compare such a backup with its snapshot fail now and then
+> ([test plan](test-plan.md), section 12). Do not rely on it.
+
+Run as administrator.
+
+```bash
+skugga disks
+```
+
+```bash
+skugga backup --disk 1 --repo D:\repo --exclude 3
+```
+
+- The disk is a GPT disk that is online. It can be in use during the backup.
+- The NTFS volumes of its Basic Data partitions are stored, used clusters only, all from snapshots of the
+  same moment. The Microsoft reserved partition is not stored.
+- Every other partition, such as EFI, Recovery or FAT32, stops the backup before a snapshot is taken. Leave
+  it out with `--exclude`; it is recorded without content and restores as zeros.
+- The repository must not be on a volume that is stored. This is refused, also through a drive letter, a
+  junction, a virtual disk or a share of this computer, with one exception: a path through a share name that
+  this computer does not have, such as a DFS path that leads back to it, is accepted. Do not use one. A
+  repository on Storage Spaces is refused.
+- An unlocked BitLocker volume is stored **decrypted**, with a warning. A locked one, or one being encrypted or
+  decrypted, stops the backup unless excluded. Not tried on a real BitLocker volume.
+- If an application (VSS writer) fails to prepare twice, the backup succeeds with a warning: its files may be
+  as a power cut would leave them. The file system is consistent.
+- Snapshots are removed before the command ends. After Ctrl-C or a crash, Windows removes them itself after
+  some minutes; a new run does not have to wait and deletes no snapshot that it did not create.
+- The clusters of VSS's own shadow storage are stored too.
+
 ## Restore
 
 ```bash

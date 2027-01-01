@@ -8,7 +8,8 @@ The binaries are not code signed. There is no package. Otherwise build from sour
 
 - Rust 1.91 or newer ([rustup](https://rustup.rs)).
 - A C compiler, for zstd: Xcode command line tools on macOS, `build-essential` or the like on Linux,
-  Visual Studio Build Tools with the C++ workload on Windows.
+  Visual Studio Build Tools with the C++ workload on Windows. On Windows it has to be MSVC, which also
+  compiles the C++ code for snapshots.
 - Linux or Windows. macOS is used for development but is not covered by CI or releases. Restoring to a file needs Unix or Windows.
 
 ## Build

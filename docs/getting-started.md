@@ -8,8 +8,9 @@ See [installation](installation.md). The examples assume `skugga` is on your `PA
 
 ## 2. Get a disk image
 
-skugga reads a **regular file with the raw image of a GPT disk**. It does not open devices. The image must
-not change while it is backed up.
+This walkthrough uses a **regular file with the raw image of a GPT disk**, which must not change while it is
+backed up. Backing up a disk of a running Windows is described in
+[usage](usage.md#back-up-a-disk-of-a-running-windows).
 
 One source is a virtual machine that is shut down, converted with QEMU:
 
