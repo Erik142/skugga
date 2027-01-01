@@ -30,3 +30,5 @@ success-output = "immediate"
 [[profile.ci.overrides]]
 filter = "binary(=maintenance_memory)"
 priority = 50
+# On a Windows runner it takes 137 to 314 s.
+slow-timeout = { period = "60s", terminate-after = 7 }
