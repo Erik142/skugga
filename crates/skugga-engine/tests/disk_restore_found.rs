@@ -47,7 +47,9 @@ use skugga_engine::backup::Control;
 use skugga_engine::error::TargetOp;
 use skugga_engine::progress::Progress;
 use skugga_engine::report::RestoreReport;
-use skugga_engine::restore::{DiskRestore, Found, FoundPartition, TargetNotice, restore_to_disk};
+use skugga_engine::restore::{
+    DiskRestore, Found, FoundPartition, MbrPartition, TargetNotice, restore_to_disk,
+};
 use skugga_engine::source::MemorySource;
 use skugga_format::gpt::TableCopy;
 use skugga_format::header::ObjectId;
@@ -96,12 +98,6 @@ fn other_gpt(len: usize, sector_size: usize, has_partition: bool) -> Vec<u8> {
     let mut gpt = GptImage::new(sector_size, (len / sector_size) as u64, entries);
     gpt.disk_guid = [9; 16];
     gpt.build()
-}
-
-/// An MBR with one partition of type 7.
-fn mbr(bytes: &mut [u8]) {
-    bytes[446 + 4] = 7;
-    bytes[510..512].copy_from_slice(&[0x55, 0xAA]);
 }
 
 fn valid_gpts(source: &[u8], sector_size: usize) -> [Case; 3] {
@@ -178,7 +174,28 @@ fn damaged_gpts(len: usize, sector_size: usize) -> [Case; 4] {
     ]
 }
 
-fn other_cases(len: usize) -> [Case; 6] {
+/// The first and the last entry are used, and the size of the last is larger than the disk.
+fn mbr_case(len: usize, sector_size: usize) -> Case {
+    let mut bytes = vec![0; len];
+    put(&mut bytes, 510, &[0x55, 0xAA]);
+    let partitions = [(1, 7, 64), (4, 0x0F, u32::MAX)].map(|(number, kind, sectors)| {
+        let entry = 446 + 16 * (number as usize - 1);
+        bytes[entry + 4] = kind;
+        put(&mut bytes, entry + 12, &sectors.to_le_bytes());
+        let len = u64::from(sectors) * sector_size as u64;
+        MbrPartition { number, kind, len }
+    });
+    Case {
+        name: "an MBR",
+        bytes,
+        found: Found::Mbr {
+            partitions: partitions.into(),
+        },
+        text: "an MBR with partitions",
+    }
+}
+
+fn other_cases(len: usize) -> [Case; 5] {
     let no_table = |name, bytes| Case {
         name,
         bytes,
@@ -193,12 +210,6 @@ fn other_cases(len: usize) -> [Case; 6] {
         text: "a file system without a partition table",
     };
     [
-        Case {
-            name: "an MBR",
-            bytes: changed(&zeros, |it| mbr(it)),
-            found: Found::Mbr,
-            text: "an MBR with partitions",
-        },
         file_system("NTFS in sector 0", 3, b"NTFS    "),
         file_system("ext in sector 2", 1080, b"\x53\xEF"),
         no_table(
@@ -281,6 +292,7 @@ fn target_is_described_before_it_is_taken_offline() {
         let cases = valid_gpts(&stored.source, sector_size)
             .into_iter()
             .chain(damaged_gpts(len, sector_size))
+            .chain([mbr_case(len, sector_size)])
             .chain(other_cases(len));
         for case in cases {
             expect_described(&stored, sector_size, case);

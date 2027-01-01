@@ -29,7 +29,7 @@ use crate::progress::{Phase, Reporter};
 use crate::report::RestoreReport;
 use crate::target::{BlockTarget, DiskGeometry};
 pub use disk::{DiskRestore, TargetNotice, restore_to_disk};
-pub use found::{Found, FoundPartition};
+pub use found::{Found, FoundPartition, MbrPartition};
 pub(crate) use partitions::partition_name;
 use partitions::{holds_bitlocker, unreadable, unstored};
 use plan::Place;

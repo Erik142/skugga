@@ -13,6 +13,7 @@ mod failure;
 mod forget;
 mod output;
 mod prune;
+mod restore;
 mod text;
 mod verify;
 
@@ -25,6 +26,7 @@ use clap::{Parser, Subcommand};
 use skugga_format::config::ChunkSize;
 
 use backup::BackupArgs;
+use restore::RestoreArgs;
 
 /// The release workflow sets the variable; other builds have the version of the package.
 const VERSION: &str = match option_env!("SKUGGA_BUILD_VERSION") {
@@ -56,19 +58,8 @@ enum Command {
     /// List the disks of this computer and their partitions. Only on Windows, and only for
     /// administrators.
     Disks,
-    /// Restore a backup to an image file.
-    Restore {
-        /// The id of the backup, or the first digits of it: at least 4, and no other id may start
-        /// with them.
-        backup: String,
-        /// The image file to create.
-        target: PathBuf,
-        #[arg(long)]
-        repo: PathBuf,
-        /// Replace the target if it exists. Its content is lost even if the restore fails.
-        #[arg(long)]
-        overwrite: bool,
-    },
+    /// Restore a backup to an image file, or to a disk of this computer.
+    Restore(RestoreArgs),
     /// List the backups in a repository.
     List {
         #[arg(long)]

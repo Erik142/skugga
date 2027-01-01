@@ -14,6 +14,8 @@ use crate::source::MemorySource;
 
 /// Has the primary header with both sector sizes, and the marks of the file systems.
 const HEAD_LEN: u64 = 8192;
+/// Of an MBR, in the first sector.
+const MBR_ENTRIES: Range<usize> = 446..510;
 const NO_HEADER: Found = Found::DamagedGpt {
     table: TableCopy::Primary,
     detail: "header is missing",
@@ -34,8 +36,8 @@ pub enum Found {
         table: TableCopy,
         detail: &'static str,
     },
-    /// Its partitions are not read.
-    Mbr,
+    /// Logical partitions are not read, only the extended one that holds them.
+    Mbr { partitions: Vec<MbrPartition> },
     /// Or a part of a volume set, which fills the disk.
     FileSystem,
     /// This does not show that the disk is empty.
@@ -53,6 +55,17 @@ pub struct FoundPartition {
     pub name: String,
 }
 
+/// An entry of an MBR, which has no name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MbrPartition {
+    /// The position of the entry, from 1.
+    pub number: u32,
+    /// The type, such as 7 for NTFS.
+    pub kind: u8,
+    /// In bytes, and not checked against the size of the disk.
+    pub len: u64,
+}
+
 impl Found {
     /// `read` gets ranges of whole sectors on the disk. Only its errors are returned.
     pub(super) fn on_disk(
@@ -68,7 +81,7 @@ impl Found {
         }
         match Mbr::read(&head) {
             Mbr::Protective => return Ok(NO_HEADER),
-            Mbr::Partitioned => return Ok(Self::Mbr),
+            Mbr::Partitioned => return Ok(Self::mbr(disk, &head)),
             Mbr::Absent => {}
         }
         let head_len = head.len() as u64;
@@ -98,6 +111,25 @@ impl Found {
         }
     }
 
+    /// `head` has an MBR with partitions.
+    fn mbr(disk: DiskSize, head: &[u8]) -> Self {
+        let (entries, _) = head[MBR_ENTRIES].as_chunks::<16>();
+        let partitions = (1..).zip(entries).filter_map(|(number, entry)| {
+            let [.., a, b, c, d] = *entry;
+            let sectors = u32::from_le_bytes([a, b, c, d]);
+            let kind = entry[4];
+            // An entry of type 0 is unused.
+            (kind != 0).then(|| MbrPartition {
+                number,
+                kind,
+                len: u64::from(sectors) * u64::from(disk.sector_size.bytes()),
+            })
+        });
+        Self::Mbr {
+            partitions: partitions.collect(),
+        }
+    }
+
     fn gpt(gpt: &Gpt, guid_of_backup: &Guid) -> Self {
         let partitions = gpt.partitions.iter().map(|partition| FoundPartition {
             number: partition.number,
@@ -124,7 +156,7 @@ impl fmt::Display for Found {
                 write!(f, "a GPT that this version does not support ({what})")
             }
             Self::DamagedGpt { table, detail } => write!(f, "a damaged GPT ({table}: {detail})"),
-            Self::Mbr => f.write_str("an MBR with partitions"),
+            Self::Mbr { .. } => f.write_str("an MBR with partitions"),
             Self::FileSystem => f.write_str("a file system without a partition table"),
             Self::NoTable => f.write_str("no partition table, but may still hold data"),
         }
