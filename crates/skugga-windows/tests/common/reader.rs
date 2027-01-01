@@ -27,8 +27,6 @@ pub struct Reference {
     /// What the backup got from the snapshot for used units, where that was not what the reference
     /// reader had read before.
     pub seen: BTreeMap<u64, Vec<u8>>,
-    /// The files that the units in `seen` belong to in the snapshot.
-    pub owners: BTreeMap<u64, String>,
     /// Of the snapshot, which is gone after the backup.
     pub path: String,
     /// When the reference reader began to read.
@@ -84,7 +82,7 @@ impl Reference {
         let started = Instant::now();
         let snapshot = Device::volume(&self.path);
         let units: Vec<_> = self.seen.keys().copied().collect();
-        self.owners = snapshot.owners(&units).into_iter().collect();
+        self.copy.ask_owners(&snapshot, &units);
         match has_all_sectors {
             true => self.copy.look_again(&Whole::new(snapshot)),
             false => self.copy.look_again(&snapshot),
@@ -98,7 +96,7 @@ impl Reference {
         let say = |(&unit, got): (&u64, &Vec<u8>)| {
             let (first, second) = (self.copy.first(unit), self.copy.second(unit));
             let known = [("the backup got", &got[..]), ("the first read", &first[..])];
-            let owner = self.owners.get(&unit).map_or("no file", String::as_str);
+            let owner = self.copy.owner(unit).unwrap_or("no file");
             let text = format!("second read {}; of {owner}", likeness(&second, &known));
             (unit, text)
         };
@@ -192,7 +190,6 @@ impl Watcher for ReferenceReader {
             copy,
             files,
             seen: BTreeMap::new(),
-            owners: BTreeMap::new(),
             path,
             started,
         });

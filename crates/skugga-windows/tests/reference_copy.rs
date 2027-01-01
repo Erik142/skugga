@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::panic::{self, AssertUnwindSafe};
 
-use common::compare::{Difference, differences};
+use common::compare::{ChangedChunks, Comparison, Difference, changed_chunks, compare_all};
 use common::evidence::{distance, grouped, likeness, lines};
 use common::files::read_files;
 use common::folder::Folder;
-use common::reference::{RawVolume, ReferenceCopy, Shape, WINDOW, Whole};
+use common::reference::{RawVolume, ReferenceCopy, Shape, WINDOW, Whole, is_shadow_storage};
 
 const CLUSTER: usize = 4096;
 /// The last window has a part of a byte of the bitmap, and a tail.
@@ -93,8 +93,12 @@ impl RawVolume for Fake {
     }
 }
 
+fn compare_counted(copy: &ReferenceCopy, bytes: &[u8], used: &[u8]) -> Comparison {
+    compare_all(copy, used, bytes.chunks(CHUNK).map(<[u8]>::to_vec))
+}
+
 fn compare(copy: &ReferenceCopy, bytes: &[u8], used: &[u8]) -> Vec<Difference> {
-    differences(copy, used, bytes.chunks(CHUNK).map(<[u8]>::to_vec))
+    compare_counted(copy, bytes, used).differences
 }
 
 #[test]
@@ -194,6 +198,97 @@ fn only_shadow_storage_may_change_in_a_snapshot() {
         let looked = AssertUnwindSafe(|| copy.look_again(volume));
         assert!(panic::catch_unwind(looked).is_err(), "case {case}");
     }
+}
+
+#[test]
+fn shadow_storage_is_known_by_folder_and_name() {
+    let id = "{3808876b-c176-4e48-b7ae-04046e6cc752}";
+    let owners = [
+        (SHADOW_STORAGE.to_owned(), true),
+        (format!(r"\System Volume Information\12{id}::$DATA"), true),
+        (format!(r"\System Volume Information\{id}::$DATA"), true),
+        (
+            r"\System Volume Information\tracking.log::$DATA".to_owned(),
+            false,
+        ),
+        (format!(r"\{id}::$DATA"), false),
+        (format!(r"\a\System Volume Information\{id}::$DATA"), false),
+        (r"\$LogFile::$DATA".to_owned(), false),
+        (String::new(), false),
+    ];
+    for (owner, expected) in owners {
+        assert_eq!(is_shadow_storage(&owner), expected, "{owner}");
+    }
+}
+
+/// The snapshot returned the same to both reads of the reference reader, and something else to the
+/// backup.
+#[test]
+fn only_shadow_storage_may_differ_for_the_backup() {
+    let folder = Folder::new("seen");
+    let mut volume = Fake::new();
+    volume.owners = vec![
+        (3, SHADOW_STORAGE.to_owned()),
+        (6, r"\file::$DATA".to_owned()),
+    ];
+    let (bytes, used) = volume.backup();
+    let wrong = |units: &[usize]| {
+        let mut bytes = bytes.clone();
+        units.iter().for_each(|unit| bytes[unit * CLUSTER] ^= 1);
+        bytes
+    };
+    let mut copy = volume.copy(&folder, "a");
+    // Nobody has asked who owns it.
+    assert_eq!(
+        compare(&copy, &wrong(&[3]), &used),
+        [Difference::Content(3)]
+    );
+
+    // The last one has no owner.
+    copy.ask_owners(&volume, &[3, 6, 9]);
+    copy.look_again(&volume);
+    assert_eq!(copy.unsteady_units(), 0);
+    let found = compare_counted(&copy, &wrong(&[3, 6, 9]), &used);
+    assert_eq!(found.differences, [6, 9].map(Difference::Content));
+    assert_eq!(found.skipped, 1);
+    assert_eq!(compare_counted(&copy, &bytes, &used).skipped, 0);
+    // The backup still has to store it.
+    let mut missing = used.clone();
+    missing[0] &= !(1 << 3);
+    let expected = [Difference::Missing(3)];
+    assert_eq!(compare(&copy, &bytes, &missing), expected);
+}
+
+#[test]
+fn equal_chunks_are_counted_only_with_shadow_storage() {
+    let folder = Folder::new("chunks");
+    let units = CHUNK / CLUSTER;
+    // A used unit of the first, the second and the last chunk.
+    let [a, b, c] = [3, units + 2, CLUSTERS];
+    let mut before = Fake::new();
+    before.owners = vec![
+        (a as u64, SHADOW_STORAGE.to_owned()),
+        (b as u64, SHADOW_STORAGE.to_owned()),
+        (c as u64, r"\file::$DATA".to_owned()),
+    ];
+    let mut after = before.clone();
+    after.bytes[a * CLUSTER] ^= 1;
+    let mut first = before.copy(&folder, "a");
+    let mut second = after.copy(&folder, "b");
+    let count = |first: &_, second: &_| {
+        let ChangedChunks {
+            differing,
+            shadow_storage,
+        } = changed_chunks(first, second, CHUNK as u32);
+        (differing, shadow_storage)
+    };
+    assert_eq!(count(&first, &second), (1, 0));
+    first.ask_owners(&before, &[a as u64, c as u64]);
+    // The first chunk differs anyway, and the last one is of another file.
+    assert_eq!(count(&first, &second), (1, 0));
+    second.ask_owners(&after, &[b as u64]);
+    assert_eq!(count(&first, &second), (1, 1));
+    assert_eq!(count(&second, &first), (1, 1));
 }
 
 /// For a backup of all sectors. A snapshot does not keep what was free.

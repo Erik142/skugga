@@ -5,25 +5,31 @@
 #[allow(dead_code, reason = "shared with other tests")]
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use common::child::{Child, run_as_child};
+use common::device::Device;
 use common::files::read_files;
 use common::fixtures::Fixture;
 use common::folder::Folder;
-use common::run::{back_up, back_up_with_references, new_repository, restore_to_image};
+use common::reference::{RawVolume, is_shadow_storage};
+use common::run::{back_up, back_up_with_references, new_repository, restore_to_image, watched};
+use common::seam::{Read as SnapshotRead, Watcher};
 use common::stored::{Stored, volumes};
 use common::vhdx::Harness;
 use common::vhdx::disks::{Disk, Kind};
 use common::vhdx::volumes::{FileSystem, NewVolume};
-use skugga_format::header::ObjectId;
+use skugga_engine::disk::Volume;
+use skugga_format::manifest::Stream;
 use skugga_repo::Repository;
-use skugga_windows::{Devices, VssSnapshots};
+use skugga_windows::Devices;
 
 /// What the other process says as soon as it has written for a while.
 const WRITING: &str = "writing";
@@ -156,25 +162,96 @@ fn count_up(list: &Path) {
     });
 }
 
-/// The number that a backup holds of each volume, in the order of the disk.
-fn stored_numbers(repository: &Repository, backup: &ObjectId) -> Vec<u64> {
-    let manifest = repository.manifest(backup).unwrap();
-    let number = |stream| {
-        let stored = Stored::read(repository, stream);
-        let marked = stored.contents().flat_map(|content| {
-            let (blocks, _) = content.as_chunks::<BLOCK_LEN>();
-            let marked = blocks.iter().filter(|it| it.starts_with(MARK));
-            marked.map(|it| it.to_vec()).collect::<Vec<_>>()
+/// The places of the blocks with a number in `bytes`, which start at `offset`.
+fn marked(offset: u64, bytes: &[u8]) -> Vec<(u64, &[u8])> {
+    let blocks = (offset..).step_by(BLOCK_LEN).zip(bytes.chunks(BLOCK_LEN));
+    blocks.filter(|(_, it)| it.starts_with(MARK)).collect()
+}
+
+/// One snapshot of a backup.
+struct Snapshot {
+    volume: Volume,
+    path: String,
+    /// By the place of each block with a number that the backup has read, the file it belongs to.
+    owners: BTreeMap<u64, String>,
+}
+
+/// Asks who owns each block with a number, which only the snapshot knows.
+struct Owners {
+    devices: Devices,
+    /// In the order of the disk.
+    snapshots: Mutex<Vec<Snapshot>>,
+}
+
+impl Watcher for Owners {
+    fn created(&self, volume: &Volume) {
+        // The backup has just opened it.
+        let path = self.devices.opened().pop().unwrap().path;
+        self.snapshots.lock().unwrap().push(Snapshot {
+            volume: volume.clone(),
+            path,
+            owners: BTreeMap::new(),
         });
-        let marked: Vec<_> = marked.collect();
-        let [found] = &marked[..] else {
-            panic!("{} blocks with a number", marked.len());
-        };
-        number_of(found)
+    }
+
+    fn read(&self, read: &SnapshotRead<'_>) {
+        let places = marked(read.offset, read.bytes).into_iter();
+        let clusters: Vec<_> = places.map(|(place, _)| place / BLOCK_LEN as u64).collect();
+        if clusters.is_empty() {
+            return;
+        }
+        let mut snapshots = self.snapshots.lock().unwrap();
+        let snapshot = snapshots.iter_mut().find(|it| it.volume == *read.volume);
+        let snapshot = snapshot.unwrap();
+        let owners = Device::volume(&snapshot.path).owners(&clusters).into_iter();
+        let owners = owners.map(|(cluster, owner)| (cluster * BLOCK_LEN as u64, owner));
+        snapshot.owners.extend(owners);
+    }
+}
+
+/// The number that a backup holds of one volume. Shadow storage can have another one, which does
+/// not count.
+fn stored_number(repository: &Repository, stream: &Stream, snapshot: &Snapshot) -> u64 {
+    let (mut offset, mut blocks) = (0, Vec::new());
+    for content in Stored::read(repository, stream).contents() {
+        let found = marked(offset, &content).into_iter();
+        blocks.extend(found.map(|(place, block)| (place, block.to_vec())));
+        offset += content.len() as u64;
+    }
+    let owner = |place: &u64| snapshot.owners.get(place).map(String::as_str);
+    for (place, _) in &blocks {
+        let (path, owner) = (&snapshot.path, owner(place));
+        println!("{path}: a block with a number at {place}, of {owner:?}");
+    }
+    let all = blocks.len();
+    blocks.retain(|(place, _)| !owner(place).is_some_and(is_shadow_storage));
+    println!("{} blocks of shadow storage skipped", all - blocks.len());
+    let [(_, found)] = &blocks[..] else {
+        panic!("{} blocks with a number", blocks.len());
     };
-    volumes(manifest.content())
-        .into_iter()
-        .map(number)
+    number_of(found)
+}
+
+/// Backs up, and returns the number of each volume in the order of the disk.
+fn back_up_numbers(disk: u32, repository: &Repository) -> Vec<u64> {
+    let devices = Devices::default();
+    let owners = Arc::new(Owners {
+        devices: devices.clone(),
+        snapshots: Mutex::default(),
+    });
+    let report = back_up(
+        &devices,
+        disk,
+        &watched(&devices, owners.clone()),
+        repository,
+    );
+    let manifest = repository.manifest(&report.backup_id).unwrap();
+    let volumes = volumes(manifest.content());
+    let snapshots = owners.snapshots.lock().unwrap();
+    assert_eq!(volumes.len(), snapshots.len());
+    let pairs = volumes.into_iter().zip(&*snapshots);
+    pairs
+        .map(|(stream, snapshot)| stored_number(repository, stream, snapshot))
         .collect()
 }
 
@@ -206,9 +283,7 @@ fn several_volumes_share_one_moment() {
     let number = vhdx.disk_number().unwrap();
     let mut last = 0;
     for _ in 0..3 {
-        let devices = Devices::default();
-        let report = back_up(&devices, number, &VssSnapshots::new(&devices), &repository);
-        let numbers = stored_numbers(&repository, &report.backup_id);
+        let numbers = back_up_numbers(number, &repository);
         println!("{numbers:?}");
         let [first, second] = numbers[..] else {
             panic!("{} volumes", numbers.len());

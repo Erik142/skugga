@@ -11,8 +11,10 @@ pub const WINDOW: usize = 1 << 20;
 pub static ZEROS: [u8; WINDOW] = [0; WINDOW];
 /// How many wrong units a failed test names.
 const NAMED: usize = 20;
-/// In the name of every file that Windows keeps snapshots in.
-const SHADOW_STORAGE: &str = "{3808876b-c176-4e48-b7ae-04046e6cc752}";
+/// Every file that Windows keeps snapshots in is in this folder, and has this id in its name. Both
+/// are in lower case.
+const SHADOW_STORAGE_FOLDER: &str = r"\system volume information\";
+const SHADOW_STORAGE_ID: &str = "{3808876b-c176-4e48-b7ae-04046e6cc752}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
@@ -92,6 +94,8 @@ pub struct ReferenceCopy {
     /// Those of which the snapshot itself did not keep the content, with what they held when it was
     /// read again.
     unsteady: BTreeMap<u64, Vec<u8>>,
+    /// The files of those units that Windows was asked about.
+    owners: BTreeMap<u64, String>,
 }
 
 impl ReferenceCopy {
@@ -109,10 +113,16 @@ impl ReferenceCopy {
             content: content.try_clone().unwrap(),
             places: Vec::new(),
             unsteady: BTreeMap::new(),
+            owners: BTreeMap::new(),
         };
         let windows = copy.windows().map(|range| copy.used_part(volume, range));
         copy.places = windows.map(|it| append(&mut content, &it?)).collect();
         copy
+    }
+
+    /// Finds out which files these units belong to, while the snapshot exists.
+    pub fn ask_owners(&mut self, volume: &impl RawVolume, units: &[u64]) {
+        self.owners.extend(volume.owners(units));
     }
 
     /// Reads the snapshot once more, right before it is released. The only used clusters that
@@ -135,13 +145,10 @@ impl ReferenceCopy {
             .partition(|(unit, _)| volume.is_kept(*unit));
         println!("{} units changed in the snapshot", changed.len());
         let units: Vec<_> = changed.keys().copied().collect();
-        let owners: BTreeMap<_, _> = volume.owners(&units).into_iter().collect();
-        let is_shadow_storage = |unit: &u64| {
-            let owner = owners.get(unit).map(|owner| owner.to_ascii_lowercase());
-            owner.is_some_and(|owner| owner.contains(SHADOW_STORAGE))
-        };
-        let wrong: Vec<_> = units.iter().filter(|it| !is_shadow_storage(it)).collect();
-        let named = wrong.iter().take(NAMED).map(|&it| (it, owners.get(it)));
+        self.ask_owners(volume, &units);
+        let wrong = units.into_iter().filter(|&it| !self.is_shadow_storage(it));
+        let wrong: Vec<_> = wrong.collect();
+        let named = wrong.iter().take(NAMED).map(|&it| (it, self.owner(it)));
         let named: Vec<_> = named.collect();
         assert!(
             wrong.is_empty(),
@@ -164,6 +171,17 @@ impl ReferenceCopy {
     /// Whether the snapshot itself did not keep the content of the unit.
     pub fn is_unsteady(&self, unit: u64) -> bool {
         self.unsteady.contains_key(&unit)
+    }
+
+    /// Only known for the units that Windows was asked about.
+    pub fn owner(&self, unit: u64) -> Option<&str> {
+        self.owners.get(&unit).map(String::as_str)
+    }
+
+    /// Whether Windows said that a file of its shadow storage has the unit. What a snapshot returns
+    /// for it can be another thing each time.
+    pub fn is_shadow_storage(&self, unit: u64) -> bool {
+        self.owner(unit).is_some_and(is_shadow_storage)
     }
 
     pub fn unsteady_units(&self) -> usize {
@@ -323,6 +341,13 @@ fn append(content: &mut File, window: &[u8]) -> Option<u64> {
     let start = content.stream_position().unwrap();
     content.write_all(window).unwrap();
     Some(start)
+}
+
+/// `owner` is a path as [`RawVolume::owners`] gives it.
+pub fn is_shadow_storage(owner: &str) -> bool {
+    let owner = owner.to_ascii_lowercase();
+    let name = owner.strip_prefix(SHADOW_STORAGE_FOLDER);
+    name.is_some_and(|name| name.contains(SHADOW_STORAGE_ID))
 }
 
 pub fn is_set(bitmap: &[u8], index: u64) -> bool {

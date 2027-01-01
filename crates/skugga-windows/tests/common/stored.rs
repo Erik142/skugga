@@ -8,7 +8,7 @@ use skugga_format::region_map::{Chunk, RegionMap};
 use skugga_repo::Repository;
 use skugga_repo::reader::BlobReader;
 
-use super::compare::{Difference, differences};
+use super::compare::{Comparison, Difference, compare_all};
 use super::device::Device;
 use super::evidence::{distance, likeness, lines};
 use super::reader::Reference;
@@ -34,7 +34,8 @@ pub fn expect_equal(repository: &Repository, stream: &Stream, reference: &Refere
     assert!(found.is_empty(), "{} differences: {named:?}", found.len());
 }
 
-/// Also prints everything that is known about units with another content.
+/// Also prints how many units of shadow storage were skipped, and everything that is known about
+/// other units with another content.
 pub fn find_differences(
     repository: &Repository,
     stream: &Stream,
@@ -48,7 +49,12 @@ pub fn find_differences(
         shape.cluster_size
     );
     let stored = Stored::read(repository, stream);
-    let found = differences(copy, &stored.used, stored.contents());
+    let Comparison {
+        differences: found,
+        skipped,
+    } = compare_all(copy, &stored.used, stored.contents());
+    let path = &reference.path;
+    println!("{path}: {skipped} clusters of shadow storage have other content, skipped");
     let units = found.iter().filter_map(|difference| match difference {
         Difference::Content(unit) => Some(*unit),
         Difference::Missing(_) | Difference::Surplus(_) => None,
@@ -139,12 +145,11 @@ fn explain(reference: &Reference, units: &BTreeMap<u64, Vec<u8>>) {
             ("the live volume now", &now),
         ];
         let origin = distance(unit, origins.get(stored).copied());
-        let owner = reference.owners.get(&unit);
         let text = format!(
             "{returned}; stored {}; same content in {origin}; expected {}; of {}",
             likeness(stored, &known),
             likeness(&copy.first(unit), &known),
-            owner.map_or("no known file", String::as_str),
+            copy.owner(unit).unwrap_or("no known file"),
         );
         (unit, text)
     };

@@ -1,6 +1,6 @@
 //! Backs up one disk again and again, to find out when a backup does not equal its snapshots. That
-//! happened once on a runner. The disk is an image of the harness, which refuses every computer
-//! other than a hosted runner.
+//! happened once on a runner. The content of shadow storage is skipped, as in every comparison. The
+//! disk is an image of the harness, which refuses every computer other than a hosted runner.
 #![cfg(windows)]
 
 #[allow(dead_code, reason = "shared with other tests")]

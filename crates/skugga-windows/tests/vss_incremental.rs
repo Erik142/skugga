@@ -7,15 +7,14 @@ mod common;
 
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use common::compare::{ChangedChunks, changed_chunks};
 use common::fixtures::{Fixture, random};
 use common::folder::Folder;
 use common::reader::Reference;
-use common::reference::ReferenceCopy;
 use common::run::{back_up_with_references, new_repository};
 use common::stored::{expect_equal, volumes};
 use common::vhdx::disks::Disk;
@@ -24,36 +23,6 @@ use skugga_engine::report::Report;
 use skugga_repo::Repository;
 
 const MIB: usize = 1 << 20;
-
-/// The chunks of two reference copies.
-struct Changed {
-    /// Those that differ. A second backup may store these.
-    differing: u64,
-    /// Those that are equal, but have a unit of shadow storage that Windows wrote to while a
-    /// snapshot existed. They are only printed, because they could explain a further blob: what the
-    /// backup read there is not known.
-    unsteady: u64,
-}
-
-fn compare(first: &ReferenceCopy, second: &ReferenceCopy, chunk_size: u32) -> Changed {
-    assert_eq!(first.shape(), second.shape());
-    let len = first.shape().len;
-    let starts = (0..len).step_by(chunk_size as usize);
-    let chunks = starts.map(|start| start..len.min(start + u64::from(chunk_size)));
-    let differs = |chunk: &Range<u64>| {
-        let bytes = usize::try_from(chunk.end - chunk.start).unwrap();
-        first.read(chunk.start, bytes) != second.read(chunk.start, bytes)
-    };
-    let (differing, equal): (Vec<_>, Vec<_>) = chunks.partition(differs);
-    let is_unsteady = |chunk: &&Range<u64>| {
-        let mut units = first.units_of(chunk);
-        units.any(|unit| first.is_unsteady(unit) || second.is_unsteady(unit))
-    };
-    Changed {
-        differing: differing.len() as u64,
-        unsteady: equal.iter().filter(is_unsteady).count() as u64,
-    }
-}
 
 /// A disk with one volume, and its backups.
 struct Backups<'a> {
@@ -99,7 +68,7 @@ impl<'a> Backups<'a> {
     }
 
     /// Backs up, lets `meanwhile` run, and backs up again. Returns the report of the second backup.
-    /// Panics if that stored more than what changed, or if one of both has another content than its
+    /// Panics if that stored more than what changed and what has shadow storage, or if one of both has another content than its
     /// snapshot.
     fn run_twice(&self, meanwhile: impl FnOnce(&Path)) -> Report {
         let first = self.back_up("first");
@@ -107,13 +76,13 @@ impl<'a> Backups<'a> {
         let second = self.back_up("second");
         let chunk_size = self.repository.chunk_size();
         let new = second.0.new_chunks;
-        let Changed {
+        let ChangedChunks {
             differing,
-            unsteady,
-        } = compare(&first.1.copy, &second.1.copy, chunk_size);
+            shadow_storage,
+        } = changed_chunks(&first.1.copy, &second.1.copy, chunk_size);
         println!("{differing} chunks of {chunk_size} bytes differ, {new} new data blobs");
-        println!("{unsteady} equal chunks have shadow storage that changed");
-        assert!(new <= differing);
+        println!("{shadow_storage} equal chunks have shadow storage and count as differing");
+        assert!(new <= differing + shadow_storage);
         assert!(second.0.reused_chunks > 0);
         self.expect_content(&first);
         self.expect_content(&second);
