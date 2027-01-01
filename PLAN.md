@@ -3155,7 +3155,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: RUNNER at P4
 - Gate: runner [R]
 
-#### T-119 — CLI: `restore <backup> --disk <number>`          [ ] todo
+#### T-119 — CLI: `restore <backup> --disk <number>`          [x] done
 - Type: slice
 - Requirements: FR-16, FR-17, FR-18, BR-03, inputs and exit codes
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -3246,6 +3246,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: CI run 53189810082 green, AC-17 passes; Windows test 2/5 took 9.6 min (existing maintenance_memory 377 s), so the Windows test matrix gets a sixth shard. T-115 built; AC-21 runner pending.
 - 2027-01-01: CI run 53192665161 green (P3): AC-21 passes; Windows test shards now at most 6.8 min, restore-disk at most 7.9 min.
 - 2027-01-01: T-116 to T-118 done. CI run 53199338472 green (P4): AC-03, AC-06, AC-11 (3 unchanged, 13 incomplete, 4 complete of 20 kills), AC-12, AC-13, AC-19, AC-22. AC-06 and AC-19 compare the whole disk with a FAT32 volume on it, because NTFS writes its log on every mount; Q-Z did not arise.
+- 2027-01-01 T-119 done: CLI merged, main (#14) merged in; local fmt, clippy (host and Windows), actionlint and tests green. AC-18 waits for CI (P5).
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
