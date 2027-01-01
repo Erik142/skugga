@@ -167,6 +167,7 @@ pub(crate) fn show(progress: &Progress, shown: &Cell<Option<(Phase, u128)>>) {
         Phase::Store => format!("{reached}, {new_bytes} new bytes"),
         Phase::Check => format!("checking {reached}"),
         Phase::Write => format!("writing {reached}"),
+        Phase::ReadBack => format!("reading back {reached}"),
     };
     // Progress that cannot be shown must not stop the operation.
     let _ = writeln!(io::stderr(), "progress: {line}");

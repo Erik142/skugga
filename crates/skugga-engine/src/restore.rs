@@ -4,6 +4,7 @@ mod disk;
 mod found;
 mod partitions;
 mod plan;
+mod read_back;
 
 use std::time::Instant;
 
@@ -43,9 +44,10 @@ const MAPS_PER_WINDOW: usize = 16;
 /// Before the target is modified, the whole backup is checked, except for the content of its data
 /// blobs. Each of those is checked before it is written.
 ///
-/// The partition tables are written last, after everything else was flushed. Success means that
-/// they were flushed too. After [`Error::IncompleteTarget`] the target is not usable; after any
-/// other error it is as it was. Once the first table is being written, a cancel has no effect.
+/// The partition tables are written last, after everything else was flushed, and read back if the
+/// target asks for it. Success means that the tables were flushed too. After
+/// [`Error::IncompleteTarget`] the target is not usable; after any other error it is as it was. Once
+/// the first table is being written, a cancel has no effect.
 pub fn restore(
     repository: &Repository,
     backup: &ObjectId,
@@ -87,7 +89,7 @@ impl<'a> Opened<'a> {
         control: &Control<'_>,
     ) -> Result<RestoreReport, Error> {
         let content = self.manifest.content();
-        let progress = self.check(control)?;
+        let mut progress = self.check(control)?;
         if let Some(directory) = self.repository.directory() {
             target.expect_outside(directory)?;
         }
@@ -97,13 +99,14 @@ impl<'a> Opened<'a> {
             Error::IncompleteTarget { .. } => error,
             _ => target.release(error),
         })?;
+        progress.start_phase(Phase::Write);
         let mut restore = Restore {
             blobs: &self.blobs,
             manifest: &self.manifest,
             chunk_size: self.chunk_size(),
             target,
             cancel: control.cancel,
-            progress: progress.next_phase(Phase::Write),
+            progress,
             written_bytes: 0,
             unwritten_chunks: 0,
         };
@@ -112,6 +115,7 @@ impl<'a> Opened<'a> {
             written_bytes: restore.written_bytes,
             unstored: unstored(content),
             unreadable: unreadable(content),
+            read_back: false,
             duration: self.started.elapsed(),
         })
     }
@@ -234,6 +238,9 @@ impl Restore<'_> {
             .map_err(Error::target(TargetOp::Flush))?;
         self.progress.report();
         expect_not_cancelled(self.cancel)?;
+        if let Some(erased) = self.target.erased_to_read_back() {
+            self.read_back(&erased)?;
+        }
         let [backup, primary] = tables;
         self.write(backup.offset, &backup.bytes)?;
         // Otherwise a power failure could keep the primary table and lose this one.
@@ -267,7 +274,7 @@ impl Restore<'_> {
 
     fn plan_region(&self, region: &Region<'_>, window: &mut Window) -> Result<(), Error> {
         let map = region.parse_map(&self.blobs.read_blob(region.map_id)?)?;
-        let mut offset = region.stream.first_lba * self.sector_size() + region.start();
+        let mut offset = self.start_of(region);
         for (chunk, len) in region.chunks(&map) {
             let place = Place { offset, len };
             match chunk {
@@ -288,6 +295,11 @@ impl Restore<'_> {
             entry: copy.entry,
             needed_for: place,
         })
+    }
+
+    /// Where a region is on the disk, in bytes from its start.
+    fn start_of(&self, region: &Region<'_>) -> u64 {
+        region.stream.first_lba * self.sector_size() + region.start()
     }
 
     fn sector_size(&self) -> u64 {

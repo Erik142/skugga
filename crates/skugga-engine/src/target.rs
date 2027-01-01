@@ -1,6 +1,7 @@
 //! Where a restore writes.
 
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::Error;
@@ -45,4 +46,16 @@ pub trait BlockTarget {
     /// Returns when everything written so far would survive a power failure. Fails if others were
     /// seen to change the target.
     fn flush(&mut self) -> io::Result<()>;
+
+    /// If what is written is to be read back before the partition tables are written: the ranges
+    /// that [`Self::prepare`] filled with zeros. `None` if that is not asked for.
+    fn erased_to_read_back(&self) -> Option<Vec<Range<u64>>> {
+        None
+    }
+
+    /// Fills `buf` with what the target holds from `offset`, as stored and not as cached. Called
+    /// only if [`Self::erased_to_read_back`] returns ranges.
+    fn read_back(&self, _offset: u64, _buf: &mut [u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }

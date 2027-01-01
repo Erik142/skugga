@@ -209,21 +209,19 @@ fn unsuitable_disk_is_never_changed() {
     );
 }
 
-/// What is not built yet or not asked for is refused instead of ignored.
+/// Asking to read back is not a consent to overwrite.
 #[test]
-fn missing_consent_and_reading_back_are_refused() {
+fn missing_consent_is_refused() {
     let stored = Stored::new(SECTOR);
-    for (overwrite, read_back) in [(false, false), (true, true)] {
+    for read_back in [false, true] {
         let mut disk = stored.disk(SECTOR);
 
-        let result = stored.restore_with(&mut disk, overwrite, read_back);
+        let result = stored.restore_with(&mut disk, false, read_back);
 
-        let is_expected = match &result {
-            Err(Error::InvalidArgument { .. }) => !overwrite,
-            Err(Error::Unsupported { .. }) => read_back,
-            _ => false,
-        };
-        assert!(is_expected, "{result:?}");
+        assert!(
+            matches!(result, Err(Error::InvalidArgument { .. })),
+            "{result:?}"
+        );
         assert_eq!(disk.events, []);
     }
 }
