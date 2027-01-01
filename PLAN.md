@@ -2897,3 +2897,354 @@ Push points (Q-L):
 - 2027-01-01: final QA: 25 criteria pass, AC-06/22/26/27 pending a VM, AC-20 half built, AC-31's snapshot half read nothing (fixed, aa8b4a4). Run 53136098668 green on aa8b4a4, longest job 451 s. Run 53133987548 failed only on `tombstone_of_a_pack_behind_a_link_stays`, an older test, fixed in a session of its own. Open: AC-20 delete-by-id (T-102), pull request and merge.
 - 2027-01-01: the user approved a delete-by-id call for the harness (7bc3005, test-only cargo feature). Security review: no finding above low. Run 53146858765 green, longest job 420 s; both halves of AC-20 pass. T-102 done. Lows listed, not fixed: release guard relies on `debug_assertions`; the source search does not check the two feature gates; `vss_delete_snapshot` is `pub` without its own runner check. BR-07 of write-guard.md does not list the new search rule. Open: pull request and merge.
 - 2027-01-01: at the user's wish, `vss_repeated.rs` (a diagnostic without a criterion) removed and the snapshot tests cut from 16 shards to 5.
+
+## Plan: Restore a backup to a guarded disk          spec: reqs/disk-restore.md   planned: 2027-01-01   status: planned
+
+Milestone 3, part 4 of 5. Design: [architecture](docs/architecture.md) sections 2 to 6, 9. Branch `feature/restore-to-disk` (from main `e08b910`). Engineers: `implementer`, `security-auditor`, `docs-writer`. Task ids continue.
+
+### Approvals needed (nothing below is added or pushed without the user's yes)
+| Id | Approval | Needed by |
+|---|---|---|
+| Q-R | `windows-sys` 0.61.2 in `skugga-os`: one further feature, `Win32_System_Threading` (`CreateMutexW`, the disk-in-use lock of FR-21). `Win32_Security` is enabled already. Everything else needs no new feature: the offline attribute and `IOCTL_DISK_UPDATE_PROPERTIES` are in `Win32_System_Ioctl`, flushing is `File::sync_all`, and unbuffered access is a flag through `std` | T-108 |
+| - | No new crate, no new dependency, no new edge between crates | - |
+| Q-S | CI change: a further Windows job matrix `restore-disk` (more runner minutes) | T-110 |
+| Q-T | Commits per task; pushes of `feature/restore-to-disk` (`git push -u origin feature/restore-to-disk`) at P1 to P6 with fix pushes; runs by `gh workflow run build --ref feature/restore-to-disk`. Pull request and merge are asked separately | P1 |
+
+### Questions for the user (the default holds until answered)
+Items marked **SPEC** change a spec file; **CHECK** would loosen or widen a check.
+- Q-U **SPEC CHECK** (before T-111): AC-01 needs the exception of vss-backup AC-01, but its text in disk-restore.md does not have it. Default: the test skips the content of shadow storage clusters, and only of these, if Windows names such a file as their owner (same code as vss-backup), and prints the count. The same words should go into disk-restore.md AC-01 (`requirements-engineer`).
+- Q-V **SPEC** (before T-121): "Required document changes" includes `reqs/image-restore.md`. Default: T-121 changes that one bullet and nothing else in `reqs/`.
+- Q-R (before T-108): feature as above, or a lock file in `%ProgramData%\skugga` instead? Default: the feature. A lock file would be a second module that writes a file outside the repository, against image-restore NFR-02.
+- Q-W **CHECK** (before T-108): the source search lists `offline.rs` as the file that "takes a disk offline, changes nothing else". It gets bringing online and rereading the partition table. Default: yes. The purpose text is widened, and the search newly reports `bring_online` in every other file (stricter).
+- Q-X (before T-119): the closing message says how to bring the disk online by naming Disk Management only. Default: yes. Naming `diskpart` or `Set-Disk` would need an exception in the source search.
+- Q-Y (before T-111): may a restore test shrink volume V2 if a test takes more than 4 minutes? Default: yes; no spec gives its size. Raising the 5-minute test limit or the 10-minute job limit instead would be **CHECK** and is asked first.
+- Q-Z **CHECK** (only if it happens): AC-06 and AC-19 want unchanged content on a disk with a mounted volume, which Windows may write to by itself. Default: flush the volume, wait until two reads are equal, then compare the whole disk. Anything narrower is asked first.
+
+### Spec ambiguities and contradictions (reqs/ unchanged)
+- S41 AC-01 and the shadow storage files: Q-U.
+- S42 FR-21 "within 1 s": a decision of the guard may take 5 s. The lock is therefore taken at the start of `authorize`, slightly before "authorised". It is a named object, not the disk, so write-guard FR-07 holds.
+- S43 The order of architecture section 4 puts the checks of the backup before the checks of the target. FR-21 needs the target first: authorise, sizes, overwrite, then the backup. All of it is phase 1.
+- S44 FR-06 and FR-07 want texts with values in `InvalidArgument`, whose `detail` is `&'static str`. It becomes `Cow<'static, str>`.
+- S45 "`GuardRefused`": the engine gets a variant `GuardRefused{disk, reason}` with the reason as text, without a dependency on the guard. Exit code 1. Architecture section 6 is to list it.
+- S46 "If that fails, the message says that the disk is offline": variant `LeftOffline{source}` with the exit code of its cause. A disk whose identity changed is not brought online either, and gets this message.
+- S47 FR-18: the CLI has no handler for Ctrl-C (as image-restore). Ctrl-C is a kill; the engine accepts a cancel.
+- S48 AC-13 "no other disk was written": shown by a second VHDX whose whole content is compared, and by the first and last MiB and the attributes of all other disks (as write-guard AC-06).
+- S49 "Bytes written" for a disk counts data, zeros, cleared areas of FR-20 and both tables, not the erasure of the table areas.
+- S50 FR-15 "all written content": data, zeros, cleared areas, and the table areas outside stored partitions. The tables come after.
+- S51 AC-09 does not name FR-20; the clearing belongs to "content".
+- S52 "Source detached" (AC-02) and "a backup made of this disk" (AC-18) differ on purpose: Windows changes the identity of a duplicate.
+
+### Assumptions / open risks
+- A71 **[U]** until T-110 shows it: unbuffered access and `sync_all` work on the authorised disk handle; Windows shows the restored table after the disk is brought online (else the adapter asks it to reread the table after the last flush); writes to a VHDX that was detached during a restore fail and hit no other disk (write-guard risk).
+- A72 **[U]** until T-111 shows it: `chkdsk` without repair ends with 0 on a restored snapshot. This is the largest risk of the feature, so it is tried right after the skeleton. If it does not, stop and ask: AC-02 is not adjusted.
+- A73 **[U]** AC-01 writes 13 GiB to fill the target, about 11 GiB to restore and reads both back. Estimated 4 min against a limit of 5, and the runner needs about 30 GiB free. T-110 measures the speed; see Q-Y.
+- A74 Only AC-01, AC-02, AC-03 and AC-18 need real snapshots. All other [R] tests restore a backup of a synthetic image or of a fake disk, which makes them much faster.
+- A75 Unbuffered writes in the order of the packs may be slow on a hard disk. No criterion measures it; nothing is claimed.
+- A76 A parallel session closes format rules: no task touches `crates/skugga-format/**` or `crates/skugga-repo/src/**`. Read back uses the public `Blob::new(..).id()`. Rebase on `main` before P1 and before the merge.
+- A77 Only Windows Server is tried. AC-04 and AC-05 are PENDING: no VM run. Real disks, booting and power loss are not verified (spec). A power loss during the one write of the primary table is not modelled.
+- A78 The guard and the harness change, so the security review of write-guard is repeated (T-120).
+
+### Definition of Done (all tasks)
+- Formatted, linted, builds; acceptance tests written first with exactly the names of the spec; unit tests for new logic; no skipped or weakened tests; no new warnings; functions at most 40 lines, files at most 400; no dependency, feature or tool without the user's yes; no secrets. No task touches `reqs/**` (except Q-V) or the files of A76.
+- **Hard safety**: nothing writes to a physical disk (the runner's disks count as physical). Disks are written only through `AuthorisedDisk`, changed only through the harness, and only VHDX files that the test created. No test names a disk by a number (NFR-03). Every [R] test refuses to run off a hosted runner. No [R] test and no `skugga restore --disk` is run on the Mac or on a machine of the user.
+- A new file that the source search finds is listed with its purpose in the same task.
+- **GATE** (every task, Mac): `cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+- **CROSS** (code under `cfg(windows)` of `skugga-os` or `skugga-guard`): `cargo clippy --locked --target x86_64-pc-windows-gnu -p skugga-os -p skugga-guard --all-targets -- -D warnings`. `skugga-windows` and the Windows parts of the CLI cannot be linted on the Mac (no mingw); errors there show only in CI.
+- **RUNNER** (every [R] criterion): the run is green, each named test is in its log with `ok`, and every job took under 10 minutes. A test that is not in the log is a failure. Until then the task is `built, runner pending`, never `done`.
+- [VM] items are PENDING / NOT VERIFIED.
+
+### CI sharding
+- New [R] tests of this feature are in binaries named `restore_disk_*` (portable tests are named `disk_restore_*` and stay in the `test` job). The [R] additions to `crates/skugga-guard/tests/writes.rs` stay in the `test` job.
+- `.github/workflows/ci.yml`: new job `restore-disk` on `windows-latest`, `-E 'binary(#restore_disk_*)' --partition slice:n/N`, `save-if: false`, temporary files on the work drive, limit 10 min. The `test` job changes to `-E 'not (binary(#vss_*) + binary(#restore_disk_*))'`. The `vss` job is unchanged.
+- `.config/nextest.toml`: override `binary(#restore_disk_*)` in test group `vhdx`, `success-output = "immediate"`.
+- `N` must not be larger than the number of tests (an empty shard fails): 1 at P1, 3 at P2, 5 from P4, then tuned from the log. Estimated 20 to 25 min of tests in all **[U]**. `slice` splits by count, so AC-01 to AC-03 must be checked to not share a shard that passes 8 min.
+
+### Execution order
+Walking skeleton: T-107 (portable, fake disk) and T-110 (first restore on a VHDX of the runner).
+Parallel groups: G1 {T-107, T-108, T-109} (engine and CLI failure mapping; guard and os; harness), one worktree each. G2 {T-111, T-112} (test files of `skugga-windows`; engine). G3 {T-116, T-117, T-118} (separate test files only; product fixes go back to the owning task, one at a time).
+Everything else one after another: T-110, then G2, T-113, T-114, T-115, G3, T-119, T-120, T-121.
+Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-119 -> T-120 -> T-121.
+
+| Push point | Content | Proves |
+|---|---|---|
+| P1 | T-107 to T-110 | new job, unbuffered writes to an offline VHDX, A71, throughput |
+| P2 | T-111, T-112 | restored snapshot equals and passes `chkdsk` (A72), overwrite rules |
+| P3 | T-113, T-114, T-115 | read back, cleared partitions |
+| P4 | T-116, T-117, T-118 | failures, detach, kill, two processes, moments; job times |
+| P5 | T-119 | CLI |
+| P6 | fixes of T-120, T-121, then pull request and merge (asked separately) | review, documents |
+
+### Tasks
+
+#### T-107 — Engine skeleton: restore a backup to a fake disk, in the required phases          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-08, FR-10, FR-11, NFR-02, BR-01, BR-02, BR-05
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — the public trait and the order of destructive writes
+- Depends on: none
+- Files owned: `crates/skugga-engine/**` (`target.rs`, new `target_disk.rs`, `restore.rs`, `restore/**`, `error.rs`, `report.rs`, construction sites of `InvalidArgument`), `crates/skugga-cli/src/{failure.rs,failure/tests.rs}`     Must not touch: `skugga-format/**`, `skugga-repo/src/**`, `skugga-guard/**`, `skugga-os/**`
+- Context: a trait `TargetDisk` (describe, was online, `take_offline`, `bring_online`, `read_at`, `write_at`, `flush`) and an adapter that is a `BlockTarget` and holds the phases. Checks and content are the code of the restore to a file (NFR-02); a file target behaves as before. New entry `restore_to_disk` with options (overwrite, read back) and a notice to the caller; it gets the function that authorises the disk. Names: S44 to S46; `TargetOp` gains `TakeOffline`, `Erase`, `ReadBack{offset}`.
+- Acceptance criteria:
+  - [ ] AC-07 `unsuitable_disk_is_never_changed` [P]: a guard refusal, one sector larger, one smaller, another sector size, each with overwriting: `GuardRefused` or `InvalidArgument` naming both values, no recorded change.
+  - [ ] AC-15 `corrupt_chunk_is_not_written_to_disk` [P]: one changed byte: `Corrupt` names the pack, inside `IncompleteTarget`, and no recorded write has the chunk.
+  - [ ] [P] `disk_restore_writes_the_disk_of_the_backup`: offline; zeros to sectors 0 and 1 in the first write; zeros to the rest of the first and last MiB; flush; content, zeros for zero chunks; flush; backup table; flush; primary table; flush. The disk equals the source on all used units and both tables.
+  - [ ] [P] Lock check and cancel sit between going offline and the first write (the trait has the hook), and a refusal at the first write counts as before it.
+  - [ ] All existing restore tests pass unchanged.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_skeleton`
+- Gate: host [P]
+
+#### T-108 — Guard and os: read, flush, bring online, one user at a time          [ ] todo
+- Type: enabling (for T-110, T-114, T-116, T-117)
+- Requirements: FR-05, FR-09, FR-12, FR-15, FR-21; write-guard FR-05, FR-06, FR-08
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — `unsafe` calls and the only code that writes disks
+- Depends on: Q-R, Q-W
+- Files owned: `crates/skugga-guard/src/**`, `crates/skugga-os/{Cargo.toml,src/**}`, `crates/skugga-guard/tests/{writes.rs,common/disk.rs,source_search.rs,source_search/rules.rs}`     Must not touch: `source_search/allowed.rs` (T-109), `skugga-engine/**`
+- Context: `AuthorisedDisk` gets `read_at`, `flush`, `bring_online`, whether it was online, and the model. The handle for writing is unbuffered; `OpenDisk` aligns the buffers itself, so callers only need whole sectors. The disk-in-use lock is a named mutex `Global\skugga-disk-<n>`, whose existence is the lock, held by the `AuthorisedDisk`.
+- Acceptance criteria:
+  - [ ] [P] A second `authorize` of a disk in use returns `InvalidArgument` without examining or opening it; the lock is free after drop and after every failure of `authorize`; `check` takes none; a lock that cannot be taken for any other reason refuses.
+  - [ ] [P] `bring_online` refuses a changed identity, and refuses once any write was attempted (FR-09).
+  - [ ] [P] Aligned reads and writes never touch a sector outside the range.
+  - [ ] [P] The source search reports `bring_online` in a file that may not name it; the offline request changes only the offline flag in both directions.
+  - [ ] [R] `authorised_disk_reads_back_what_it_wrote` and `authorised_disk_can_return_online`: attributes and all other sectors as expected. Existing guard tests pass unchanged.
+- Verification: GATE; CROSS; `cargo test --locked -p skugga-guard`; RUNNER at P1
+- Gate: host [P], runner [R]
+
+#### T-109 — Harness: bring online, check a volume, ask about partitions          [ ] todo
+- Type: enabling (for T-110, T-111, T-116, T-118, T-119)
+- Requirements: write-guard FR-15, BR-06, BR-07; for AC-02, AC-03, AC-12, AC-21
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D2 — new kinds of change in the existing checked path
+- Depends on: none
+- Files owned: `crates/skugga-repo/tests/common/{vhdx.rs,vhdx/**,queries.rs,programs.rs,windows_disks.rs}`, `crates/skugga-repo/tests/{harness_changes.rs,harness_changes/**,vhdx_harness/**}`, `crates/skugga-guard/tests/source_search/allowed.rs`     Must not touch: product code
+- Context: new changes on a VHDX of the test: online, offline, `chkdsk` without repair on a volume by GUID path, and partitions of given sizes. New fixed queries: offline state, volumes on a disk, file system of each partition. `programs.rs` is over 400 lines: new scripts go into a new file.
+- Acceptance criteria:
+  - [ ] [P] Each new change is refused for a disk that the check refuses, and no program is started (fake machine).
+  - [ ] [R] `harness_changes_only_its_own_disks` covers every new kind.
+  - [ ] `source_search_finds_violations` passes; `chkdsk` is started only by the one module.
+- Verification: GATE; `cargo test --locked -p skugga-repo --test harness_changes`; RUNNER at P1
+- Gate: host [P], runner [R]
+
+#### T-110 — Windows target and the first restore on a VHDX          [ ] todo
+- Type: skeleton
+- Requirements: FR-01, FR-05, FR-08, FR-09; CI
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — first real writes, new CI job, unknown behaviour of Windows
+- Depends on: T-107, T-108, T-109
+- Files owned: `crates/skugga-windows/src/{lib.rs,disk.rs,target.rs}`, `crates/skugga-windows/tests/{restore_disk_skeleton.rs,common/mod.rs,common/synthetic.rs,common/restoring.rs}`, `.github/workflows/ci.yml`, `.config/nextest.toml`
+- Context: `WindowsTarget` is the `TargetDisk` over `AuthorisedDisk`, with `Operation::restore` from the path and id of the repository. Time box for the probes of A71: one push and one fix push, then report the findings and ask.
+- Acceptance criteria:
+  - [ ] [R] `restore_writes_a_virtual_disk`: a backup of a synthetic 64 MiB image is restored to a 64 MiB VHDX; tables and used units equal the image; the disk is offline; brought online by the harness, Windows lists the partitions of the image.
+  - [ ] [R] The test prints: speed of filling and restoring 2 GiB, and the result of a write after detaching during a restore.
+  - [ ] The job `restore-disk` runs the test, and no other job does.
+- Verification: GATE; RUNNER at P1; the findings are written into the status log
+- Gate: runner [R]    Risk/notes: decides A71 and A73; Q-Y.
+
+#### T-111 — A restored snapshot equals the reference and Windows accepts it          [ ] todo
+- Type: slice
+- Requirements: FR-01, FR-03, BR-04
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G2
+- Difficulty: D3 — the comparison decides whether data is lost, and A72 is open
+- Depends on: T-110; Q-U
+- Files owned: `crates/skugga-windows/tests/{restore_disk_content.rs,restore_disk_windows.rs,common/compare_disk.rs}`
+- Context: the comparison tool reads the target raw and compares it with the reference copy, without code of the restore. Fixtures, reference reader and exception as in vss-backup AC-01.
+- Acceptance criteria:
+  - [ ] AC-01 `restored_disk_equals_the_snapshot` [R]: target of the same size filled with 0xFF, backups of V1 to V3: every used cluster equals the reference (except shadow storage, count printed), both tables equal those of the backup, before the target is online.
+  - [ ] AC-02 `windows_accepts_the_restored_volume` [R]: source detached, target online: each volume mounts, all file hashes equal those of the snapshot, `chkdsk` without repair ends with 0.
+- Verification: RUNNER at P2
+- Gate: runner [R]    Risk/notes: AC-04 [VM] stays PENDING.
+
+#### T-112 — Every disk needs `--overwrite`, and the target is described first          [ ] todo
+- Type: slice
+- Requirements: FR-07, FR-16 (engine), input `--overwrite`
+- Agent: implementer    Priority: P0    Size: S    Parallel group: G2
+- Difficulty: D3 — parses untrusted content of a disk
+- Depends on: T-110
+- Files owned: `crates/skugga-engine/src/{restore.rs,restore/**}`, `tests/disk_restore_found.rs`, `crates/skugga-windows/tests/restore_disk_overwrite.rs`
+- Context: a portable classification of what is on the target (GPT with partitions, MBR, damaged GPT, no table) with the existing parser, without changing a parser rule. The notice has number, model, serial number, size, partitions and whether the disk GUID is that of the backup.
+- Acceptance criteria:
+  - [ ] AC-08 `every_disk_needs_overwrite` [R]: GPT, MBR, damaged GPT, file system in sector 0, zero but one sector, only zeros: without the flag refused, unchanged and as online as before; with it each restore succeeds.
+  - [ ] [P] `target_is_described_before_it_is_taken_offline`, with the message of the refusal for each case; any content of the first and last sectors gives a description and no panic (proptest).
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_found`; RUNNER at P2
+- Gate: host [P], runner [R]
+
+#### T-113 — Failure, cancel and interruption in every phase          [ ] todo
+- Type: slice
+- Requirements: FR-12, FR-13, FR-14, FR-19, BR-01, BR-05, FR-18
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — a state machine that must never leave a disk that looks complete
+- Depends on: T-112
+- Files owned: `crates/skugga-engine/src/{target_disk.rs,restore.rs,restore/**}`, `tests/{disk_restore_interrupted,disk_restore_cancel}.rs`, `tests/support/fake_target_disk.rs`
+- Context: the fake disk keeps unflushed writes apart, so that they can be lost.
+- Acceptance criteria:
+  - [ ] AC-10 `interrupted_disk_never_looks_complete` [P]: every n from 0 to N, with and without loss; the state is that of the table of phases (or unchanged if the first write was lost), and a repeated restore succeeds.
+  - [ ] AC-14 `cancelled_disk_restore_is_incomplete` [P]: 20 random moments of phase 3: `Cancelled` inside `IncompleteTarget`, no valid primary table.
+  - [ ] AC-20 `cancel_has_no_effect_on_the_tables` [P]: cancel after the first write of phase 4: success.
+  - [ ] [P] Going offline fails: `Target`, nothing written, online. Returning online fails: the message says that the disk is offline. A disk that was offline stays offline. Prune is deleting: `Locked`.
+  - [ ] [P] A write or flush error in phase 3 or 4 is `IncompleteTarget` with `Target` and the offset of a write.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_interrupted`; `--test disk_restore_cancel`
+- Gate: host [P]
+
+#### T-114 — Read back before the tables; memory bound          [ ] todo
+- Type: slice
+- Requirements: FR-15, NFR-01, input `--read-back`
+- Agent: implementer    Priority: P1    Size: M    Parallel group: -
+- Difficulty: D2 — walks the same maps again
+- Depends on: T-113
+- Files owned: `crates/skugga-engine/src/{progress.rs,report.rs,restore.rs,restore/**}`, `tests/{disk_restore_read_back,disk_restore_memory}.rs`, `crates/skugga-cli/src/commands.rs` (text of the new phase), `crates/skugga-windows/tests/restore_disk_read_back.rs`
+- Context: nothing is kept per chunk: the maps are walked again and each range is compared with its id or with zero. Progress and cancel as in phase 3.
+- Acceptance criteria:
+  - [ ] AC-09 `operations_have_the_required_order` [P]: the complete order of the spec.
+  - [ ] AC-16 `read_back_finds_a_difference` [P]: one changed byte, in data, zeros and table area: `Target` with the offset, no table written, `IncompleteTarget`.
+  - [ ] AC-17 `read_back_succeeds_on_a_disk` [R]: success, and the report says that it was read back.
+  - [ ] [P] `disk_restore_memory_is_bounded`: at most 512 MiB plus 64 bytes per indexed blob, with the counting allocator, with and without reading back.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_read_back`; `--test disk_restore_memory`; RUNNER at P3
+- Gate: host [P], runner [R]
+
+#### T-115 — Clear the ends of partitions without content          [ ] todo
+- Type: slice
+- Requirements: FR-20, BR-02, outputs of the report
+- Agent: implementer    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — computed ranges of zeros
+- Depends on: T-114
+- Files owned: `crates/skugga-engine/src/{report.rs,restore.rs,restore/**}`, `tests/disk_restore_unstored.rs`, `crates/skugga-windows/tests/restore_disk_unstored.rs`
+- Context: part of phase 3, and part of what is read back. The report gets the names of partitions without content and whether the backup records BitLocker.
+- Acceptance criteria:
+  - [ ] [P] First and last MiB, or all of a partition under 2 MiB, are zeros; the middle is not written; a file target gets nothing new.
+  - [ ] AC-21 `old_file_system_is_not_found_in_unstored_partition` [R]: an NTFS volume exactly where the backup (of a fake disk with that table) has an excluded partition: after restore and online, Windows finds no file system there.
+- Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_unstored`; RUNNER at P3
+- Gate: host [P], runner [R]
+
+#### T-116 — Failures on a real disk: damage, detach, lost lock          [ ] todo
+- Type: hardware-validation (virtual disk of the runner)
+- Requirements: FR-04, FR-08, FR-09, FR-12, FR-13
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G3
+- Difficulty: D3 — surprise removal and timing
+- Depends on: T-115
+- Files owned: `crates/skugga-windows/tests/{restore_disk_failures.rs,restore_disk_detached.rs}`
+- Acceptance criteria:
+  - [ ] AC-06 `damaged_backup_leaves_the_disk_untouched` [R]: deleted pack, damaged map, contradicting manifest, with overwriting: each its error, content unchanged, volume online (Q-Z).
+  - [ ] AC-12 `target_stays_offline_after_the_first_write` [R]: success, damaged chunk, cancel in phase 3: offline, no volume of it mounted.
+  - [ ] AC-13 `detached_target_is_reported` [R]: `IncompleteTarget` with `Target` within 60 s; no other disk written (S48).
+  - [ ] AC-19 `failure_before_the_first_write_changes_nothing` [R]: a cancel, and a lost readers lock (fault storage), between offline and the first write: plain error, content unchanged, online again.
+- Verification: RUNNER at P4
+- Gate: runner [R]
+
+#### T-117 — Killed restores and two restores at once          [ ] todo
+- Type: hardware-validation
+- Requirements: FR-13, FR-14, FR-21
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G3
+- Difficulty: D3 — processes, kills and a lock between them
+- Depends on: T-115
+- Files owned: `crates/skugga-windows/tests/restore_disk_processes.rs`
+- Acceptance criteria:
+  - [ ] AC-11 `killed_disk_restore_can_be_repeated` [R]: 20 random kills: unchanged, no valid primary table, or complete; a repeated restore with overwriting succeeds, also on a disk left offline; the states seen are printed.
+  - [ ] AC-22 `disk_in_use_by_another_restore_is_refused` [R]: a child in phase 1 and in phase 3: the second gets `InvalidArgument` within 1 s, nothing changed; the first succeeds.
+- Verification: RUNNER at P4
+- Gate: runner [R]
+
+#### T-118 — Each incremental backup restores its own moment          [ ] todo
+- Type: slice
+- Requirements: FR-01
+- Agent: implementer    Priority: P0    Size: S    Parallel group: G3
+- Difficulty: D2 — reuses the tools of T-111
+- Depends on: T-111, T-115
+- Files owned: `crates/skugga-windows/tests/restore_disk_moments.rs`
+- Acceptance criteria:
+  - [ ] AC-03 `each_incremental_backup_restores_its_own_moment` [R]: three backups with changes in between: each restore has the file hashes of its snapshot, `chkdsk` ends with 0.
+- Verification: RUNNER at P4
+- Gate: runner [R]
+
+#### T-119 — CLI: `restore <backup> --disk <number>`          [ ] todo
+- Type: slice
+- Requirements: FR-16, FR-17, FR-18, BR-03, inputs and exit codes
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — public command that destroys data
+- Depends on: T-116, T-117, T-118; Q-X
+- Files owned: `crates/skugga-cli/src/{main.rs,commands.rs,disks.rs,disks/**,restore.rs}`, `crates/skugga-cli/tests/{cli_disk_args.rs,restore_disk_cli.rs}`
+- Context: either a target path or `--disk`; `--read-back` only with `--disk`; on other systems `--disk` is `Unsupported`. The description goes to standard error before phase 2, the report and BR-03 to standard output. All text of disks and backups is escaped.
+- Acceptance criteria:
+  - [ ] [P] Both or neither of path and `--disk`, and `--read-back` with a path: exit code 2. Report and closing message for each statement of BR-03, each only if it applies, with control characters escaped.
+  - [ ] AC-18 `cli_names_the_target_and_what_to_do` [R]: a backup with a reserved partition, restored to the disk it was made of: all items of FR-16 before the first line of writing; each statement of BR-03 that applies.
+- Verification: GATE; `cargo test --locked -p skugga-cli --test cli_disk_args`; RUNNER at P5
+- Gate: host [P], runner [R]    Risk/notes: AC-05 [VM] stays PENDING.
+
+#### T-120 — Security review          [ ] todo
+- Type: security
+- Requirements: FR-05, FR-21, write-guard FR-05 to FR-08, BR-06, BR-07
+- Agent: security-auditor    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — elevated process that overwrites disks
+- Depends on: T-119
+- Files owned: none (read only); fixes go back to the owning task
+- Acceptance criteria:
+  - [ ] Reviewed: every new write and attribute call and its path to the guard, the lock (squatting, fail closed), aligned buffers, the source search changes, harness changes, parsing of the target's content, escaped output. No open critical, high or medium finding.
+- Verification: the auditor's report; re-check after fixes
+- Gate: host
+
+#### T-121 — Documents          [ ] todo
+- Type: docs
+- Requirements: "Required document changes"
+- Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D1 — the spec lists the changes
+- Depends on: T-120; Q-V
+- Files owned: `docs/{architecture,test-plan,status,command-line,usage,troubleshooting}.md`, `README.md`, one bullet of `reqs/image-restore.md`
+- Acceptance criteria:
+  - [ ] Architecture section 4: the phases; a target of another size is refused in M3; reading back before the tables; the target stays offline; partitions without content (FR-20). Section 9: the lock of a disk target; `--overwrite` for every disk. Section 6: `TargetOp` gains taking offline, erasing, reading back; the new error variants.
+  - [ ] image-restore.md: "Reading the target back" settled for disks, open for image files.
+  - [ ] Test plan: section "Milestone 3 part 4: not verified" with the table below, and the exception of shadow storage.
+  - [ ] Command line, usage, troubleshooting: `--disk`, `--read-back`, bringing online, duplicate identities.
+- Verification: GATE; CI run of P6
+- Gate: host    Risk/notes: then the final `qa-verifier` and `code-reviewer` pass over the feature.
+
+### Not verified, and not in this plan
+| Item | Environment | State |
+|---|---|---|
+| AC-04 `windows_11_accepts_the_restored_volume` | [VM] | PENDING, NOT VERIFIED (no VM run) |
+| AC-05 `restored_bitlocker_volume_is_readable` | [VM] | PENDING, NOT VERIFIED (text of the statement tested [P] only) |
+| A restored system boots; real disks; power loss while writing | - | not verified (spec) |
+| Restore points and Previous Versions on a restored volume | [VM] | NOT VERIFIED |
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-01, FR-03 | T-107, T-110, T-111, T-118 | AC-01, AC-02, AC-03, AC-04 (PENDING), AC-05 (PENDING) |
+| FR-02 | T-107 | AC-15 |
+| FR-04 | T-107, T-116 | AC-06 |
+| FR-05, FR-06 | T-107, T-108 | AC-07 |
+| FR-07 | T-112 | AC-08 |
+| FR-08, FR-09 | T-107, T-108, T-116 | AC-09, AC-12 |
+| FR-10, FR-11 | T-107, T-114 | AC-09, AC-10 |
+| FR-12, BR-05 | T-113, T-116 | AC-06, AC-19 |
+| FR-13, FR-14 | T-113, T-116, T-117 | AC-10, AC-11, AC-13, AC-14 |
+| FR-15 | T-108, T-114 | AC-09, AC-16, AC-17 |
+| FR-16, FR-17, BR-03 | T-112, T-119 | AC-18, AC-05 (PENDING) |
+| FR-18 | T-113, T-119 | AC-14, progress lines in AC-18 |
+| FR-19, BR-01 | T-113 | AC-10, AC-20 |
+| FR-20, BR-02 | T-115 | AC-21 |
+| FR-21 | T-108, T-117 | AC-22 |
+| BR-04 | T-111, T-118 | AC-01 before online, `chkdsk` in AC-02 and AC-03 |
+| NFR-01 | T-114 | `disk_restore_memory_is_bounded` |
+| NFR-02 | T-107 | inspection, existing restore tests |
+| NFR-03 | all | inspection |
+| Required document changes | T-121 | inspection |
+
+| Criterion | Task | Criterion | Task |
+|---|---|---|---|
+| AC-01, AC-02 | T-111 | AC-12, AC-13, AC-19, AC-06 | T-116 |
+| AC-03 | T-118 | AC-14, AC-10, AC-20 | T-113 |
+| AC-04, AC-05 | PENDING [VM] | AC-09, AC-16, AC-17 | T-114 |
+| AC-07, AC-15 | T-107 | AC-18 | T-119 |
+| AC-08 | T-112 | AC-21 | T-115 |
+| AC-11, AC-22 | T-117 | | |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2027-01-01: plan created, T-107 to T-121, all todo.
+
+### Auto decisions
+id | step | gate/prompt | chosen | alternatives | rationale
+--|--|--|--|--|--
+D-1 | plan | Q-R, Q-S, Q-T (feature flag, CI job, branch pushes) | yes | ask first | routine under the user's "keep going"; PR and merge still asked
+D-2 | plan | Gate B | approved as produced | wait | --auto
+D-3 | plan | Q-U AC-01 shadow-storage exception | apply in the test as vss-backup does; spec text unchanged, reported as open | amend spec now | the task brief expected the exception; a spec edit needs the user
+D-4 | plan | Q-V to Q-Y | planner defaults | - | Q-V is a document change the spec requires; Q-W only adds a search hit
+D-5 | plan | Q-Z (narrower compare than whole disk) | ask if it arises | - | would loosen a check
