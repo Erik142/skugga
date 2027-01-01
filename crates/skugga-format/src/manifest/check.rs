@@ -3,7 +3,7 @@
 use super::{
     BackupInfo, Consistency, Disk, ExtentRole, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
     PartitionStyle, RawExtent, SourceKind, Stream, StreamContent, UnreadableRange,
-    UnreadableRanges,
+    UnreadableRanges, writers,
 };
 use crate::config::ChunkSize;
 use crate::gpt::{
@@ -33,6 +33,7 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
     }
     stream_list(&content.streams, disk, disk_len)?;
     omitted(&content.omitted, &content.streams)?;
+    failed_writers(content)?;
     unreadable(&content.unreadable, &content.streams, disk)?;
     match disk.partition_style {
         PartitionStyle::None => require(
@@ -179,6 +180,17 @@ fn omitted(omitted: &[OmittedRanges], streams: &[Stream]) -> Check {
     Ok(())
 }
 
+fn failed_writers(content: &ManifestContent) -> Check {
+    let Some(failed) = &content.failed_writers else {
+        return Ok(());
+    };
+    require(
+        content.info.source == SourceKind::Disk,
+        "failed writers belong to a source that is no disk",
+    )?;
+    writers::check(failed)
+}
+
 fn unreadable(unreadable: &[UnreadableRanges], streams: &[Stream], disk: &Disk) -> Check {
     require(
         unreadable.is_sorted_by(|a, b| a.stream_index < b.stream_index),
@@ -291,6 +303,6 @@ fn is_inside(offset: u64, len: u64, total: u64) -> bool {
     offset.checked_add(len).is_some_and(|end| end <= total)
 }
 
-const fn require(condition: bool, detail: &'static str) -> Check {
+pub(super) const fn require(condition: bool, detail: &'static str) -> Check {
     if condition { Ok(()) } else { Err(detail) }
 }

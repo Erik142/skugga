@@ -12,6 +12,7 @@ use super::ledger::{Ledger, PLAIN};
 use super::vhdx::aside::LedgerAside;
 use super::vhdx::image::{AttachedDisk, Image};
 use super::vhdx::programs::{Change, Request, Start};
+use super::vhdx::volumes::{FileSystem, NewVolume};
 use super::{Disks, LIMIT, harness, is_listed, ledger, links};
 
 #[test]
@@ -23,7 +24,7 @@ fn scripts_name_a_disk_only_by_its_image() {
     let parent = Image::new(directory.path(), other.clone()).unwrap();
     let file = format!("vdisk file=\"{}\"", path.display());
     let create = format!("create {file} maximum=64 type=expandable");
-    let create_large = format!("create {file} maximum=256 type=expandable");
+    let create_large = format!("create {file} maximum=1024 type=expandable");
     let create_child = format!("create {file} parent=\"{}\"", other.display());
     let child = Request::CreateChild {
         child: &image,
@@ -38,6 +39,25 @@ fn scripts_name_a_disk_only_by_its_image() {
     for (request, expected) in cases {
         assert_eq!(request.start(), Start::Diskpart(expected));
     }
+}
+
+/// The only request that is a call and not a program.
+#[test]
+fn image_of_another_size_is_made_under_its_own_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.vhdx");
+    let image = Image::new(directory.path(), path.clone()).unwrap();
+    let request = Request::CreateSized {
+        image: &image,
+        gib: 5,
+        sector_size: 4096,
+    };
+    let expected = Start::NewImage {
+        path,
+        size: 5 << 30,
+        sector_size: 4096,
+    };
+    assert_eq!(request.start(), expected);
 }
 
 /// `diskpart` takes an image on another one for detached.
@@ -57,6 +77,27 @@ fn images_are_attached_and_detached_by_the_path_of_the_file() {
         assert_eq!(request.start(), Start::PowerShell(script));
     }
     assert!(Image::nested(directory, PathBuf::from("/other/a.vhdx")).is_err());
+}
+
+#[test]
+fn copy_is_attached_by_its_own_kind() {
+    let directory = Path::new("/images");
+    let path = directory.join("a.vhd");
+    let image = Image::fixed(directory, path.clone()).unwrap();
+    let path = path.display();
+    for (request, verb) in [
+        (Request::Attach(&image), "Mount"),
+        (Request::Detach(&image), "Dismount"),
+    ] {
+        let script = format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHD");
+        assert_eq!(request.start(), Start::PowerShell(script));
+    }
+    for refused in ["/images/a.vhdx", "/other/a.vhd", "/images/a\"b.vhd"] {
+        assert!(
+            Image::fixed(directory, refused.into()).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 /// The rest of a script that starts by finding the image.
@@ -96,6 +137,59 @@ fn nested_image_is_formatted_only_through_its_file() {
     );
     // They would have to be escaped.
     assert!(!selected.contains('"') && !format.contains('"'));
+}
+
+/// What the script does with disk 5, after it has found and checked that as above.
+fn added(image: &Image, new: NewVolume) -> String {
+    let start = Change::AddVolume(AttachedDisk::new(image, 5), new).start();
+    let Start::PowerShell(script) = start else {
+        panic!("{start:?}");
+    };
+    assert!(!script.contains('"'), "{script}");
+    let find = "a.vhdx' -StorageType VHDX; $disk = @(if ($image.Attached) { $image | Get-Disk }); ";
+    let script = after(&script, "$image = Get-DiskImage -ImagePath '/it''s", find);
+    let (condition, change) = script.split_once("; $target = $disk[0]; ").unwrap();
+    let refused = "if ($disk.Count -ne 1 -or $disk[0].Number -ne 5 \
+                   -or $disk[0].BusType -ne 'File Backed Virtual') { throw ";
+    assert!(condition.starts_with(refused), "{condition}");
+    change.to_owned()
+}
+
+/// Whether the image is nested or not.
+#[test]
+fn volume_is_added_only_through_the_file_of_its_image() {
+    let directory = Path::new("/it's");
+    let ntfs = |cluster_size| FileSystem::Ntfs { cluster_size };
+    let small = "-FileSystem NTFS -AllocationUnitSize 512";
+    let large = "-FileSystem NTFS -AllocationUnitSize 65536";
+    let cases = [
+        (None, Some(300), ntfs(512), "-Size 300MB", small),
+        (None, None, ntfs(65536), "-UseMaximumSize", large),
+        (
+            Some(1043),
+            Some(64),
+            FileSystem::Fat32,
+            "-Offset 1043MB -Size 64MB",
+            "-FileSystem FAT32",
+        ),
+    ];
+    for new_image in [Image::new, Image::nested] {
+        let image = new_image(directory, directory.join("a.vhdx")).unwrap();
+        for (start_mib, mib, file_system, place, arguments) in cases {
+            let expected = format!(
+                "if ($target.PartitionStyle -eq 'RAW') {{ $target = $target \
+                 | Initialize-Disk -PartitionStyle GPT -PassThru -Confirm:$false }}; \
+                 $target | New-Partition {place} \
+                 | Format-Volume {arguments} -NewFileSystemLabel TEST -Confirm:$false"
+            );
+            let new = NewVolume {
+                start_mib,
+                mib,
+                file_system,
+            };
+            assert_eq!(added(&image, new), expected);
+        }
+    }
 }
 
 #[test]

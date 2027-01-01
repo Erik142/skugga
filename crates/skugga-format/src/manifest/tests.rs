@@ -39,8 +39,9 @@ fn stream(index: u32, first_lba: u64, len: u64) -> Stream {
     }
 }
 
-/// A 1 GiB disk with every section but the one for unreadable ranges, which has tests of its own in
-/// `tests/manifest_unreadable.rs`: two adjacent streams of 1 MiB and 257 MiB.
+/// A 1 GiB disk with two adjacent streams of 1 MiB and 257 MiB, and every section but those for
+/// failed writers and unreadable ranges, which have tests of their own in
+/// `tests/manifest_writers.rs` and `tests/manifest_unreadable.rs`.
 fn content() -> ManifestContent {
     let range = OmittedRange {
         offset: 4096,
@@ -75,6 +76,7 @@ fn content() -> ManifestContent {
             new_stored: 3,
             duration_ms: 4,
         }),
+        failed_writers: None,
         unreadable: vec![],
     };
     with_tables(&mut content, 0);

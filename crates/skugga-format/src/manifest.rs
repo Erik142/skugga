@@ -7,11 +7,13 @@ mod check;
 mod codes;
 mod decode;
 mod encode;
+mod writers;
 
 pub use codes::{
     Consistency, Encryption, ExtentRole, FileSystem, OmitReason, PartitionStyle, SourceKind,
     StreamContent,
 };
+pub use writers::{FailedWriter, FailedWriters};
 
 use crate::FormatError;
 use crate::blob::BlobId;
@@ -31,11 +33,19 @@ const RAW_EXTENT: SectionSpec = spec(3, true, true);
 const STREAM: SectionSpec = spec(4, true, true);
 const OMITTED: SectionSpec = spec(5, false, true);
 const STATISTICS: SectionSpec = spec(6, false, false);
+const FAILED_WRITERS: SectionSpec = spec(7, false, false);
 /// Critical, so that no program presents a disk with holes as complete.
 const UNREADABLE: SectionSpec = spec(8, true, true);
 /// In file order.
-const SECTIONS: [SectionSpec; 7] = [
-    INFO, DISK, RAW_EXTENT, STREAM, OMITTED, STATISTICS, UNREADABLE,
+const SECTIONS: [SectionSpec; 8] = [
+    INFO,
+    DISK,
+    RAW_EXTENT,
+    STREAM,
+    OMITTED,
+    STATISTICS,
+    FAILED_WRITERS,
+    UNREADABLE,
 ];
 
 const fn spec(tag: u16, critical: bool, repeatable: bool) -> SectionSpec {
@@ -63,6 +73,8 @@ pub struct ManifestContent {
     /// At most one per stream, by ascending stream index.
     pub omitted: Vec<OmittedRanges>,
     pub statistics: Option<Statistics>,
+    /// Only for a disk, and only if a writer failed.
+    pub failed_writers: Option<FailedWriters>,
     /// At most one per stream, by ascending stream index.
     pub unreadable: Vec<UnreadableRanges>,
 }
@@ -243,6 +255,9 @@ impl Manifest {
         }
         if let Some(statistics) = &content.statistics {
             write(&STATISTICS, encode::statistics(statistics));
+        }
+        if let Some(writers) = &content.failed_writers {
+            write(&FAILED_WRITERS, encode::failed_writers(writers));
         }
         for unreadable in &content.unreadable {
             write(&UNREADABLE, encode::unreadable(unreadable));

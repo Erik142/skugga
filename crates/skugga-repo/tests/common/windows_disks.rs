@@ -7,7 +7,7 @@ use std::{fs, io};
 use skugga_guard::ledger::FileIdentity;
 
 use super::image::Image;
-use super::programs::VolumeName;
+use super::names::VolumeName;
 use super::{DISK_LIMIT, explain, retry};
 
 pub fn disk_of(image: &Image) -> Result<u32, String> {
@@ -78,7 +78,8 @@ pub fn existing_disks() -> Result<Vec<u32>, String> {
     Ok(existing)
 }
 
-fn open_disk(number: u32) -> io::Result<fs::File> {
+/// The handle can neither read nor write.
+pub fn open_disk(number: u32) -> io::Result<fs::File> {
     open(&format!(r"\\.\PhysicalDrive{number}"))
 }
 

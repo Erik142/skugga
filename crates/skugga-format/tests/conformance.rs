@@ -293,6 +293,7 @@ fn manifest_content(info: BackupInfo, mut streams: Vec<Stream>, disk: DiskDraw) 
         streams,
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     }
 }
@@ -496,6 +497,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         streams,
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     };
     with_tables(&mut content, 0);

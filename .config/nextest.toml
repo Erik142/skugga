@@ -4,7 +4,9 @@ fail-fast = false
 # Every test is named in the log, so two runs can be compared.
 status-level = "pass"
 final-status-level = "slow"
-slow-timeout = { period = "60s" }
+# A test that hangs ends after 5 minutes, so that the log names it before the job ends after 10. The
+# longest snapshot test takes 90 s, and a shard of them 400 s in all.
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Tests that attach real disk images take turns. Under nextest each test is its own process, and
 # the binaries run beside each other.
@@ -17,7 +19,16 @@ test-group = "vhdx"
 # They start first, because the others can run beside them.
 priority = 60
 
+# Tests that take snapshots use such images too. What they print about Windows is shown also if they
+# pass.
+[[profile.ci.overrides]]
+filter = "binary(#vss_*)"
+test-group = "vhdx"
+success-output = "immediate"
+
 # The longest of the others starts first.
 [[profile.ci.overrides]]
 filter = "binary(=maintenance_memory)"
 priority = 50
+# On a Windows runner it takes 137 to 314 s.
+slow-timeout = { period = "60s", terminate-after = 7 }

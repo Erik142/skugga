@@ -7,12 +7,15 @@ use skugga_format::gpt::SectorSize;
 
 use crate::Error;
 use crate::ntfs::boot::Geometry;
+use crate::ntfs::record::FileRecord;
 use crate::ntfs::runlist::RunList;
 use crate::ntfs::volume::{BITMAP_RECORD, Failure, Mft};
-use crate::source::BlockSource;
+use crate::source::{BlockSource, read_range};
 
 /// How much of `$Bitmap` is checked at once.
 const PIECE_LEN: usize = 64 << 10;
+
+const TOO_SHORT: &str = "$Bitmap does not cover the volume";
 
 /// The used clusters of an NTFS volume. They stay in the source and are read when asked for,
 /// because `$Bitmap` can be larger than the memory.
@@ -36,35 +39,16 @@ impl UsedClusters {
         let mft = Mft::read(source, geometry)?;
         let bitmap = mft.record(source, BITMAP_RECORD)?.whole_data(geometry)?;
         if !bitmap.holds(geometry.cluster_count.div_ceil(8)) {
-            return Err("$Bitmap does not cover the volume".into());
+            return Err(TOO_SHORT.into());
         }
-        let used = Self {
+        let bitmap = bitmap.runs;
+        let read = |offset, buf: &mut [u8]| bitmap.read(source, offset, buf);
+        check_system_clusters(geometry, &bitmap, &read)?;
+        Ok(Self {
             partition_len: partition.end - partition.start,
             geometry,
-            bitmap: bitmap.runs,
-        };
-        used.check_system_clusters(source)?;
-        Ok(used)
-    }
-
-    /// A `$Bitmap` that marks clusters as unused which are certainly in use is not trusted.
-    fn check_system_clusters(&self, source: &dyn BlockSource) -> Result<(), Failure> {
-        let boot_sector = 0..1;
-        let first_record = self.geometry.first_record_clusters();
-        for (clusters, reason) in [
-            (
-                slice::from_ref(&boot_sector),
-                "$Bitmap marks the boot sector as unused",
-            ),
-            (
-                slice::from_ref(&first_record),
-                "$Bitmap marks $MFT as unused",
-            ),
-            (self.bitmap.runs(), "$Bitmap marks itself as unused"),
-        ] {
-            check_marked(source, &self.bitmap, clusters, reason)?;
-        }
-        Ok(())
+            bitmap,
+        })
     }
 
     /// Returns one bit per cluster of `window`, least significant bit first, as a region map
@@ -73,60 +57,124 @@ impl UsedClusters {
     /// `window` is in bytes from the start of the partition and starts at a multiple of 8
     /// clusters. The caller bounds its length: the result has one byte for 8 clusters.
     pub fn within(&self, source: &dyn BlockSource, window: Range<u64>) -> Result<Vec<u8>, Error> {
-        let invalid = |detail| Error::InvalidArgument { detail };
-        // The bytes of the partition that one byte of the bitmap describes.
-        let step = 8 * self.geometry.cluster_size;
-        if window.start > window.end || window.end > self.partition_len {
-            return Err(invalid("window is not inside the partition"));
-        }
-        if !window.start.is_multiple_of(step) {
-            return Err(invalid("window does not start at a multiple of 8 clusters"));
-        }
-        let units = (window.end - window.start).div_ceil(self.geometry.cluster_size);
-        let len = usize::try_from(units.div_ceil(8)).map_err(|_| invalid("window is too large"))?;
-
-        // Whatever `$Bitmap` does not describe stays used.
-        let mut used = vec![0xFF; len];
-        let first = window.start / step;
-        let clusters = self.geometry.cluster_count.saturating_sub(first * 8);
-        let recorded = usize::try_from(clusters.div_ceil(8)).map_or(len, |bytes| bytes.min(len));
-        self.bitmap.read(source, first, &mut used[..recorded])?;
-
-        // Both ends can lie inside a byte.
-        if let Some(byte) = usize::try_from(clusters / 8)
-            .ok()
-            .and_then(|index| used.get_mut(index))
-        {
-            *byte |= 0xFF << (clusters % 8);
-        }
-        if let Some(byte) = used.last_mut() {
-            *byte &= 0xFF >> ((8 - units % 8) % 8);
-        }
-        Ok(used)
+        let read = |offset, buf: &mut [u8]| self.bitmap.read(source, offset, buf);
+        used_within(self.geometry, self.partition_len, window, &read)
     }
 }
 
-fn check_marked(
+/// Fills a buffer from an offset in the bitmap of a volume, which has a bit for every cluster. It
+/// is not asked for bytes after the one with the last cluster.
+pub(crate) type ReadBitmap<'a> = dyn Fn(u64, &mut [u8]) -> Result<(), Error> + 'a;
+
+/// [`UsedClusters::within`] for a bitmap from anywhere.
+pub(crate) fn used_within(
+    geometry: Geometry,
+    partition_len: u64,
+    window: Range<u64>,
+    read: &ReadBitmap<'_>,
+) -> Result<Vec<u8>, Error> {
+    let invalid = |detail| Error::InvalidArgument { detail };
+    // The bytes of the partition that one byte of the bitmap describes.
+    let step = 8 * geometry.cluster_size;
+    if window.start > window.end || window.end > partition_len {
+        return Err(invalid("window is not inside the partition"));
+    }
+    if !window.start.is_multiple_of(step) {
+        return Err(invalid("window does not start at a multiple of 8 clusters"));
+    }
+    let units = (window.end - window.start).div_ceil(geometry.cluster_size);
+    let len = usize::try_from(units.div_ceil(8)).map_err(|_| invalid("window is too large"))?;
+
+    // Whatever the bitmap does not describe stays used.
+    let mut used = vec![0xFF; len];
+    let first = window.start / step;
+    let clusters = geometry.cluster_count.saturating_sub(first * 8);
+    let recorded = usize::try_from(clusters.div_ceil(8)).map_or(len, |bytes| bytes.min(len));
+    read(first, &mut used[..recorded])?;
+
+    // Both ends can lie inside a byte.
+    if let Some(byte) = usize::try_from(clusters / 8)
+        .ok()
+        .and_then(|index| used.get_mut(index))
+    {
+        *byte |= 0xFF << (clusters % 8);
+    }
+    if let Some(byte) = used.last_mut() {
+        *byte &= 0xFF >> ((8 - units % 8) % 8);
+    }
+    Ok(used)
+}
+
+/// A bitmap that marks clusters as unused which are certainly in use is not trusted.
+/// `bitmap_file` is where `$Bitmap` is.
+pub(crate) fn check_system_clusters(
+    geometry: Geometry,
+    bitmap_file: &RunList,
+    read: &ReadBitmap<'_>,
+) -> Result<(), Failure> {
+    let boot_sector = 0..1;
+    let first_record = geometry.first_record_clusters();
+    for (clusters, reason) in [
+        (
+            slice::from_ref(&boot_sector),
+            "$Bitmap marks the boot sector as unused",
+        ),
+        (
+            slice::from_ref(&first_record),
+            "$Bitmap marks $MFT as unused",
+        ),
+        (bitmap_file.runs(), "$Bitmap marks itself as unused"),
+    ] {
+        check_marked(read, clusters, reason)?;
+    }
+    Ok(())
+}
+
+/// Finds `$Bitmap` of a volume that may be in use, so that its content may be behind.
+pub(crate) fn find_bitmap(
     source: &dyn BlockSource,
-    bitmap: &RunList,
+    geometry: Geometry,
+) -> Result<RunList, Failure> {
+    let first = FileRecord::parse(read_range(source, geometry.first_record())?)?;
+    let mft = first.data(geometry)?;
+    let len = geometry.record_size;
+    if !mft.holds((BITMAP_RECORD + 1) * len) {
+        return Err("the run list of $MFT ends before $Bitmap".into());
+    }
+    let start = mft.runs.runs().first().map(|run| run.start);
+    if start != Some(geometry.first_record_clusters().start) {
+        return Err("$MFT does not start where the boot sector says".into());
+    }
+    // At most 4 KiB.
+    let mut record = vec![0; len as usize];
+    mft.runs.read(source, BITMAP_RECORD * len, &mut record)?;
+    let bitmap = FileRecord::parse(record)?.whole_data(geometry)?;
+    if !bitmap.holds(geometry.cluster_count.div_ceil(8)) {
+        return Err(TOO_SHORT.into());
+    }
+    Ok(bitmap.runs)
+}
+
+fn check_marked(
+    read: &ReadBitmap<'_>,
     clusters: &[Range<u64>],
     reason: &'static str,
 ) -> Result<(), Failure> {
     for run in clusters {
-        if !marks(source, bitmap, run)? {
+        if !marks(read, run)? {
             return Err(reason.into());
         }
     }
     Ok(())
 }
 
-/// Whether `bitmap` records all `clusters` as used. They are inside the volume.
-fn marks(source: &dyn BlockSource, bitmap: &RunList, clusters: &Range<u64>) -> Result<bool, Error> {
+/// Whether the bitmap records all `clusters` as used. They are inside the volume.
+fn marks(read: &ReadBitmap<'_>, clusters: &Range<u64>) -> Result<bool, Error> {
     let end = clusters.end.div_ceil(8);
     for start in (clusters.start / 8..end).step_by(PIECE_LEN) {
         let left = usize::try_from(end - start).unwrap_or(usize::MAX);
         let mut piece = vec![0; left.min(PIECE_LEN)];
-        bitmap.read(source, start, &mut piece)?;
+        read(start, &mut piece)?;
         if !all_set(&piece, start * 8, clusters) {
             return Ok(false);
         }

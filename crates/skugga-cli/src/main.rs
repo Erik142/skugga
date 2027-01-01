@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+mod backup;
 mod commands;
+mod disks;
 mod failure;
 mod forget;
 mod output;
@@ -21,7 +23,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use skugga_format::config::ChunkSize;
-use skugga_format::gpt::SectorSize;
+
+use backup::BackupArgs;
 
 /// The release workflow sets the variable; other builds have the version of the package.
 const VERSION: &str = match option_env!("SKUGGA_BUILD_VERSION") {
@@ -29,7 +32,7 @@ const VERSION: &str = match option_env!("SKUGGA_BUILD_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Backs up disk images into a repository and restores them.
+/// Backs up disks and disk images into a repository and restores them.
 #[derive(Debug, Parser)]
 #[command(name = "skugga", bin_name = "skugga", version = VERSION)]
 struct Cli {
@@ -48,19 +51,11 @@ enum Command {
         #[arg(long, value_parser = chunk_size)]
         chunk_size: Option<ChunkSize>,
     },
-    /// Back up a disk image.
-    Backup {
-        /// A regular file with the image of a GPT disk.
-        image: PathBuf,
-        #[arg(long)]
-        repo: PathBuf,
-        /// Shown by `list` [default: the file name of the image].
-        #[arg(long)]
-        label: Option<String>,
-        /// 512 or 4096; only needed if it cannot be detected.
-        #[arg(long, value_parser = sector_size)]
-        sector_size: Option<u32>,
-    },
+    /// Back up a disk image, or a disk of this computer.
+    Backup(BackupArgs),
+    /// List the disks of this computer and their partitions. Only on Windows, and only for
+    /// administrators.
+    Disks,
     /// Restore a backup to an image file.
     Restore {
         /// The id of the backup, or the first digits of it: at least 4, and no other id may start
@@ -128,13 +123,6 @@ fn chunk_size(value: &str) -> Result<ChunkSize, &'static str> {
     bytes
         .and_then(|bytes| ChunkSize::new(bytes).ok())
         .ok_or("expected a power of two from 65536 to 4194304")
-}
-
-fn sector_size(value: &str) -> Result<u32, &'static str> {
-    let bytes = value.parse().ok();
-    bytes
-        .filter(|&bytes| SectorSize::new(bytes).is_some())
-        .ok_or("expected 512 or 4096")
 }
 
 fn main() -> ExitCode {

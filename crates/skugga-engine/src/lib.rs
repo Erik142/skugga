@@ -1,5 +1,5 @@
-//! Engine of skugga: reads what a disk image contains, backs it up into a repository and
-//! restores it (`docs/architecture.md`).
+//! Engine of skugga: reads what a disk or an image of one contains, backs it up into a repository
+//! and restores it (`docs/architecture.md`).
 //!
 //! All image and repository content is untrusted. Bytes come from a [`source::BlockSource`]
 //! and go to a [`target::BlockTarget`]. Besides the image files in [`image`] and [`target_file`],
@@ -12,6 +12,7 @@ mod paths;
 mod signature;
 
 pub mod backup;
+pub mod disk;
 pub mod error;
 pub mod image;
 pub mod layout;

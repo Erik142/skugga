@@ -83,6 +83,7 @@ fn disk_with(sector_size: u32) -> ManifestContent {
         ],
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     };
     with_tables(&mut content, 0);

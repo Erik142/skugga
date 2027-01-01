@@ -120,6 +120,7 @@ pub fn content_of(label: &str, len: u64, map_ids: Vec<BlobId>) -> ManifestConten
         }],
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     }
 }

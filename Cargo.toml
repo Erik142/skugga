@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skugga-cli", "crates/skugga-engine", "crates/skugga-format", "crates/skugga-guard", "crates/skugga-os", "crates/skugga-repo"]
+members = ["crates/skugga-cli", "crates/skugga-engine", "crates/skugga-format", "crates/skugga-guard", "crates/skugga-os", "crates/skugga-repo", "crates/skugga-windows"]
 # Built by cargo-fuzz with nightly.
 exclude = ["fuzz"]
 

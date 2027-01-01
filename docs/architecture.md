@@ -39,32 +39,40 @@ crates/
   skugga-format     byte layouts, encode/parse, GPT parser. No I/O, no OS code, no unsafe
   skugga-os         the calls std does not offer (macOS fsync fallback and ACL removal; Windows
                     file identity, link count, change time, volume kind, sparse flag; disk, volume,
-                    share and access-right queries, taking a disk offline). The only unsafe in the
-                    product code
+                    share and access-right queries, volume bitmap and dirty flag, computer name,
+                    taking a disk offline). With skugga-windows, the only unsafe in the product code
   skugga-guard      (M3) the only way to a disk that may be written: decision, ledger reader, facts
                     about disks and places (section 9). No unsafe; depends on skugga-os and thiserror
   skugga-repo       Storage trait, packs, index, commit, locks, (M2) prune
   skugga-engine     traits below, pipeline, backup/restore/clone/verify, raw image files, NTFS parser
-  skugga-windows    VSS, NTFS bitmap, disks, virtdisk, BitLocker state (cfg(windows))
+  skugga-windows    (M3) the disks of a running Windows as the source of a backup: VSS and the
+                    BitLocker state through a C++ shim (shim/, MSVC only), reading disks and
+                    snapshots. Empty on other systems
   skugga-cli        thin binary, no backup logic
 fuzz/               cargo-fuzz targets
 tools/              VM harness and WinPE build scripts
 ```
 
-Dependencies point one way: `cli -> windows -> engine -> repo -> format`; on other systems `cli` uses `engine` directly. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `guard` and `windows` (`windows` does not exist yet). `guard -> os`; it is not part of `engine`, because the VHDX harness of `skugga-repo` needs its function and ledger, and the engine depends on the repository. It also stays free of C code, and one small crate is what a security review has to cover. `skugga-repo` uses it in its tests only. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
+Dependencies point one way: `cli -> windows -> engine -> repo -> format`; `cli` also uses `engine` directly, and depends on `windows` on Windows only. `windows` uses `os`, and `guard` to find the volumes that hold the repository. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `guard` and `windows`. `guard -> os`; it is not part of `engine`, because the VHDX harness of `skugga-repo` needs its function and ledger, and the engine depends on the repository. It also stays free of C code, and one small crate is what a security review has to cover. `skugga-repo` uses it in its tests only. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
 
 ## 3. Traits (signatures are indicative)
 
 | Trait | Operations | Implementations |
 |---|---|---|
-| `BlockSource` | `size`, `read_at(offset, buf)`, `check_unchanged`, `provenance`, `expect_outside` | memory, raw image file (M2); snapshot device, volume, disk (M3 onwards) |
+| `BlockSource` | `size`, `read_at(offset, buf)`, `check_unchanged`, `provenance`, `expect_outside` | memory, raw image file (M2); a disk whose volumes are read from their snapshots (M3) |
 | `BlockTarget` | `expect_outside`, `prepare(geometry)`, `write_at`, `write_zeros`, `flush` | raw image file (M2, regular files only); guarded disk (M3, section 9) |
-| `SnapshotProvider` | `create(volumes, cancel) -> SnapshotSet` (released on drop) | fake (M3), VSS (M3) |
+| `SourceDisk` | `describe`, `read_at`, `expect_outside(volumes, repository)` | fake, `WindowsDisk` (M3) |
+| `SnapshotProvider` | `session() -> Box<dyn SnapshotSession>` | fake, `VssSnapshots` (M3) |
+| `SnapshotSession` | one method for each VSS step (`initialize` to `complete`); dropping it releases everything | fake, VSS (M3) |
+| `SnapshotDevice` | `size`, `read_at`, `volume_state`, `bitmap(first_cluster, max_len)` | fake, snapshot device (M3) |
+| `Clock` | `now`, `sleep`; limits the snapshot steps | `SystemClock`, fake |
 | `Storage` | `start_operation`, `create_tmp`, `publish(tmp, final)`, `sync_published`, `sync_names`, `lacks_durable_names`, `open_read`, `list`, `list_irregular`, `has_manifest_directory`, `len`, `modified`, `remove`, `clear_tmp`, `lock` | local directory (also UNC paths), fault-injecting wrapper |
 
-Which bytes of a partition are used is not a trait in M2 but the type `Allocation`: everything, or what the NTFS `$Bitmap` says. M3 adds the Windows volume bitmap.
+The caller of a disk backup passes the `SnapshotProvider` in (`DiskBackup::snapshots`). This is the test seam: tests use a fake, or wrap the real provider to act while the snapshot exists. The CLI always passes `VssSnapshots` and has no option for another one.
 
-`BlockSource` is `Sync`: a backup calls `read_at` from several threads at once (section 5), and a source has to serve these calls in parallel to be read faster. Windows works through the requests on one synchronous handle one after the other, so a disk source needs a handle for each request or overlapped I/O; an image file on Windows has one handle and gains nothing. `BlockSource` also says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
+Which bytes of a partition are used is not a trait. For an image it is the type `Allocation`: everything, or what the NTFS `$Bitmap` says. A disk backup does not use that type: it asks the snapshot device for the Windows volume bitmap in pieces of 4 KiB (`SnapshotDevice::bitmap`) and refuses an answer that does not fit the question.
+
+`BlockSource` is `Sync`: a backup calls `read_at` from several threads at once (section 5), and a source has to serve these calls in parallel to be read faster. Windows works through the requests on one synchronous handle one after the other, so a disk source needs a handle for each request or overlapped I/O (`skugga-windows` opens 4 handles for the disk and for each snapshot); an image file on Windows has one handle and gains nothing. `BlockSource` also says what a backup records about its origin and whether it changed; no method has a default. `backup` and `restore` themselves call `expect_outside` with the repository directory, so a caller cannot forget it.
 
 `BlockTarget` is written from scratch and never read. `prepare` gets the size and sector size of the disk, refuses a target that does not fit, and only then removes the old content or creates the target. An error from it means that the target is as it was, unless it is `IncompleteTarget`. A target can still hold old content afterwards, so zero chunks are passed to `write_zeros`. A file is made empty and then given its length, so it leaves them as holes, which take no space where the file system supports sparse files. Unused chunks are skipped.
 
@@ -81,17 +89,22 @@ Which bytes of a partition are used is not a trait in M2 but the type `Allocatio
 - the metadata that leads to `$Bitmap` is damaged, contradicts itself or uses a feature that the parser does not know, or `$Bitmap` marks clusters as unused that hold the boot sector, `$MFT` or itself;
 - the volume was not closed cleanly, because `$Bitmap` can then lack clusters that are in use. A volume is clean only if its dirty flag and its "chkdsk underway" flag are clear and `$LogFile` is either empty (every byte 0xFF) or has two valid restart pages, of which the newer one (both, if neither is newer) has log version 1.1 and either no client in use or the clean flag. Hibernation and fast startup are recognised by log version 2.0 or by the missing clean flag; `hiberfil.sys` is not examined. This is stricter than ntfs-3g, which accepts one valid restart page. That Windows always leaves one of these signs is **[U]** (M3).
 
-**Backup on Windows (M3 onwards).** Enumerate disk and partitions, then classify each partition:
+**Backup of a disk on Windows (M3, `backup --disk`).** The disk must be online and have a GPT. Its tables are read from the disk, and every partition is decided before there is a snapshot:
 
-| Partition | How it is read | Consistency recorded |
+| Partition | What M3 does | Consistency recorded |
 |---|---|---|
-| C: and other NTFS data volumes | One VSS snapshot set for all; bitmap read **from the snapshot device**, not the live volume | `vss` |
-| Recovery (NTFS) | Lock volume, read bitmap and data, unlock. Avoids needing shadow storage on a small partition | `locked` |
-| EFI (FAT32) | Lock and read all sectors. If the lock is refused: read twice, accept only if both reads match, else fail | `locked` or `stable-read` |
-| MSR | Recorded, content skipped; a warning if it is over 128 MiB or starts like a file system | n/a |
-| Unknown file system | Lock and read all sectors, else fail | `locked` |
+| Basic Data with NTFS, in a volume of exactly the place of the partition | One VSS snapshot set for all; bitmap read **from the snapshot device**, not the live volume | `vss` |
+| Microsoft reserved | Recorded, content skipped; a warning if it is over 128 MiB or starts like a file system | n/a |
+| Excluded with `--exclude` | Recorded, content skipped, named in the report | n/a |
+| Anything else: EFI, Recovery, Linux, FAT, exFAT, ReFS, no volume, a dynamic disk, a storage pool, a volume over several disks | Refused, naming the partition and `--exclude`, without a snapshot | - |
 
-Then: chunk, hash, skip known chunks, compress, pack, index, commit manifest.
+A locked BitLocker volume, or one being encrypted or decrypted, is refused with `EncryptedVolume` unless excluded (section 11). An exclusion of a number that the table does not have, or that leaves nothing to store, is `InvalidArgument`. So are a disk that is offline and a repository on a volume that is to be stored.
+
+Then: chunk, hash, skip known chunks, compress, pack, index. Before the manifest is committed, the partition tables and the places of the volumes must be as they were, each snapshot must still exist, and `BackupComplete` must succeed. The snapshots are released before the call returns. A snapshot of another length than its partition is refused (`Unsupported`), which is only known after the snapshot.
+
+The repository check follows the repository path to all volumes that hold it, through links, mount points, drive letters, virtual disks (to the volume of the backing file) and shares that this computer has under the same name. A repository on a disk of Storage Spaces is refused, because Windows does not say there on which disks it lies. **Limit:** a path that leads back to this computer through a share name that this computer does not have, for example a DFS path, counts as another computer and is accepted. The check runs once, before the snapshot.
+
+Design for M4, not built: Recovery (NTFS) is read with the volume locked (`locked`), EFI (FAT32) locked or read twice with both reads equal (`locked` or `stable-read`), and an unknown file system locked.
 
 Details that are easy to miss:
 - The bitmap is a point-in-time structure and can be stale immediately on a live volume **[V]** ([docs](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_volume_bitmap)), hence the snapshot device. The ioctl works on a snapshot device, and its bitmap stays as it was while the live volume is written to **[V]** (spike, below).
@@ -185,8 +198,10 @@ Apple M1 Max, repository on the internal SSD and in the page cache, 2026-12-31. 
 ## 6. Public API: progress, cancel, errors
 
 - Backup and restore take `&dyn ProgressSink` and `&CancelToken`; verify, prune and the rebuild of the index take a `CancelToken` only. Progress carries phase, bytes done, bytes total and new bytes stored. Sinks must not block; events are rate-limited to 10 per second.
-- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. A verification checks for each blob and before each read ahead. Each returns `Error::Cancelled`, and a cancelled backup never creates a manifest. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
-- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `GuardRefused{reason}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
+- A backup checks for a cancel before each request to the source and for each blob it stores, a restore for each chunk and before each read ahead. A verification checks for each blob and before each read ahead. Each returns `Error::Cancelled`, and a cancelled backup never creates a manifest. A cancel does not end a snapshot step that is running; it takes effect when the step returns or times out. A blocked SMB call can delay it. Cancelling the blocked call itself is not built yet ([windows-storage](https://github.com/Erik142/skugga/blob/main/reqs/windows-storage.md) FR-14).
+- `Error` is a matchable enum: `InvalidArgument`, `NotEmpty`, `NotARepository`, `Cancelled`, `Locked`, `Unsupported{what}`, `UnsupportedPartition{partition, what}`, `InvalidTable{table, detail}` (the partition table of the source), `Corrupt{object, detail}`, `Foreign{object}` (the file belongs to another repository), `Missing{object}`, `StorageFull`, `Storage{op, source}`, `Source{offset, source}`, `Target{op, source}` (`op` names the step that failed, and for a write its offset), `IncompleteTarget{source}`, `Snapshot{stage, code}`, `EncryptedVolume{partition}`, `Unverified{backup, source}` (the backup exists, but flushing it or reading it back failed), `PartlyForgotten{forgotten, source}` (deleting manifests failed after some were gone), `PruneStopped{object, backup, remedy, source}` (nothing was pruned, because this object cannot be used). No strings to parse, no panics on bad input.
+- `Snapshot` has the stage `privileges`, `initialize`, `gather metadata`, `start set`, `add volumes`, `prepare`, `writer status`, `create`, `open`, `look for the snapshot` or `complete`, and the code of Windows. `privileges` is no step of VSS: it is what a denied open of the disk becomes, and its message says that administrator rights are needed. A snapshot that is gone at the end of a run is `Source`.
+- A refusal of the write guard is not a variant of the engine's `Error`. It is `GuardRefused{reason}` of `skugga-guard`, and no command calls the guard's writing side yet.
 - `IncompleteTarget` wraps the cause of every failure of a restore after the target was first modified, also `Cancelled`. Any other error of a restore means that the target is as it was. The exit code is that of the cause.
 - `remedy` of `PruneStopped` depends on the cause: rebuild the index for an unusable index or a blob that no index lists; use a newer version for an object that needs one; restore access for a file that cannot be read; replace a link by what it leads to; move out a file of another repository; back up the source again, or else forget the backup, for a pack that is missing or has the wrong length; forget the backup otherwise. The last is not suggested for a manifest that may be intact, because forget would refuse it.
 - `InvalidArgument` also covers a source that is not a regular file (device, FIFO, socket, directory). It is refused before anything is read from it. It also covers an image inside the repository directory, because starting a session empties `tmp/` and would delete an image there. The paths are compared with links resolved, and the open file is compared by identity, since a mount or `/dev/stdin` hides the real path: on Unix with the entries of `tmp/` by device and inode, on Windows with every file of the repository (below).
@@ -360,7 +375,7 @@ On Windows, the same rules hold, with identity and link count read from handles.
 
 Restore to a file needs Unix or Windows.
 
-The disk guard below is built (crate `skugga-guard`). No command of `skugga` calls it yet; restore to a disk will. The file rules above stay as they are: disks are written only through the guard. This replaces the second half of [image-restore](https://github.com/Erik142/skugga/blob/main/reqs/image-restore.md) NFR-02 ("no crate source names a disk or volume device path") with the source search of [write-guard](https://github.com/Erik142/skugga/blob/main/reqs/write-guard.md) BR-07. The first half ("exactly one module opens a file for writing outside the repository") stays for files.
+The disk guard below is built (crate `skugga-guard`). No command of `skugga` writes through it yet; restore to a disk will. A disk backup uses only its search for the volumes of the repository (`repository_volumes`, section 4). The file rules above stay as they are: disks are written only through the guard. This replaces the second half of [image-restore](https://github.com/Erik142/skugga/blob/main/reqs/image-restore.md) NFR-02 ("no crate source names a disk or volume device path") with the source search of [write-guard](https://github.com/Erik142/skugga/blob/main/reqs/write-guard.md) BR-07. The first half ("exactly one module opens a file for writing outside the repository") stays for files.
 
 The restore tool must eventually write real disks, but never on a development machine. The guard makes that a property of the build plus the runtime, not of caution.
 
@@ -390,7 +405,7 @@ In WinPE the running system is a RAM disk, so protecting it does not block the i
 - Offline is persistent: the disk stays offline after a restart until somebody brings it online.
 - `AuthorisedDisk` has no `flush`, and `identity()` does not include the model.
 
-**Source search.** The test `source_search_finds_violations` (`crates/skugga-guard/tests`) reads every file that git knows except `*.md` and fails if a file that is not listed names what opens or changes a disk. It has more purposes than the four of BR-07 (also *offline*, *script* and *mention*), and reports program names in the middle of a command too. It is a text search, with gaps (see the [test plan](test-plan.md), section 11).
+**Source search.** The test `source_search_finds_violations` (`crates/skugga-guard/tests`) reads every file that git knows except `*.md` and fails if a file that is not listed names what opens or changes a disk. It has more purposes than the four of BR-07 (also *offline*, *script*, *mention* and *deletion*; only files with the last one may name what deletes a snapshot), and reports program names in the middle of a command too. It is a text search, with gaps (see the [test plan](test-plan.md), section 11).
 
 Inside a VM the guest's own disks are virtual, but the guest sees them as physical; the guard refuses them, so an error cannot destroy the test VM. The M6 WinPE test is the sole exception: a release build writing a blank virtual disk in a throwaway VM (needs user approval, see section 14).
 
@@ -407,7 +422,13 @@ The `windows` crate 0.101 has no `IVssBackupComponents` or `CreateVssBackupCompo
 | WMI `Win32_ShadowCopy.Create` | One volume per call and a context that defaults to `ClientAccessible` **[V]**; no writer coordination **[U]** |
 | Driving `diskshadow.exe` | Documentation lists Windows 11 **[V]**, but presence on client editions is **[U]**; text output is a fragile API |
 
-Requester: backup context (non-persistent, so Windows removes the snapshot when released), backup type *copy* so application backup state is not reset, writer status checked before and after, 120 s timeout, abort on every error path. Requires administrator or backup privileges **[V]**. Built for x64 only, since the requester must match the OS bitness **[U]**.
+Requester, as built (`crates/skugga-windows/shim/vss.cpp`, `crates/skugga-engine/src/disk/snapshot.rs`): backup context (non-persistent, so Windows removes the snapshot when released), backup type *copy* so application backup state is not reset **[V]** (test `snapshot_is_of_type_copy`), no provider named, writer status asked after prepare and again after the snapshot. The steps run in a thread of their own, and each may take 120 s. If the session is released between the start of the set and `BackupComplete`, it calls `AbortBackup` first. Reading the disk requires administrator rights. CI builds x64 only for Windows.
+
+**Failed writers (BR-02).** If a writer failed, everything is released and the snapshot is taken once more; a failure seen after prepare releases before any snapshot is created. If a writer fails again, the backup goes on, warns with name and code of each, and records them in the manifest. The exit code is 0.
+
+**Older snapshots (BR-03).** Nothing deletes a snapshot that the run did not create. If `StartSnapshotSet` answers `0x80042316` (another snapshot is being created), it is tried again every 5 s for up to 120 s, then the backup fails with `Snapshot`. The tests can delete a snapshot by its id (`shim/delete.cpp`), which is compiled only with the feature `delete-snapshots`; a release build with it fails.
+
+The report has the time from the request to the creation (`snapshot created after`). No limit applies to it beyond that of each step.
 
 **Spike result** (2026-12-28, GitHub `windows-latest`, so Windows Server and not Windows 11; NTFS with 4 KiB and 64 KiB clusters on a VHDX, snapshotted together with C:):
 
@@ -416,9 +437,17 @@ Requester: backup context (non-persistent, so Windows removes the snapshot when 
 - `IOCTL_DISK_GET_LENGTH_INFO` works on the snapshot device and gives the length of the volume **[V]**.
 - After release, a read fails with error 21 **[V]**.
 - Snapshots of a killed requester were still there after 61 s and gone after 362 s **[V]**. A rerun within that time finds them.
-- One writer (MSMQ) failed with `0x800423F2` in one of two runs in a row **[V]**. What a failed writer means for a backup is to be decided in M3.
+- One writer (MSMQ) failed with `0x800423F2` in one of two runs in a row **[V]**. BR-02 above decides what this means.
 
-Still **[U]**: Windows 11 client behaviour, shadow storage limits, sectors of 4 KiB, BitLocker.
+**Findings with the built code** (Windows Server runner):
+
+- 13 writers, none failed; the snapshot existed after 8 to 9 s; reading a released device answered error 2 (the spike saw 21) **[V]** (run 53042370947).
+- A snapshot device answers the dirty flag and the volume bitmap **[V]** (run 53057646717).
+- Shadow storage of the smallest size (320 MiB), overflowed during a run, removes the snapshot, and no backup is created **[V]** (run 53110126536).
+- The tests that compare a backup with its snapshot skip the content of VSS's shadow storage files, which is not stable ([test plan](test-plan.md), section 12).
+- The clusters of the shadow storage files are stored until M4 leaves such files out.
+
+Still **[U]**: Windows 11 client behaviour, sectors of 4 KiB (not yet passing reliably), BitLocker.
 
 ## 11. BitLocker behaviour
 
@@ -429,7 +458,8 @@ Still **[U]**: Windows 11 client behaviour, shadow storage limits, sectors of 4 
 | On and locked | Refused with `EncryptedVolume`. The user may exclude the volume explicitly |
 | Conversion in progress | Refused |
 
-- A BitLocker partition in an image file is refused with `EncryptedVolume` before anything is stored, and so is the backup of the whole image. Excluding partitions comes in M3.
+- A BitLocker partition in an image file is refused with `EncryptedVolume` before anything is stored, and so is the backup of the whole image. `--exclude` works for `--disk` only.
+- For a disk, the state is asked only if the boot sector **on the disk** starts with the BitLocker signature: WMI (`Win32_EncryptableVolume`) gives lock and conversion status. Unlocked and fully encrypted is "unlocked"; unlocked with any other known conversion status is "converting"; everything else, including no answer, is "locked". The manifest records encryption BitLocker for an unlocked volume. None of this has run against a BitLocker volume.
 - Home editions are affected too: device encryption is available on all Windows editions **[V]** ([docs](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/)).
 - The user must re-enable BitLocker after a restore; old recovery keys do not apply to the restored volume. Windows may re-encrypt automatically on eligible devices **[U]**.
 - Raw ciphertext imaging is not offered: ciphertext neither compresses nor exposes free space. The format reserves a code for it.
@@ -457,10 +487,12 @@ Versions and licences from crates.io, 2026-12-23 **[V]**.
 | proptest, tempfile (dev) | MIT or Apache-2.0 | M1 | Tests |
 | crossbeam-channel 0.5 | MIT or Apache-2.0 | M2 | Pipeline queues |
 | windows-sys 0.61 | MIT or Apache-2.0 | M3 | Win32 calls in `skugga-os` |
-| windows 0.101 | MIT or Apache-2.0 | M3 | VSS backend; not added yet |
+| cc 1.15 (build) | MIT or Apache-2.0 | M3 | Compiles the C++ shim of `skugga-windows` with MSVC |
 | clap 4 | MIT or Apache-2.0 | M2 | CLI |
 
-Not used: `gpt` (we store the GPT bytes verbatim and need only a small bounded parser), `serde` formats (the layout is specified byte by byte), `fastcdc` (see format.md), `tokio`.
+The shim links the Windows libraries `vssapi`, `ole32`, `oleaut32` and `wbemuuid`. On MSVC, `skugga.exe` loads its linked libraries from System32 only.
+
+Not used: the `windows` crate (the shim replaces it), `gpt` (we store the GPT bytes verbatim and need only a small bounded parser), `serde` formats (the layout is specified byte by byte), `fastcdc` (see format.md), `tokio`.
 
 **Why not build on `rustic_core`?** It is a mature Rust backup library under the same licences, but its model is file trees with content-defined chunks. This project needs block positions, allocation maps and a documented format of its own. Its prune design is worth studying.
 
@@ -471,7 +503,7 @@ Not used: `gpt` (we store the GPT bytes verbatim and need only a small bounded p
 | Risk | Handling |
 |---|---|
 | VSS or bitmap-on-snapshot behaviour differs from **[U]** claims | Throwaway one-day spike in the Windows KVM VM early in M2, checked against the trait design |
-| BitLocker behaviour differs from **[U]** claims | Checked in M3 |
+| BitLocker behaviour differs from **[U]** claims | To be checked in the Windows VM; not checked yet |
 | Emulated disks hide real-hardware behaviour (4Kn, bad sectors, vendor drivers) | Stated as not verified until someone tests on a sacrificial PC |
 | A bug damages data on a user's machine | Guard; GPT written last; no writes to source or earlier backups |
 | Chunk size turns out wrong | Stored per repository; measured in M2; the format is frozen at the end of M3 |

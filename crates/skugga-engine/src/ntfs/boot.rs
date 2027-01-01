@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use skugga_format::gpt::SectorSize;
 
+use super::record::FIXUP_UNIT;
+
 const BYTES_PER_SECTOR: usize = 11;
 const SECTORS_PER_CLUSTER: usize = 13;
 const TOTAL_SECTORS: usize = 40;
@@ -12,7 +14,7 @@ const CLUSTERS_PER_RECORD: usize = 64;
 const SERIAL_NUMBER: usize = 72;
 
 const MAX_CLUSTER_SIZE: u64 = 2 << 20;
-/// Windows makes records of 1 or 4 KiB.
+/// Windows makes records of 1 or 4 KiB. One of 1 KiB can be smaller than a sector.
 const MAX_RECORD_SIZE: u64 = 4096;
 
 const CUT_OFF: &str = "the boot sector is cut off";
@@ -22,7 +24,7 @@ const CUT_OFF: &str = "the boot sector is cut off";
 pub struct NtfsBoot {
     /// From the sector size to 2 MiB.
     pub cluster_size: u32,
-    /// Size of a file record in `$MFT`, from the sector size to 4 KiB.
+    /// Size of a file record in `$MFT`, from 512 bytes to 4 KiB.
     pub record_size: u32,
     pub serial_number: u64,
 }
@@ -39,7 +41,7 @@ impl NtfsBoot {
         let cluster_size = cluster_size(code, sector_size)
             .ok_or("the cluster size of the volume is out of range")?;
         let [code] = field(sector, CLUSTERS_PER_RECORD).ok_or(CUT_OFF)?;
-        let record_size = record_size(code, sector_size, cluster_size)
+        let record_size = record_size(code, cluster_size)
             .ok_or("the file record size of the volume is out of range")?;
         let serial_number = field(sector, SERIAL_NUMBER).ok_or(CUT_OFF)?;
         Ok(Self {
@@ -62,12 +64,12 @@ fn cluster_size(code: u8, sector_size: u64) -> Option<u32> {
     )
 }
 
-fn record_size(code: u8, sector_size: u64, cluster_size: u32) -> Option<u32> {
+fn record_size(code: u8, cluster_size: u32) -> Option<u32> {
     let size = match code {
         0..=127 => u64::from(cluster_size).checked_mul(code.into())?,
         128.. => power_of_two(code)?,
     };
-    checked_size(size, sector_size, MAX_RECORD_SIZE)
+    checked_size(size, FIXUP_UNIT as u64, MAX_RECORD_SIZE)
 }
 
 /// Where a volume and its `$MFT` are.

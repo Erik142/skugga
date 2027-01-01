@@ -7,10 +7,11 @@ Requirements are those of [installation](installation.md).
 | Crate | Content |
 |---|---|
 | `skugga-format` | Byte layouts and the GPT parser. No I/O, no unsafe code |
-| `skugga-os` | The few operating system calls that `std` lacks. The only unsafe code in the product |
+| `skugga-os` | The few operating system calls that `std` lacks. Unsafe code |
 | `skugga-guard` | Decides whether a disk may be written, and is the only way to write one. No unsafe code |
 | `skugga-repo` | Storage, packs, index, commit, locks, verify, prune |
 | `skugga-engine` | Backup and restore, NTFS parser, image files |
+| `skugga-windows` | The disks of a running Windows as a backup source: VSS and BitLocker through a C++ shim. Unsafe code; empty on other systems |
 | `skugga-cli` | The `skugga` program |
 
 `fuzz/` holds the fuzz targets, `reqs/` the requirements, and `PLAN.md` the task plan.
@@ -18,12 +19,12 @@ Requirements are those of [installation](installation.md).
 ## Checks
 
 CI runs for every pull request and every push to `main`. On Windows and Linux, a lint job runs the first two
-commands, and test jobs run the tests with [cargo-nextest](https://nexte.st/) (`--profile ci`, Windows in 4
-shards) and the doctests. Further jobs check the minimum Rust version and build the fuzz targets and the
-binaries. Every check is to take under 10 minutes; the slowest in run 53008800097, a Windows shard, took
-427 s. macOS is the development
-machine and is not covered by CI: run the checks there to cover the Apple-only code and tests. The tests take
-about 17 minutes on an M-series Mac.
+commands, and test jobs run the tests with [cargo-nextest](https://nexte.st/) (`--profile ci`, Windows in 5
+shards) and the doctests. The tests that take snapshots (binaries `vss_*`) run in 5 further Windows jobs.
+Further jobs check the minimum Rust version and build the fuzz targets and the binaries. Every check is to
+take under 10 minutes; the slowest in run 53110126536, a snapshot job, took 478 s. The jobs in `ci.yml` are
+stopped after 10 minutes, and a test after 5. macOS is the development machine and is not covered by CI: run
+the checks there to cover the Apple-only code and tests. The tests take about 17 minutes on an M-series Mac.
 
 ```bash
 cargo fmt --all --check
@@ -46,6 +47,10 @@ cargo clippy --locked --target x86_64-pc-windows-gnu -p skugga-os -p skugga-guar
 
 Some tests run on certain systems only; see the [test plan](test-plan.md). The Windows tests that create
 VHDX files and shares work on GitHub-hosted runners only; on any other Windows computer they fail on purpose.
+
+On Windows, build with the MSVC toolchain: the C++ shim of `skugga-windows` needs the VSS headers and
+libraries, and is not compiled for other targets, so a GNU build of `skugga` is not supported. The tests of
+`skugga-windows` enable its feature `delete-snapshots`, which does not compile with `--release`.
 
 ## Fuzzing
 

@@ -456,7 +456,10 @@ dependencies = [
  "clap",
  "skugga-engine",
  "skugga-format",
+ "skugga-guard",
+ "skugga-os",
  "skugga-repo",
+ "skugga-windows",
  "tempfile",
  "thiserror",
 ]
@@ -515,6 +518,20 @@ dependencies = [
  "skugga-os",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "skugga-windows"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "skugga-engine",
+ "skugga-format",
+ "skugga-guard",
+ "skugga-os",
+ "skugga-repo",
+ "skugga-windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
-//! The only place that starts a program that can change disks (write-guard BR-06). It runs only
-//! on a hosted runner. A disk is named only by the image that the harness made, and a volume by its
-//! GUID.
+//! The only place that starts a program that can change disks, or the function that deletes a
+//! snapshot (write-guard BR-06). It runs only on a hosted runner. A disk is named only by the image
+//! that the harness made, and a volume by its GUID.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use super::disks::Checked;
 use super::image::{AttachedDisk, Image};
+use super::names::{Letter, SnapshotId, VolumeName};
 use super::queries::Query;
+use super::volumes::NewVolume;
 #[cfg(windows)]
 use super::windows_disks;
 
@@ -22,55 +24,22 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// <https://learn.microsoft.com/windows-server/administration/windows-commands/diskpart-scripts-and-examples>
 const PAUSE: Duration = Duration::from_secs(15);
 
-/// A volume by its GUID, which no other volume has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VolumeName(String);
-
-impl VolumeName {
-    /// Understands the forms with and without a backslash at the end.
-    pub fn parse(text: &str) -> Option<Self> {
-        let name = text.strip_suffix('\\').unwrap_or(text);
-        let guid = name.strip_prefix(r"\\?\Volume{")?.strip_suffix('}')?;
-        let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
-        let is_guid = guid.len() == 36 && guid.bytes().all(is_part);
-        is_guid.then(|| Self(format!(r"\\?\Volume{{{}}}", guid.to_ascii_lowercase())))
-    }
-
-    /// The volume itself, and not its root folder.
-    pub fn device(&self) -> &str {
-        &self.0
-    }
-
-    /// The root folder, which exists once the volume is formatted.
-    pub fn root(&self) -> PathBuf {
-        PathBuf::from(format!(r"{}\", self.0))
-    }
-}
-
-/// A drive letter. It is chosen while the test runs, and never written in one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Letter(char);
-
-impl Letter {
-    /// All that a volume may be given, starting with those that are rarely in use.
-    pub fn all() -> impl Iterator<Item = Self> {
-        ('D'..='Z').rev().map(Self)
-    }
-
-    pub fn root(self) -> PathBuf {
-        PathBuf::from(format!(r"{}:\", self.0))
-    }
-}
-
 /// All that is done without a check. Nothing here changes the content of a disk; that is a
 /// [`Change`].
 #[derive(Debug, Clone, Copy)]
 pub enum Request<'a> {
     /// Makes an image of 64 MiB, which is not attached.
     Create(&'a Image),
-    /// Makes an image of 256 MiB. One of 64 MiB fits on its volume, although it grows in steps of
-    /// 32 MiB.
+    /// Makes an image of 1 GiB, which takes that much only once it is full. Its volume has room for
+    /// another image, and for what Windows keeps for a snapshot, which is at least 320 MiB.
     CreateLarge(&'a Image),
+    /// Makes an image of any size and with logical sectors of 512 or 4096 bytes, which `diskpart`
+    /// cannot. It takes that much only once it is full.
+    CreateSized {
+        image: &'a Image,
+        gib: u32,
+        sector_size: u32,
+    },
     /// Makes an image that holds only the differences to another one. It is not attached.
     CreateChild {
         child: &'a Image,
@@ -88,7 +57,18 @@ impl Request<'_> {
     pub fn start(self) -> Start {
         Start::Diskpart(match self {
             Request::Create(image) => vec![image.create(64)],
-            Request::CreateLarge(image) => vec![image.create(256)],
+            Request::CreateLarge(image) => vec![image.create(1024)],
+            Request::CreateSized {
+                image,
+                gib,
+                sector_size,
+            } => {
+                return Start::NewImage {
+                    path: image.path().to_owned(),
+                    size: u64::from(gib) << 30,
+                    sector_size,
+                };
+            }
             Request::CreateChild { child, parent } => {
                 let (child, parent) = (child.path().display(), parent.path().display());
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]
@@ -106,33 +86,79 @@ impl Request<'_> {
 pub enum Change<'a> {
     /// Makes one partition of the whole disk, and formats that with NTFS.
     Format(AttachedDisk<'a>),
+    /// Makes a further partition, and formats that.
+    AddVolume(AttachedDisk<'a>, NewVolume),
     /// The folder is empty and becomes a mount point.
     Mount(&'a VolumeName, &'a Path),
     AssignLetter(&'a VolumeName, Letter),
     RemoveLetter(Letter),
+    /// Marks the volume for a check.
+    SetDirty(&'a VolumeName),
+    /// Windows mounts the volume again as soon as it is used.
+    Dismount(&'a VolumeName),
+    /// Allows the snapshots of the volume the least space that Windows takes, on the volume itself.
+    LimitShadowStorage(&'a VolumeName),
+    /// The only form of a deletion. `vssadmin` would refuse a snapshot for a backup, which is not
+    /// of the type "client-accessible".
+    DeleteSnapshot(SnapshotId),
 }
 
 /// What is started for a request or a change.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start {
     Diskpart(Vec<String>),
+    /// No program, but a call that makes a file.
+    NewImage {
+        path: PathBuf,
+        size: u64,
+        sector_size: u32,
+    },
     /// `mountvol` with these arguments.
     MountVol(Vec<OsString>),
+    /// `fsutil` with these arguments.
+    FsUtil(Vec<OsString>),
+    /// `vssadmin` with these arguments.
+    VssAdmin(Vec<OsString>),
     PowerShell(String),
+    /// No program, but the [`Deletion`] of the harness.
+    DeleteSnapshot(SnapshotId),
 }
+
+/// Deletes the snapshot with this id, and no other.
+pub type Deletion = fn(SnapshotId) -> Result<(), String>;
 
 impl Change<'_> {
     pub fn start(&self) -> Start {
-        let letter = |letter: &Letter| OsString::from(format!("{}:", letter.0));
         match self {
             Change::Format(disk) => disk.format(),
+            Change::AddVolume(disk, new) => disk.add_volume(*new),
             Change::Mount(volume, folder) => {
                 Start::MountVol(vec![folder.into(), volume.root().into()])
             }
             Change::AssignLetter(volume, it) => {
-                Start::MountVol(vec![letter(it), volume.root().into()])
+                Start::MountVol(vec![it.name().into(), volume.root().into()])
             }
-            Change::RemoveLetter(it) => Start::MountVol(vec![letter(it), "/D".into()]),
+            Change::RemoveLetter(it) => Start::MountVol(vec![it.name().into(), "/D".into()]),
+            Change::SetDirty(volume) => {
+                Start::FsUtil(vec!["dirty".into(), "set".into(), volume.device().into()])
+            }
+            Change::Dismount(volume) => Start::FsUtil(vec![
+                "volume".into(),
+                "dismount".into(),
+                volume.device().into(),
+            ]),
+            Change::LimitShadowStorage(volume) => {
+                let root = volume.root();
+                let root = root.display();
+                Start::VssAdmin(vec![
+                    "add".into(),
+                    "shadowstorage".into(),
+                    format!("/for={root}").into(),
+                    format!("/on={root}").into(),
+                    "/maxsize=320MB".into(),
+                ])
+            }
+            Change::DeleteSnapshot(id) => Start::DeleteSnapshot(*id),
         }
     }
 }
@@ -150,6 +176,11 @@ pub trait Machine {
     /// The names of all volumes, one on each line.
     fn volumes(&self) -> Result<String, String> {
         Err("the volumes are not known here".to_owned())
+    }
+
+    /// The list of all snapshots of the computer.
+    fn snapshots(&self) -> Result<String, String> {
+        Err("the snapshots are not known here".to_owned())
     }
 
     /// The number of the disk that the attached image is.
@@ -178,6 +209,7 @@ pub struct Programs {
     system: PathBuf,
     /// Where the script and the output are written. Two runs must not use it at the same time.
     directory: PathBuf,
+    deletion: Option<Deletion>,
 }
 
 impl Programs {
@@ -185,10 +217,12 @@ impl Programs {
     pub(super) fn new(
         directory: &Path,
         variable: impl Fn(&str) -> Option<String>,
+        deletion: Option<Deletion>,
     ) -> Result<Self, String> {
         Ok(Self {
             system: system_folder_of_runner(variable)?,
             directory: directory.to_owned(),
+            deletion,
         })
     }
 
@@ -199,12 +233,32 @@ impl Programs {
                 powershell(&self.system, &script, &log)
             }
             Start::Diskpart(script) => self.diskpart(&script),
-            Start::MountVol(arguments) => {
-                let mut command = Command::new(self.system.join("mountvol.exe"));
-                command.args(arguments);
-                finish(command, &self.directory.join("mountvol.log"))
+            #[cfg(windows)]
+            Start::NewImage {
+                path,
+                size,
+                sector_size,
+            } => match skugga_os::create_image(&path, size, sector_size) {
+                Ok(()) => Ok(String::new()),
+                Err(error) => Err(format!("{}: {error}", path.display())),
+            },
+            #[cfg(not(windows))]
+            Start::NewImage { .. } => Err("only Windows makes such an image".to_owned()),
+            Start::MountVol(arguments) => self.program("mountvol", &arguments),
+            Start::FsUtil(arguments) => self.program("fsutil", &arguments),
+            Start::VssAdmin(arguments) => self.program("vssadmin", &arguments),
+            Start::DeleteSnapshot(id) => {
+                let delete = self.deletion.ok_or("this harness deletes no snapshot")?;
+                STARTED.set(STARTED.get() + 1);
+                delete(id).map(|()| String::new())
             }
         }
+    }
+
+    fn program(&self, name: &str, arguments: &[OsString]) -> Result<String, String> {
+        let mut command = Command::new(self.system.join(format!("{name}.exe")));
+        command.args(arguments);
+        finish(command, &self.directory.join(format!("{name}.log")))
     }
 
     fn diskpart(&self, script: &[String]) -> Result<String, String> {
@@ -241,6 +295,10 @@ impl Machine for Programs {
 
     fn volumes(&self) -> Result<String, String> {
         Query::Volumes.start(&self.system, &self.directory.join("volumes.log"))
+    }
+
+    fn snapshots(&self) -> Result<String, String> {
+        Query::Snapshots.start(&self.system, &self.directory.join("snapshots.log"))
     }
 
     #[cfg(windows)]
@@ -314,7 +372,8 @@ thread_local! {
     static STARTED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// How many programs the current test has started. Other tests run on threads of their own.
+/// How many programs and deletions the current test has started. Other tests run on threads of
+/// their own.
 pub fn started() -> usize {
     STARTED.get()
 }

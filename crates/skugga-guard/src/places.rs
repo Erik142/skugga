@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use skugga_os::BackingImage;
+use skugga_os::{BackingImage, VolumeExtent};
 
 use crate::collect::Deadline;
 use crate::facts::{BusType, Places};
@@ -63,6 +63,13 @@ pub(crate) trait Computer: Send + Sync + 'static {
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>>;
 }
 
+/// Also knows where on its disks a volume is. Only who does not write a disk needs this: one that is
+/// written is protected as a whole.
+pub(crate) trait Volumes: Computer {
+    /// One for each part of the volume.
+    fn extents_of(&self, volume: &VolumeName) -> io::Result<Vec<VolumeExtent>>;
+}
+
 /// How to reach the volume of a file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum VolumeName {
@@ -115,6 +122,25 @@ pub(crate) fn disks_below<C: Computer>(computer: &C, files: &[String]) -> io::Re
     with_outer_disks(computer, disks_with(computer, files)?)
 }
 
+/// Where the volumes with these files are, and those that hold the files of the virtual disks among
+/// them, down to disks that are not virtual.
+pub(crate) fn volumes_below<C: Volumes>(
+    computer: &C,
+    mut files: Vec<String>,
+) -> io::Result<Vec<VolumeExtent>> {
+    let mut found = Vec::new();
+    for _ in 0..LEVELS {
+        let extents = extents_with(computer, &files)?;
+        let disks = extents.iter().map(|extent| extent.disk).collect();
+        found.extend(extents);
+        files = files_of(computer, &disks)?;
+        if files.is_empty() {
+            return Ok(found);
+        }
+    }
+    Err(io::Error::other("too many disks inside each other"))
+}
+
 /// Adds the disks that hold the files of the virtual ones, down to those that are not virtual.
 fn with_outer_disks<C: Computer>(computer: &C, disks: BTreeSet<u32>) -> io::Result<Vec<u32>> {
     let mut found = BTreeSet::new();
@@ -139,6 +165,20 @@ fn disks_with<C: Computer>(computer: &C, files: &[String]) -> io::Result<BTreeSe
             return Err(io::Error::other("a volume that is on no disk"));
         }
         found.extend(disks);
+    }
+    Ok(found)
+}
+
+/// Empty only if there are no files.
+fn extents_with<C: Volumes>(computer: &C, files: &[String]) -> io::Result<Vec<VolumeExtent>> {
+    let mut found = Vec::new();
+    for file in files {
+        let volume = VolumeName::of(file).ok_or(io::ErrorKind::InvalidData)?;
+        let extents = computer.extents_of(&volume)?;
+        if extents.is_empty() {
+            return Err(io::Error::other("a volume that is on no disk"));
+        }
+        found.extend(extents);
     }
     Ok(found)
 }

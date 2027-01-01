@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::ERROR_VIRTDISK_NOT_VIRTUAL_DISK;
-use windows_sys::Win32::Storage::FileSystem::FILE_DEVICE_DISK;
+use windows_sys::Win32::Storage::FileSystem::{FILE_DEVICE_DISK, QueryDosDeviceW};
 use windows_sys::Win32::Storage::Vhd::{
     GET_STORAGE_DEPENDENCY_FLAG_DISK_HANDLE, GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES,
     GetStorageDependencyInformation, STORAGE_DEPENDENCY_INFO, STORAGE_DEPENDENCY_INFO_TYPE_2,
@@ -26,9 +26,24 @@ use windows_sys::Win32::System::Ioctl::{
 };
 use windows_sys::core::PCWSTR;
 
-use super::control::{Answer, request};
+use super::control::request;
 use super::copy_text;
+use crate::answer::{self, Answer};
 use crate::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, PartitionType};
+
+/// The numbers of all disks, in rising order. Asks for the names of the devices, and opens none.
+pub fn numbers() -> io::Result<Vec<u32>> {
+    // Far more than a computer has. A longer list is an error.
+    let mut names = vec![0; 1 << 20];
+    let capacity = u32::try_from(names.len()).map_err(io::Error::other)?;
+    // SAFETY: without a name this asks for all of them. `names` is writable for `capacity` units.
+    let length = unsafe { QueryDosDeviceW(ptr::null(), names.as_mut_ptr(), capacity) };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let length = usize::try_from(length).map_err(io::Error::other)?;
+    answer::disk_numbers(names.get(..length).ok_or(io::ErrorKind::InvalidData)?)
+}
 
 /// The number in the name of the disk. Fails for a partition, and for what is no disk.
 pub fn number(disk: &File) -> io::Result<u32> {
@@ -72,6 +87,15 @@ pub fn sector_size(disk: &File) -> io::Result<u32> {
     property(disk, StorageAccessAlignmentProperty)?.u32(offset_of!(
         STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR,
         BytesPerLogicalSector
+    ))
+}
+
+/// The size of a physical sector in bytes, as the disk states it. It can be larger than a logical
+/// one.
+pub fn physical_sector_size(disk: &File) -> io::Result<u32> {
+    property(disk, StorageAccessAlignmentProperty)?.u32(offset_of!(
+        STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR,
+        BytesPerPhysicalSector
     ))
 }
 

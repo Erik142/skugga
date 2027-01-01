@@ -1,5 +1,6 @@
 use std::io;
 
+use skugga_engine::disk::{HResult, SnapshotStage};
 use skugga_engine::error::TargetOp;
 use skugga_format::Feature;
 use skugga_format::gpt::TableCopy;
@@ -72,6 +73,27 @@ fn unreadable() -> Error {
     }
 }
 
+fn unreadable_source() -> Error {
+    Error::Source {
+        offset: 0,
+        source: io::Error::other(""),
+    }
+}
+
+fn unsupported_partition() -> Error {
+    Error::UnsupportedPartition {
+        partition: 1,
+        what: "",
+    }
+}
+
+fn no_privileges() -> Error {
+    Error::Snapshot {
+        stage: SnapshotStage::Privileges,
+        code: HResult(0x8007_0005),
+    }
+}
+
 #[test]
 fn every_error_has_its_exit_code() {
     let io = || io::Error::other("");
@@ -81,13 +103,9 @@ fn every_error_has_its_exit_code() {
         (Error::InvalidArgument { detail: "" }, 2),
         (Error::Unsupported { what: "" }, 1),
         (Error::InvalidTable { table, detail: "" }, 1),
-        (
-            Error::Source {
-                offset: 0,
-                source: io(),
-            },
-            1,
-        ),
+        (unreadable_source(), 1),
+        (unsupported_partition(), 1),
+        (no_privileges(), 1),
         (target_full(), 1),
         (Error::EncryptedVolume { partition: 1 }, 1),
         (Error::Cancelled, 1),

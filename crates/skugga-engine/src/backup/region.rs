@@ -8,7 +8,6 @@ use skugga_format::region_map::{CHUNKS_PER_REGION, RegionShape};
 
 use super::partitions::{Planned, source_range};
 use crate::Error;
-use crate::source::BlockSource;
 
 /// Up to 1024 consecutive chunks of a stream.
 pub(super) struct Region {
@@ -130,13 +129,12 @@ impl Units {
 /// All regions of the stored streams, in order. The used units of a region are only read when
 /// the iterator gets to it.
 pub(super) fn regions<'a>(
-    source: &'a dyn BlockSource,
-    planned: &'a [Planned],
+    planned: &'a [Planned<'a>],
     sector_size: u32,
     chunk_size: ChunkSize,
 ) -> impl Iterator<Item = Result<Region, Error>> + 'a {
     let is_stored =
-        |(_, planned): &(_, &Planned)| planned.stream.content != StreamContent::NotStored;
+        |(_, planned): &(_, &Planned<'_>)| planned.stream.content != StreamContent::NotStored;
     let streams = planned.iter().enumerate().filter(is_stored);
     streams.flat_map(move |(index, planned)| {
         let partition = source_range(&planned.stream, sector_size);
@@ -146,7 +144,7 @@ pub(super) fn regions<'a>(
                 stream: index,
                 region,
             };
-            let units = read_units(source, planned, &partition, region_window(key, chunk_size));
+            let units = read_units(planned, &partition, region_window(key, chunk_size));
             Some(units.map(|units| Region {
                 key,
                 shape,
@@ -166,16 +164,15 @@ fn region_window(key: RegionKey, chunk_size: ChunkSize) -> Range<u64> {
 
 /// `window` is relative to the partition. Its start is inside, but not always its end.
 fn read_units(
-    source: &dyn BlockSource,
-    planned: &Planned,
+    planned: &Planned<'_>,
     partition: &Range<u64>,
     window: Range<u64>,
 ) -> Result<Units, Error> {
     let window = window.start..window.end.min(planned.stream.len);
     let size = u64::from(planned.stream.allocation_unit.bytes());
-    let used = match &planned.clusters {
+    let used = match &planned.used {
         // A region has at least 32 clusters, and their number is a multiple of 8.
-        Some(clusters) => clusters.within(source, window.clone())?,
+        Some(used) => used(window.clone())?,
         None => all_used((window.end - window.start).div_ceil(size)),
     };
     Ok(Units {

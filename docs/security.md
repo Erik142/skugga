@@ -14,5 +14,8 @@ skugga is experimental and has had no independent security audit.
   the test harness recorded, and refuses physical disks ([architecture](architecture.md), section 9). It
   prevents mistakes, not an administrator who edits its ledger on purpose. Known gaps are in the
   [test plan](test-plan.md), section 11.
+- **`disks` and `backup --disk` run as administrator** and open the source for reading only. An unlocked
+  BitLocker volume is stored decrypted. While it runs, COM in the process accepts calls of any local caller
+  ([test plan](test-plan.md), section 12).
 - **Restored images hold everything** that was on the disk. A new target file is private to its owner on
   macOS and Linux; on Windows it inherits the access control list of its directory.

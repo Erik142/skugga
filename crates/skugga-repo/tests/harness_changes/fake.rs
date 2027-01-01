@@ -11,13 +11,19 @@ use tempfile::TempDir;
 use super::ledger::{self, PLAIN};
 use super::vhdx::disks::Checked;
 use super::vhdx::image::Image;
-use super::vhdx::programs::{Letter, Machine, Request, Start, VolumeName};
+use super::vhdx::names::{Letter, SnapshotId, VolumeName};
+use super::vhdx::programs::{Machine, Request, Start};
 use super::vhdx::{Harness, Vhdx};
 
-/// The volume that the fake has on a disk.
+/// The first volume that the fake has on a disk. The number of a further one is 100 higher each.
 pub fn volume_of(disk: u32) -> VolumeName {
     let name = format!(r"\\?\Volume{{0a000000-0000-0000-0000-{disk:012}}}");
     VolumeName::parse(&name).unwrap()
+}
+
+/// The id of the snapshot that the fake has of the first volume on a disk.
+pub fn snapshot_of(disk: u8) -> SnapshotId {
+    SnapshotId::from([disk; 16])
 }
 
 /// What the fake answers, and what it was asked to do.
@@ -31,6 +37,7 @@ pub struct State {
     pub marked: Option<&'static [u32]>,
     pub volumes: Vec<(VolumeName, Vec<u32>)>,
     pub letters: Vec<(PathBuf, VolumeName)>,
+    pub snapshots: Vec<(SnapshotId, VolumeName)>,
     /// The checks of the guard, and all programs that a change needs.
     events: Vec<String>,
 }
@@ -78,7 +85,11 @@ impl Fake {
         self.note("format");
         let mut state = self.0.borrow_mut();
         let disk = state.disk_of(Path::new(image.unwrap()))?;
-        state.volumes.push((volume_of(disk), vec![disk]));
+        let known = state.volumes.iter().filter(|(_, on)| *on == [disk]);
+        let number = known
+            .zip(1..)
+            .fold(disk, |_, (_, index)| disk + 100 * index);
+        state.volumes.push((volume_of(number), vec![disk]));
         Ok(())
     }
 }
@@ -86,9 +97,9 @@ impl Fake {
 impl Machine for Fake {
     fn run(&self, request: Request) -> Result<String, String> {
         match request {
-            Request::Create(image) | Request::CreateLarge(image) => {
-                fs::write(image.path(), "").unwrap()
-            }
+            Request::Create(image)
+            | Request::CreateLarge(image)
+            | Request::CreateSized { image, .. } => fs::write(image.path(), "").unwrap(),
             Request::Attach(image) => self.0.borrow_mut().attach(image.path()),
             Request::Detach(image) => self.0.borrow_mut().detach(image.path()),
             Request::Selected(disk) => {
@@ -108,10 +119,18 @@ impl Machine for Fake {
         match change.start() {
             Start::Diskpart(script) => self.format(script[0].split('"').nth(1))?,
             Start::PowerShell(script) => self.format(script.split('\'').nth(1))?,
+            start @ Start::NewImage { .. } => panic!("{start:?}"),
             Start::MountVol(arguments) => {
                 let volume = arguments[1].to_str().and_then(VolumeName::parse);
                 self.note(volume.as_ref().map_or("remove", |_| "mount"));
                 self.0.borrow_mut().mount(&arguments[0], volume);
+            }
+            Start::FsUtil(arguments) => self.note(arguments[0].to_str().unwrap()),
+            Start::VssAdmin(arguments) => self.note(arguments[0].to_str().unwrap()),
+            Start::DeleteSnapshot(deleted) => {
+                self.note("delete");
+                let mut state = self.0.borrow_mut();
+                state.snapshots.retain(|(id, _)| *id != deleted);
             }
         }
         Ok(String::new())
@@ -123,6 +142,11 @@ impl Machine for Fake {
         let names = state.volumes.iter().map(|(name, _)| name.root());
         let lines: Vec<_> = names.map(|name| name.display().to_string()).collect();
         Ok(lines.join("\r\n"))
+    }
+
+    fn snapshots(&self) -> Result<String, String> {
+        self.note("snapshots");
+        Ok(list_of_snapshots(&self.0.borrow().snapshots))
     }
 
     fn disk_of(&self, image: &Image) -> Result<u32, String> {
@@ -178,6 +202,9 @@ impl Setup {
             marked: None,
             volumes: vec![(volume_of(0), vec![0])],
             letters: vec![(last, volume_of(0))],
+            snapshots: [0, 5]
+                .map(|disk| (snapshot_of(disk), volume_of(disk.into())))
+                .into(),
             events: Vec::new(),
         }));
         let directory = tempfile::tempdir().unwrap();
@@ -206,6 +233,24 @@ impl Setup {
     pub fn take_events(&self) -> Vec<String> {
         mem::take(&mut self.state.borrow_mut().events)
     }
+}
+
+/// What `vssadmin list shadows` prints. Each snapshot is in a set of its own.
+pub fn list_of_snapshots(snapshots: &[(SnapshotId, VolumeName)]) -> String {
+    let mut lines = vec!["vssadmin 1.1 - Volume Shadow Copy Service".to_owned()];
+    for (id, volume) in snapshots {
+        let volume = volume.root();
+        let volume = volume.display();
+        lines.extend([
+            format!("Contents of shadow copy set ID: {}", snapshot_of(0xEE)),
+            "   Contained 1 shadow copies at creation time: 12/31/2026 1:00:00 PM".to_owned(),
+            format!("      Shadow Copy ID: {id}"),
+            format!("         Original Volume: (T:){volume}"),
+            "         Shadow Copy Volume: HarddiskVolumeShadowCopy1".to_owned(),
+            String::new(),
+        ]);
+    }
+    lines.join("\r\n")
 }
 
 /// What `list disk` prints, with a mark at these disks. The last column has stars of its own.

@@ -12,8 +12,8 @@ use std::process::Command;
 
 use allowed::{ALLOWED, Purpose};
 use rules::{
-    ACCESS_MODE, APIS, CMDLETS, CONTROL_CODES, DEVICE_PATHS, DRIVE_PATH, FORMAT_COMMANDS, Finding,
-    MISSING, OFFLINE, PROGRAMS, SECOND_GUARD, START, VERBATIM, WRITE_REQUESTS, search,
+    ACCESS_MODE, APIS, CMDLETS, CONTROL_CODES, DELETION, DEVICE_PATHS, DRIVE_PATH, FORMAT_COMMANDS,
+    Finding, MISSING, OFFLINE, PROGRAMS, SECOND_GUARD, START, VERBATIM, WRITE_REQUESTS, search,
 };
 use tempfile::TempDir;
 
@@ -160,6 +160,34 @@ fn add_offline(sample: &mut Sample) {
     }
 }
 
+fn add_deletion(sample: &mut Sample) {
+    let others = [
+        Purpose::Read,
+        Purpose::Offline,
+        Purpose::Harness,
+        Purpose::Script,
+        Purpose::Mention,
+        Purpose::RefusalTest,
+    ];
+    for name in DELETION {
+        for line in [format!("x.{name}(id);"), format!("// \"{name}\"")] {
+            sample.add(("cpp", None), &line, &[name]);
+            sample.add_for(&others, &line, &[name]);
+            sample.add(("rs", Some(Purpose::Deletion)), &line, &[]);
+        }
+    }
+    // Such a file may do nothing else that is looked for.
+    for (line, what) in [
+        (format!("{}(x)", APIS[0]), APIS[0]),
+        (format!("{}X", CONTROL_CODES[0]), CONTROL_CODES[0]),
+        (format!("\"{}0\"", DEVICE_PATHS[4].0), DEVICE_PATHS[4].1),
+        (format!("{}(x)", OFFLINE[0]), OFFLINE[0]),
+        (format!("run(\"{}\")", PROGRAMS[3]), PROGRAMS[3]),
+    ] {
+        sample.add(("rs", Some(Purpose::Deletion)), &line, &[what]);
+    }
+}
+
 /// The purposes of a file that names programs without a report.
 const HARNESS: [Purpose; 2] = [Purpose::Harness, Purpose::Script];
 
@@ -268,6 +296,7 @@ fn source_search_finds_violations() {
     add_names_and_paths(&mut sample);
     add_write_requests(&mut sample);
     add_offline(&mut sample);
+    add_deletion(&mut sample);
     add_programs(&mut sample);
     add_other_commands(&mut sample);
     add_mentions(&mut sample);

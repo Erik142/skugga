@@ -72,6 +72,7 @@ fn content(source: SourceKind, consistency: Consistency) -> ManifestContent {
         streams: vec![stream(u32::from(!is_volume), consistency)],
         omitted: vec![],
         statistics: None,
+        failed_writers: None,
         unreadable: vec![],
     };
     if !is_volume {

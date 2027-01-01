@@ -11,7 +11,7 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | T1 | Mac, `cargo test` | Format, repository, pipeline, GPT and NTFS parsing, raw-image backup and restore (M2), guard policy (M3), with fakes and image files. Every change |
 | T2 | Mac, cargo-fuzz (nightly) | Parsers |
 | T3 | Local arm64 Linux VM on the Mac (to be made) and CI (x86_64) | Portable core on Linux |
-| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 4 nextest shards); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
+| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 5 nextest shards, and the tests with snapshots, binaries `vss_*`, in 5 jobs of their own); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
 | T4 | Windows 11 x86_64 VM under KVM on the rented host, over SSH | From M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker; with Samba and a firewall on the host, SMB tests and fault injection |
 | T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
@@ -33,7 +33,7 @@ A loopback share (`\\localhost\...`) says nothing about a real network, a NAS or
 
 **On the runner.** The VHDX harness and the share helper (`crates/skugga-repo/tests/common`) refuse to run anywhere but on a GitHub-hosted runner.
 
-- **Changes.** The harness creates, attaches and detaches images, and partitions, formats (NTFS), mounts and assigns or removes drive letters. A change takes only objects made from an image that the same test attached, and right before it the write guard's `check` has to accept the disk. All programs that can change disks are started by one module (`programs.rs`). This rule (write-guard BR-06) holds for every setup script, also in a VM.
+- **Changes.** The harness creates, attaches and detaches images, and partitions, formats (NTFS), mounts and assigns or removes drive letters; for the backup tests it also adds several volumes (NTFS and FAT32), sets the dirty flag, dismounts, limits shadow storage and can delete a snapshot by its id. A change takes only objects made from an image that the same test attached, and right before it the write guard's `check` has to accept the disk. All programs that can change disks are started by one module (`programs.rs`). It also deletes snapshots, through a function of the VSS shim, because `vssadmin` refuses this type: one at a time, by the id it was created with, and only of a volume that the harness made. That function exists only with the feature `delete-snapshots` of `skugga-windows`, which its tests enable and a release build refuses. This rule (write-guard BR-06) holds for every setup script, also in a VM.
 - **Ledger.** `%ProgramData%\skugga\test-vhdx\ledger.txt`, in folders and a file that only Administrators and SYSTEM can change. Images lie in the same folder, and each is recorded before it is attached; only tests of the guard leave the entry out. One harness at a time holds the ledger.
 - **Marker.** The harness creates `%ProgramData%\skugga\NO-PHYSICAL-WRITES` on the runner.
 - **Cleanup.** Images are detached, deleted and removed from the ledger when the test ends, also after a panic. The next start removes what a killed run left in the ledger. An unrecorded image of a killed run stays.
@@ -122,6 +122,8 @@ Samba on the rented host stands in for TrueNAS. A final manual run against a rea
 | 5 Clone | Round trip; second clone writes only differing chunks (counted); target altered between runs is repaired; interruption; boot | T1, T4, T5 | Clone boots; write count as expected |
 | 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network | T5 | End-to-end recovery without Windows |
 
+The rule "a second run with no changes stores zero data chunks" holds for images only. On Windows, taking the snapshot itself changes the volume, so vss-backup AC-09 applies instead: at most as many new blobs as chunks differ between the two snapshots or have shadow storage files that were read differently. AC-10 measures and prints these numbers for a volume that no test writes to.
+
 NTFS test images for M2 are committed under `crates/skugga-engine/tests/data/ntfs`, each with its `$Bitmap` and a record of cluster size, cluster count and serial number. `tools/make-ntfs-fixtures.sh` made them with ntfs-3g in a throwaway Debian container; the tests need neither. Volumes formatted by Windows follow in M3.
 
 ## 8. What this plan cannot prove
@@ -201,4 +203,37 @@ Known gaps, found in review and not fixed (low):
 - The source search does not report `fs::write(` or `File::create` in files that are listed as not writing.
 - The source search does not know `New-Volume`, `Reset-PhysicalDisk`, the `*-StoragePool` and `*-VirtualDisk` cmdlets, the CIM method `Format`, a plain `format D:`, `NtDeviceIoControlFile`, `NtFsControlFile`, `NtWriteFile`, `SetVolumeMountPoint` or `\\?\STORAGE#`.
 - Each lookup of a share leaks the answer of `NetShareGetInfo`: freeing it needs a `windows-sys` feature that is not approved.
+
+## 12. Milestone 3 part 3: VSS backup, not verified
+
+Criteria of [vss-backup.md](https://github.com/Erik142/skugga/blob/main/reqs/vss-backup.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files.
+
+### Content checks and shadow storage
+
+AC-01, AC-03, AC-04, AC-09, AC-10 and a test that repeated backups failed now and then on clusters of VSS's shadow storage files, for which a snapshot can return something else at each read. Decided: the checks skip the content of these clusters, and only these, if Windows names such a file as their owner. Each test prints how many it skipped. AC-09 and AC-10 count chunks with such clusters as differing. For AC-03, run 53131299255 showed that each second block with a number is in such a file. Since the change these tests passed in the four runs 53131299255 to 53136098668.
+
+### Not verified
+
+| Item | Environment | State |
+|---|---|---|
+| AC-06 `fast_startup_is_recognised` | [VM] | PENDING, NOT VERIFIED (no rented host) |
+| AC-22 `needs_administrator_rights` | [VM] | PENDING, NOT VERIFIED (a [P] test of the error mapping only) |
+| AC-26 `unlocked_bitlocker_volume_is_stored_decrypted` | [VM] | PENDING, NOT VERIFIED (FR-19 not shown on a real volume) |
+| AC-27 `locked_or_converting_volume_is_refused` | [VM] | PENDING, NOT VERIFIED (FR-20 not shown on a real volume) |
+| NFR-02: every [R] criterion once in the VM (needed for the format freeze) | [VM] | PENDING, NOT VERIFIED |
+| Windows 11 | [VM] | NOT VERIFIED (shadow storage defaults and writers can differ) |
+| Real disks, vendor storage drivers, databases during a snapshot | - | NOT VERIFIED |
+| The volume that Windows itself runs from | - | NOT VERIFIED |
+| Restore points and Previous Versions work after a restore (the stored shadow storage files may not be usable) | [VM] | NOT VERIFIED |
+| A repository on Storage Spaces is refused | - | NOT VERIFIED on a real pool (fake only) |
+| 30-minute run of `fuzz_manifest` with failed writers | T2 | PENDING; it ran for 10 minutes |
+
+Known gaps, found in review and not fixed (low):
+
+- A repository path that leads back to this computer through a share name that this computer does not have, for example a DFS path, is accepted as another computer. A repository on a volume that is stored is then not refused.
+- The place of the repository is checked before the run only.
+- The questions about BitLocker have no time limit over all of them.
+- COM in `skugga` accepts calls of any local caller, because VSS writers call back into the process.
+
+The security review ran no secret scanner and no check of the dependencies for known vulnerabilities.
 

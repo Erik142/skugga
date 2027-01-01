@@ -18,7 +18,8 @@ are in the [format](format.md), made on synthetic data.
 
 | Setting | Option | Default |
 |---|---|---|
-| Label shown by `list` | `--label` | The file name of the image |
+| Label shown by `list` | `--label` | The file name of the image, or the model of the disk |
+| Partitions to leave out of a disk backup | `--exclude` | None |
 | Sector size of the image | `--sector-size 512` or `4096` | Detected; only needed if that fails |
 
 ## Where the repository is

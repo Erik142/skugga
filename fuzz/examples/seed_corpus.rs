@@ -51,6 +51,7 @@ fn main() {
     let manifests = files(&golden.join("manifests"));
     seed_sealed("manifest", &manifests);
     seed_manifest_tables(&manifests);
+    seed_failed_writers(&manifests);
     seed_unreadable_ranges(&manifests);
     seed_gpt();
     seed_ntfs();
@@ -103,6 +104,29 @@ fn seed_manifest_tables(paths: &[PathBuf]) {
         let content = &file[..file.len() - TRAILER_LEN];
         let name = format!("{}-tables", name(path));
         write("manifest", &name, FIX | FIX_TABLES, &[content]);
+    }
+}
+
+/// The golden manifests with two failed writers, which none of them has. Only that of the disk may
+/// have them.
+fn seed_failed_writers(paths: &[PathBuf]) {
+    let mut section = Vec::new();
+    // Tag 7, not critical, with a body of 64 bytes: entry count, number of failed writers, and
+    // twice a class id, a code, the length of the name and the name.
+    section.extend_from_slice(&[7, 0, 0, 0, 0, 0, 0, 0]);
+    section.extend_from_slice(&64_u64.to_le_bytes());
+    section.extend_from_slice(&[2, 0, 0, 0, 2, 0, 0, 0]);
+    for name in [b"SqlS", b"WMI "] {
+        section.extend_from_slice(&[1; 16]);
+        section.extend_from_slice(&0x8004_23F4_u32.to_le_bytes());
+        section.extend_from_slice(&[4, 0, 0, 0]);
+        section.extend_from_slice(name);
+    }
+    for path in paths {
+        let file = fs::read(path).expect("golden manifest");
+        let content = &file[..file.len() - TRAILER_LEN];
+        let name = format!("{}-writers", name(path));
+        write("manifest", &name, FIX, &[content, &section]);
     }
 }
 

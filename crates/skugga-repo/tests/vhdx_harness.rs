@@ -1,6 +1,8 @@
 //! The harness for disk images: what it asks of `diskpart`, its ledger, and its cleanup after a
 //! failure (write-guard FR-11, FR-12).
 
+#[path = "vhdx_harness/copies.rs"]
+mod copies;
 #[path = "vhdx_harness/images.rs"]
 mod images;
 #[path = "common/ledger.rs"]
@@ -44,7 +46,9 @@ struct Disks {
 impl Disks {
     fn run(&mut self, request: Request) -> Result<String, String> {
         match request {
-            Request::Create(image) | Request::CreateLarge(image) => {
+            Request::Create(image)
+            | Request::CreateLarge(image)
+            | Request::CreateSized { image, .. } => {
                 fs::write(image.path(), "image").unwrap();
             }
             Request::CreateChild { child, parent } => {
@@ -297,11 +301,12 @@ fn other_computers_are_refused() {
     ];
     let program_data = tempfile::tempdir().unwrap();
     let place = program_data.path().to_str().unwrap();
+    let deletion = |id| panic!("{id} is deleted");
     let start = |variables: &[(&str, &str)]| {
         let variables = [variables, &[("SystemRoot", place)]].concat();
         let find = |name: &str| variables.iter().find(|it| it.0 == name);
         let variable = |name: &str| find(name).map(|it| it.1.to_owned());
-        Harness::for_computer(program_data.path(), variable, PLAIN)
+        Harness::for_computer(program_data.path(), variable, PLAIN, Some(deletion))
     };
     for case in cases {
         let error = start(case).err().unwrap_or_default();

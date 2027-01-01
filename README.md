@@ -19,12 +19,15 @@ Deduplicated, compressed and verifiable.
 
 > [!CAUTION]
 > **skugga is not stable and not ready for everyday use. Do not trust it with data you cannot lose.**
-> It cannot back up a real disk yet: it works on disk image files only. The repository format may still
-> change, so a later version may not read what you store today. Nothing is encrypted. There is no stable release.
+> Backing up a disk of a running Windows is new: tried on virtual disks on Windows Server only. The repository format may
+> still change, so a later version may not read what you store today. Nothing is encrypted. There is no stable
+> release.
 
 ## What works today
 
 - **Back up a raw image of a GPT disk** into a repository, and restore it to an image file.
+- **Back up the NTFS data volumes of a running Windows disk** through VSS snapshots (`backup --disk`, `disks`,
+  as administrator; see [usage](docs/usage.md#back-up-a-disk-of-a-running-windows) for the limits).
 - **Only what is used.** For a cleanly closed NTFS partition, free space is not stored.
 - **Deduplication and compression.** A chunk that the repository has is not stored again (BLAKE3, zstd).
 - **Verification.** Every chunk is checked before it is restored; `verify` reads backups back.
@@ -34,12 +37,13 @@ Deduplicated, compressed and verifiable.
 
 ## What does not work yet
 
-Backing up a running Windows system (VSS), writing to a physical disk, a bootable recovery medium,
+Backing up a whole Windows system disk so that it boots, writing to a physical disk, a bootable recovery medium,
 encryption, scheduling and a graphical interface. See [project status](docs/status.md).
 
 ## Quick start
 
-Needs Rust 1.91 or newer and a C compiler.
+Needs Rust 1.91 or newer and a C compiler (on Windows MSVC, from the Visual Studio Build Tools with the C++
+workload).
 
 ```bash
 git clone https://github.com/Erik142/skugga.git

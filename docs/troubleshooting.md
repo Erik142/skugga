@@ -12,6 +12,13 @@
 | `prune` frees nothing | Packs are deleted by a second run at least 72 hours after they were marked |
 | The restored image differs from the source | Expected: free space, space outside partitions and the reserved partition are not stored and read as zeros |
 | `warning: names not durable: ...` (Windows) | The storage does not let skugga flush directories, so a power cut can undo what was just done. In tests, a share that a Windows Server machine opened on itself answered like this |
+| `... stage privileges, which needs administrator rights` | Run `disks` and `backup --disk` as administrator |
+| `partition N is not supported by this version: ...` | Only NTFS data volumes are stored. Leave the partition out with `--exclude N` |
+| `partition N is encrypted with BitLocker` | Unlock the volume, wait until encryption or decryption has ended, or leave it out with `--exclude N` (`--disk` only) |
+| `the repository is on a volume that is to be stored` | Use a repository on another volume |
+| `Windows does not say on which volume the repository is` | Also the answer for a repository on Storage Spaces. Use another place |
+| `the snapshot failed at stage ... (code ...)` | No backup was made. Check that the VSS service is not disabled and that there is room for shadow storage. `0x800705b4` means that a step took over 120 s |
+| `the snapshot is gone` | Windows removed the snapshot during the run, for example because its storage was full. Make more room and run again |
 | Restore to an image file on a share fails (Windows) | Not supported. Restore to a file on a local NTFS disk. An existing file is unchanged |
 | `another program has it open` (Windows) | A virus scanner or another program held a repository file for too long. The text also appears for missing permissions, with "access denied" |
 | A path is refused (Windows) | Devices (`\\.\...`, `NUL`, `CON`, `COM1`, ...) and alternate data streams (`file:name`) are not accepted as image or target |

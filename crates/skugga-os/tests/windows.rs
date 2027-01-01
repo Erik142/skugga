@@ -167,3 +167,73 @@ fn a_write_moves_the_change_time_even_if_the_modification_time_is_put_back() {
     assert_eq!(modified_after, modified);
     assert!(changed_after > changed, "{changed_after} {changed}");
 }
+
+/// The volume of the temporary files, as Windows names it.
+fn temporary_volume() -> String {
+    let folder = std::env::temp_dir();
+    skugga_os::volume_path(folder.to_str().unwrap()).unwrap()
+}
+
+#[test]
+fn disks_and_volumes_are_found_without_opening_them() {
+    let disks = skugga_os::disk::numbers().unwrap();
+    let volumes = skugga_os::volume_names().unwrap();
+    println!("disks {disks:?}, volumes {volumes:?}");
+
+    let own = temporary_volume();
+    assert!(volumes.contains(&own), "{own}");
+    let file_system = skugga_os::file_system(&own).unwrap();
+    assert_eq!(file_system.as_deref(), Some("NTFS"));
+
+    let volume = OpenOptions::new().access_mode(0).open(&own).unwrap();
+    let extents = skugga_os::volume_extents(&volume).unwrap();
+    println!("{own}: {extents:?}");
+    assert!(!extents.is_empty());
+    for extent in &extents {
+        assert!(disks.contains(&extent.disk), "{extent:?}");
+        assert!(extent.offset > 0 && extent.len > 0, "{extent:?}");
+    }
+    let on_disks: Vec<_> = extents.iter().map(|extent| extent.disk).collect();
+    assert_eq!(skugga_os::volume_disks(&volume).unwrap(), on_disks);
+}
+
+/// Needs an administrator, which the runner is. Opens the volume for reading only.
+#[test]
+fn a_running_volume_says_which_clusters_it_uses() {
+    /// Of the bitmap, in bytes.
+    const PIECE: usize = 4096;
+    let volume = File::open(temporary_volume()).unwrap();
+    let ntfs = skugga_os::ntfs_volume(&volume).unwrap();
+    let length = skugga_os::volume_length(&volume).unwrap();
+    let is_dirty = skugga_os::is_volume_dirty(&volume).unwrap();
+    println!("{ntfs:?}, {length} bytes, dirty: {is_dirty}");
+    assert!(ntfs.cluster_count * u64::from(ntfs.cluster_size) <= length);
+
+    // More than one piece, so the first has to end where there is no more room.
+    let second = PIECE as u64 * 8;
+    assert!(ntfs.cluster_count > second);
+    for first_cluster in [0, second] {
+        let piece = skugga_os::volume_bitmap(&volume, first_cluster, PIECE).unwrap();
+        assert_eq!(piece.first_cluster, first_cluster);
+        assert_eq!(piece.clusters_left, ntfs.cluster_count - first_cluster);
+        let bytes = piece.clusters_left.div_ceil(8).min(PIECE as u64);
+        assert_eq!(piece.bits.len() as u64, bytes);
+        // The boot sector is in the first cluster.
+        assert!(first_cluster > 0 || piece.bits[0] & 1 == 1);
+    }
+    skugga_os::allow_reads_after_the_clusters(&volume).unwrap();
+}
+
+/// Needs an administrator, which the runner is.
+#[test]
+fn the_computer_has_a_name_and_an_administrator() {
+    let name = skugga_os::computer_name().unwrap();
+    // This is the older name, which has at most 15 characters. Its case is not fixed.
+    let short = std::env::var("COMPUTERNAME").unwrap();
+    println!("{name}, {short}");
+    assert!(
+        name.to_uppercase().starts_with(&short.to_uppercase()),
+        "{name}, {short}"
+    );
+    assert!(skugga_os::is_administrator().unwrap());
+}

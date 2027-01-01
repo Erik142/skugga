@@ -5,13 +5,15 @@ use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
-use skugga_os::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, disk, offline};
+use skugga_os::{
+    BackingImage, DiskDescription, DiskGeometry, DiskLayout, VolumeExtent, disk, offline,
+};
 
 use crate::authorize::WritableDisk;
 use crate::collect::Disk;
 use crate::facts::BusType;
 use crate::ledger::{self, Entry};
-use crate::places::{Computer, VolumeName};
+use crate::places::{Computer, VolumeName, Volumes};
 
 pub(crate) struct OpenDisk(File);
 
@@ -31,6 +33,13 @@ impl OpenDisk {
 
 fn disk_path(number: u32) -> String {
     format!(r"\\.\PhysicalDrive{number}")
+}
+
+fn open_volume(volume: &VolumeName) -> io::Result<File> {
+    match volume {
+        VolumeName::Device(path) => open(path),
+        VolumeName::Below(path) => open(&skugga_os::volume_path(path)?),
+    }
 }
 
 /// Without any access, so nothing can be read or changed.
@@ -121,11 +130,7 @@ impl Computer for ThisComputer {
     }
 
     fn disks_of(&self, volume: &VolumeName) -> io::Result<Vec<u32>> {
-        let volume = match volume {
-            VolumeName::Device(path) => open(path),
-            VolumeName::Below(path) => open(&skugga_os::volume_path(path)?),
-        };
-        skugga_os::volume_disks(&volume?)
+        skugga_os::volume_disks(&open_volume(volume)?)
     }
 
     fn bus_type(&self, disk: u32) -> io::Result<BusType> {
@@ -144,5 +149,11 @@ impl Computer for ThisComputer {
 
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>> {
         skugga_os::shared_folder(name)
+    }
+}
+
+impl Volumes for ThisComputer {
+    fn extents_of(&self, volume: &VolumeName) -> io::Result<Vec<VolumeExtent>> {
+        skugga_os::volume_extents(&open_volume(volume)?)
     }
 }

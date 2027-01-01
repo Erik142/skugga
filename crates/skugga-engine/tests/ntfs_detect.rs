@@ -103,9 +103,9 @@ fn ntfs_boot_sector_with_impossible_sizes_is_invalid() {
         (512, 0x81, -10, CLUSTER),
         (512, 8, 0, RECORD),
         (512, 1, 3, RECORD),
-        // Records below a sector and above 4 KiB.
+        // Records below the 512 bytes that one check value covers, and above 4 KiB.
         (512, 8, -8, RECORD),
-        (4096, 1, -10, RECORD),
+        (4096, 1, -8, RECORD),
         (512, 8, 2, RECORD),
         (512, 8, -13, RECORD),
         (512, 0xF4, i8::MAX, RECORD),
@@ -128,6 +128,23 @@ fn ntfs_boot_sector_with_impossible_sizes_is_invalid() {
         let reason = fallback_reason(&source, sector_size);
         assert!(reason.contains(expected), "{row:?}: {reason}");
     }
+}
+
+/// Windows makes records of 1 KiB on a disk with sectors of 4 KiB.
+#[test]
+fn ntfs_boot_sector_with_records_below_the_sector_size_is_valid() {
+    let boot = Boot {
+        bytes_per_sector: 4096,
+        sectors_per_cluster: 1,
+        clusters_per_record: -10,
+        ..Boot::DEFAULT
+    };
+    let source = image(&boot.build());
+    let file_system = FileSystem::probe(&source, PARTITION).unwrap();
+    assert!(
+        matches!(file_system, FileSystem::Ntfs(boot) if boot.record_size == 1024),
+        "{file_system:?}"
+    );
 }
 
 #[test]

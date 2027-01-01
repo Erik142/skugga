@@ -1,9 +1,20 @@
-//! Finds the disks of the repository (BR-08).
+//! Finds the disks and volumes of the repository (BR-08).
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use crate::places::{Computer, LEVELS, disks_below};
+use skugga_os::VolumeExtent;
+
+use crate::places::{Computer, LEVELS, Volumes, disks_below, volumes_below};
+
+/// Where the volume of the repository is, and every volume that holds the file of a virtual disk
+/// below it. Empty if the repository is on another computer. Takes at most five seconds.
+#[cfg(windows)]
+pub fn repository_volumes(repository: &RepositoryPlace) -> crate::Answer<Vec<VolumeExtent>> {
+    let computer = std::sync::Arc::new(crate::windows::ThisComputer);
+    let repository = repository.clone();
+    crate::collect::Deadline::start().query(&computer, move |it| repository.volumes(it))
+}
 
 /// The repository that an operation uses. The guard finds out itself on which disks it is.
 #[derive(Debug, Clone)]
@@ -21,30 +32,42 @@ pub struct RepositoryPlace {
 impl RepositoryPlace {
     /// Empty if it is on another computer.
     pub(crate) fn disks<C: Computer>(&self, computer: &C) -> io::Result<Vec<u32>> {
+        let folder = self.folder(computer)?;
+        folder.map_or(Ok(Vec::new()), |it| disks_below(computer, &[it]))
+    }
+
+    /// Empty if it is on another computer.
+    fn volumes<C: Volumes>(&self, computer: &C) -> io::Result<Vec<VolumeExtent>> {
+        let folder = self.folder(computer)?;
+        folder.map_or(Ok(Vec::new()), |it| volumes_below(computer, vec![it]))
+    }
+
+    /// Without any link. `None` if it is on another computer.
+    fn folder<C: Computer>(&self, computer: &C) -> io::Result<Option<String>> {
         let name = resolve(computer, &self.path)?;
         let is_local = OnServer::parse(&name).is_none();
         if is_local && (self.read_id)(Path::new(&name))? != Some(self.id) {
             return Err(io::Error::other("not the folder of the open repository"));
         }
-        self.disks_of(computer, &name, LEVELS)
+        self.follow(computer, name, LEVELS)
     }
 
     /// `name` is resolved. The caller has compared the id of a folder of this computer. `levels` is
     /// how many shares may still lead to each other.
-    fn disks_of<C: Computer>(
+    fn follow<C: Computer>(
         &self,
         computer: &C,
-        name: &str,
+        name: String,
         levels: usize,
-    ) -> io::Result<Vec<u32>> {
+    ) -> io::Result<Option<String>> {
         let too_many = || io::Error::other("too many shares that lead to each other");
         let levels = levels.checked_sub(1).ok_or_else(too_many)?;
-        let Some(place) = OnServer::parse(name) else {
-            return disks_below(computer, &[name.to_owned()]);
+        let Some(place) = OnServer::parse(&name) else {
+            return Ok(Some(name));
         };
         match self.find_here(computer, &place)? {
-            Some(folder) => self.disks_of(computer, &resolve(computer, &folder)?, levels),
-            None => Ok(Vec::new()),
+            Some(folder) => self.follow(computer, resolve(computer, &folder)?, levels),
+            None => Ok(None),
         }
     }
 
