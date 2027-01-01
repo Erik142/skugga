@@ -3101,7 +3101,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-engine --test disk_restore_read_back`; `--test disk_restore_memory`; RUNNER at P3
 - Gate: host [P], runner [R]
 
-#### T-115 — Clear the ends of partitions without content          [ ] todo
+#### T-115 — Clear the ends of partitions without content          [x] done
 - Type: slice
 - Requirements: FR-20, BR-02, outputs of the report
 - Agent: implementer    Priority: P0    Size: S    Parallel group: -
@@ -3243,6 +3243,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01: T-111, T-112 done. CI run 53183047952 (P2) green: AC-01, AC-02, AC-08 pass (`chkdsk` 0, A72 holds). Skipped as shadow storage in AC-01: 4 clusters (V2), 2 (V3). AC-01 274 s and AC-02 256 s of the 300 s test limit: thin margin, job about 7.7 min.
 - 2027-01-01: T-113 done (tests only; the engine already met AC-10, AC-14, AC-20; 14 planted faults all caught).
 - 2027-01-01: T-114 built; AC-17 runner pending. One test of T-107 renamed to `missing_consent_is_refused` because reading back is now supported. The offset of a read-back difference is the start of the chunk.
+- 2027-01-01: CI run 53189810082 green, AC-17 passes; Windows test 2/5 took 9.6 min (existing maintenance_memory 377 s), so the Windows test matrix gets a sixth shard. T-115 built; AC-21 runner pending.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
