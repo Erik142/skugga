@@ -8,7 +8,7 @@ Claims are tagged **[V]** (checked against the linked source on 2026-12-23, or s
 
 ## 1. Scope and environment
 
-Part 1 is a library, a minimal CLI and a WinPE restore medium. The service, scheduler and GUI are out.
+Part 1 is a library, a minimal CLI and a WinPE restore medium. The service, scheduler and GUI are out; see [GUI design](gui.md).
 
 The engine is built portable first, then given its Windows backend:
 
@@ -50,7 +50,7 @@ crates/
                     snapshots. Empty on other systems
   skugga-cli        thin binary, no backup logic
 fuzz/               cargo-fuzz targets
-tools/              VM harness and WinPE build scripts
+tools/              VM harness and recovery medium build scripts
 ```
 
 Dependencies point one way: `cli -> windows -> engine -> repo -> format`; `cli` also uses `engine` directly, and depends on `windows` on Windows only. `windows` uses `os`, and `guard` to find the volumes that hold the repository. Milestone 1 creates only `format`, `repo` and `fuzz`; M2 adds `engine` and `cli`; M3 adds `guard` and `windows`. `guard -> os`; it is not part of `engine`, because the VHDX harness of `skugga-repo` needs its function and ledger, and the engine depends on the repository. It also stays free of C code, and one small crate is what a security review has to cover. `skugga-repo` uses it in its tests only. The GPT and NTFS parsers are portable. The GPT parser is in `format`, because parsing a manifest compares the stored tables with the streams; the NTFS parser is in `engine`. A later Linux backend is a sibling of `skugga-windows`.
@@ -467,11 +467,15 @@ Still **[U]**: Windows 11 client behaviour, sectors of 4 KiB (not yet passing re
 
 ## 12. WinPE restore medium (M6)
 
-- `skugga.exe` is built with a static C runtime so WinPE needs no extra packages.
-- A script builds an ISO or USB from the user's own Windows ADK and WinPE add-on (a separate download **[V]**). We ship the script, not a WinPE image; Microsoft's redistribution terms are **[U]**.
-- Boot -> `wpeinit` -> prompt for repository (USB disk, or share with credentials typed at the prompt, never stored) -> list backups -> choose target -> guard -> restore.
+- The medium is built on the user's PC from that PC's own WinRE, which is a WinPE image **[U]**. Normally nothing is downloaded, and we ship no image. That Microsoft's terms allow this is **[U]**.
+- The build adds `skugga.exe` (static C runtime, so no extra packages) and copies the storage, Ethernet and Wi-Fi drivers of the PC. The user can add a driver folder. The Wi-Fi password is saved only on request, because anyone with the medium can read it.
+- The output is a USB drive or an ISO. Writing the drive is a disk write and goes through the guard (section 9). Open, for the M6 spec: whether it asks for the serial number as other disks do, or a plain confirmation is enough for removable media. The GUI does this in one step ([GUI design](gui.md)); until then a command or script does.
+- The recovery program calls the engine directly, without a service. M6 asks with prompts; the graphical screens of the [GUI design](gui.md) follow with the GUI.
+- Boot -> choose a network if needed -> choose the repository (USB disk, or share with credentials typed there, never stored) -> list backups -> choose target -> guard -> restore.
 - WinPE restarts after 240 hours of use **[V]**; not a practical limit.
-- Missing NIC or storage drivers (e.g. Intel VMD) are the likeliest failure. The script takes a driver folder. Injecting drivers into the *restored* Windows is out of scope, so restoring to a different storage controller may not boot.
+- Missing drivers (e.g. Intel VMD) on other hardware are the likeliest failure; loading a storage driver at run time is expected to work **[U]**. Injecting drivers into the *restored* Windows is out of scope, so restoring to a different storage controller may not boot.
+- A restore leaves the disk offline (section 4). That the restored Windows boots all the same is **[U]** and has to be tested.
+- To be proven by a spike, all **[U]**: WinRE that is missing or disabled (a fallback is needed, possibly the Windows ADK), Wi-Fi in this medium, 802.1X and captive portals (expected not to work), and a Slint interface with the software renderer.
 - Secure Boot: the 2011 Windows production certificate expired on 2026-10-19; devices without the 2023 certificates continue to start **[V]** ([KB5062710](https://support.microsoft.com/en-us/topic/windows-secure-boot-certificate-expiration-and-ca-updates-7ff40d33-95dc-4c3c-8725-a9b95457578e)). Firmware that has *revoked* the 2011 certificate will refuse old boot files in an old backup or WinPE **[U]**.
 
 ## 13. Dependencies and licence

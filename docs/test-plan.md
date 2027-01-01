@@ -120,7 +120,7 @@ Samba on the rented host stands in for TrueNAS. A final manual run against a rea
 | 3 Windows backend | Guard refusal table; NTFS data volume on VHDX: back up, restore, incremental; writes during backup; BitLocker assumptions; SMB faults, durability and lock behaviour on Windows | T1, T3, T4 | Used units equal, chkdsk clean, guard refuses the VM's own disk; format frozen; golden repository committed |
 | 4 System disk | GPT unit tests, relocation to larger disk, refusals; section 6 | T1, T4, T5 | Required boot variants pass |
 | 5 Clone | Round trip; second clone writes only differing chunks (counted); target altered between runs is repaired; interruption; boot | T1, T4, T5 | Clone boots; write count as expected |
-| 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network | T5 | End-to-end recovery without Windows |
+| 6 WinPE | Boot the ISO in a VM with a blank second disk, restore from share and from local disk, boot the result; wrong serial typed; missing network; medium built from the VM's WinRE, and with WinRE disabled. Not provable in a VM: Wi-Fi, 802.1X, captive portals, copied drivers on real hardware | T5 | End-to-end recovery without Windows |
 
 The rule "a second run with no changes stores zero data chunks" holds for images only. On Windows, taking the snapshot itself changes the volume, so vss-backup AC-09 applies instead: at most as many new blobs as chunks differ between the two snapshots or have shadow storage files that were read differently. AC-10 measures and prints these numbers for a volume that no test writes to.
 
