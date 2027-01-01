@@ -18,7 +18,7 @@ impl Repository {
     /// is deleted. If deleting fails later, the error is [`Error::PartlyForgotten`].
     ///
     /// Nothing is deleted either, and the error is [`Error::Unsupported`], if any manifest, index
-    /// file or tombstone has a higher minor version than this program writes.
+    /// file or tombstone has a higher major or minor version than this program writes.
     ///
     /// Fails like [`start_session`](Self::start_session), and also with [`Error::Locked`] while
     /// somebody reads from the repository.

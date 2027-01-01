@@ -88,10 +88,7 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
         failed_writers: None,
         unreadable: vec![],
     };
-    // The streams of a volume have no partition number.
-    if content.streams.iter().all(|s| s.partition_number > 0) {
-        with_tables(&mut content, 0);
-    }
+    with_tables(&mut content, 0);
     content
 }
 
@@ -206,25 +203,22 @@ fn manifest_header_is_checked() {
 }
 
 prop_compose! {
-    /// Streams in disk order with gaps between them, some not stored. Those of a volume have no
-    /// partition number and may be empty.
-    fn streams(volume: bool)(
-        sizes in vec((0u64..100, 0u64..400_000, any::<bool>(), any::<[u8; 32]>()), 1..6),
+    /// Streams in disk order with gaps between them, some not stored. A partition cannot be empty.
+    fn streams()(
+        sizes in vec((0u64..100, 1u64..400_000, any::<bool>(), any::<[u8; 32]>()), 1..6),
     ) -> Vec<Stream> {
         // Behind the primary table.
         let mut next = 64;
         let place = |(index, (gap, sectors, stored, id)): (usize, (u64, u64, bool, [u8; 32]))| {
-            // A partition cannot be empty.
-            let sectors = sectors.max(u64::from(!volume));
             let mut stream = stream(index as u32 * 3, next + gap, sectors);
-            if volume {
-                stream.partition_number = 0;
-            }
             next += gap + sectors;
             stream.map_ids.fill(BlobId::from_bytes(id));
             if !stored {
                 stream.content = StreamContent::NotStored;
                 stream.consistency = Consistency::NotApplicable;
+                stream.encryption = Encryption::Unknown;
+                stream.file_system = FileSystem::Unknown;
+                stream.volume_serial = 0;
                 stream.map_ids.clear();
             }
             stream
@@ -235,7 +229,8 @@ prop_compose! {
 
 prop_compose! {
     fn contents()(
-        (volume, streams) in any::<bool>().prop_flat_map(|volume| (Just(volume), streams(volume))),
+        streams in streams(),
+        is_image: bool,
         created: u64,
         strings in ("\\PC{0,20}", "\\PC{0,20}", "\\PC{0,20}"),
         statistics in proptest::option::of(any::<[u64; 4]>()),
@@ -244,10 +239,10 @@ prop_compose! {
         has_unreadable: bool,
     ) -> ManifestContent {
         let mut content = content(streams);
-        if volume {
-            content.info.source = SourceKind::Volume;
-            content.disk.partition_style = PartitionStyle::None;
-            content.disk.partition_count = 0;
+        if is_image {
+            content.info.source = SourceKind::ImageFile;
+            let stored = content.streams.iter_mut().filter(|it| it.content != StreamContent::NotStored);
+            stored.for_each(|stream| stream.consistency = Consistency::UnchangedFile);
         } else {
             let writer = |(class_id, name, code)| FailedWriter { class_id, name, code };
             content.failed_writers = FailedWriters::new(failed.into_iter().map(writer).collect());
@@ -258,11 +253,15 @@ prop_compose! {
             Statistics { used, new_raw, new_stored, duration_ms }
         });
         let last = content.streams.last().unwrap();
-        let ranges = reasons
-            .into_iter()
-            .map(|reason| OmittedRange { offset: 0, len: last.len, reason })
-            .collect();
-        content.omitted = vec![OmittedRanges { stream_index: last.index, ranges }];
+        if last.content != StreamContent::NotStored {
+            // The first units, one for each reason as far as there are enough.
+            let ranges = (0..last.len)
+                .step_by(4096)
+                .zip(reasons)
+                .map(|(offset, reason)| OmittedRange { offset, len: 4096.min(last.len - offset), reason })
+                .collect();
+            content.omitted = vec![OmittedRanges { stream_index: last.index, ranges }];
+        }
         // The first and the last sector of a stream that has room for a gap between them.
         if has_unreadable && last.content != StreamContent::NotStored && last.len > 2 * SECTOR {
             let ranges = [0, last.len - SECTOR].map(|offset| UnreadableRange { offset, len: SECTOR });

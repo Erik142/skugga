@@ -4,12 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::StreamContent;
 
 use super::cleanup::IndexFiles;
 use super::copies::Copies;
 use crate::cancel::CancelToken;
-use crate::check::{Region, WRONG_CHUNK_LEN};
+use crate::check::{MapUse, Region, WRONG_CHUNK_LEN};
 use crate::error::{Error, MissingObject, Remedy};
 use crate::mem_index::{EntryKey, MemIndex};
 use crate::reader::{blame_file, expect_pack, missing_blob, read_index};
@@ -104,16 +103,13 @@ pub(super) fn expect_regular_manifests(repository: &Repository) -> Result<(), Er
     Err(obstacle.stop(backup))
 }
 
-/// Maps that were walked: the copy, and what it had to describe. Backups share maps, and one that
-/// fits one region need not fit another.
-type Walked = HashSet<(EntryKey, u64, u32, bool)>;
-
 /// Chooses a kept copy for each blob that a backup refers to, and reads all maps.
 pub(super) struct Marker<'a, 'r> {
     pub(super) repository: &'r Repository,
     pub(super) cancel: &'r CancelToken,
     pub(super) copies: &'a mut Copies<'r>,
-    pub(super) walked: Walked,
+    /// Maps that were walked.
+    pub(super) walked: HashSet<MapUse>,
 }
 
 impl Marker<'_, '_> {
@@ -136,9 +132,7 @@ impl Marker<'_, '_> {
     fn mark_region(&mut self, region: &Region<'_>) -> Result<(), Error> {
         self.cancel.check()?;
         let map = self.keep(region.backup(), region.map_id, None)?;
-        let unit = region.stream.allocation_unit.bytes();
-        let all_used = region.stream.content == StreamContent::AllSectors;
-        if !self.walked.insert((map, region.len(), unit, all_used)) {
+        if !self.walked.insert(MapUse::new(map, region)) {
             return Ok(());
         }
         let raw = self.read_map(region.backup(), map)?;

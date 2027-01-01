@@ -14,7 +14,8 @@ use tempfile::TempDir;
 
 use common::fault_storage::{Loss, NameLoss, Op};
 use common::fixture::{
-    back_up, backup_ids, create, files, flip, names, noise_chunks, raise_version, read_chunks,
+    CHUNK_SIZE, SECTOR_SIZE, TABLE_SECTORS, back_up, backup_ids, create, files, flip, names,
+    noise_chunks, raise_version, read_chunks,
 };
 use common::verified::{open_logged, sorted};
 
@@ -66,34 +67,50 @@ fn forget_with_unknown_id_deletes_nothing() {
     assert_eq!(backup_ids(&repository), sorted(ids.to_vec()));
 }
 
+/// Nothing is deleted, not even the damaged backup if it is chosen too.
+fn assert_refused(
+    (root, repository): (&Path, &Repository),
+    [damaged, refused]: [ObjectId; 2],
+    is_expected: fn(&Error) -> bool,
+) {
+    let before = files(root);
+    for chosen in [&[refused][..], &[damaged, refused]] {
+        let error = repository.forget(chosen).unwrap_err();
+        assert!(is_expected(&error), "{error:?}");
+        assert!(files(root) == before);
+    }
+}
+
 #[test]
 fn forget_removes_damaged_manifest() {
-    let (dir, [damaged, newer, unreadable]) = repository_with_three_backups();
+    let (dir, [damaged, _, unreadable]) = repository_with_three_backups();
     flip(dir.path(), ObjectName::Manifest(damaged), 100);
-    raise_version(&path(dir.path(), newer), 8);
     let (repository, faults) = open_logged(dir.path());
     faults.fail_reads_of(ObjectName::Manifest(unreadable));
-    let before = files(dir.path());
-
-    let is_unsupported: fn(&Error) -> bool = |error| matches!(error, Error::Unsupported { .. });
-    let is_unreadable: fn(&Error) -> bool = |error| {
+    let at = (dir.path(), &repository);
+    assert_refused(at, [damaged, unreadable], |error| {
         let op = StorageOp::Read;
         matches!(error, Error::Storage { op: failed, .. } if *failed == op)
-    };
-    for (refused, is_expected) in [(newer, is_unsupported), (unreadable, is_unreadable)] {
-        // The damaged one stays as well then.
-        for chosen in [&[refused][..], &[damaged, refused]] {
-            let error = repository.forget(chosen).unwrap_err();
-            assert!(is_expected(&error), "{error:?}");
-            assert!(files(dir.path()) == before);
-        }
-    }
+    });
 
     repository.forget(&[damaged]).unwrap();
 
     let left = names(dir.path(), ObjectKind::Manifest);
     assert_eq!(left.len(), 2);
     assert!(!left.contains(&ObjectName::Manifest(damaged)));
+}
+
+#[test]
+fn forget_refuses_beside_a_newer_manifest() {
+    let (dir, [damaged, newer, intact]) = repository_with_three_backups();
+    flip(dir.path(), ObjectName::Manifest(damaged), 100);
+    raise_version(&path(dir.path(), newer), 8);
+    let repository = Repository::open(dir.path()).unwrap();
+    let at = (dir.path(), &repository);
+    let is_unsupported = |error: &Error| matches!(error, Error::Unsupported { .. });
+    assert_refused(at, [damaged, newer], is_unsupported);
+    assert_refused(at, [damaged, intact], is_unsupported);
+    assert!(is_unsupported(&repository.forget(&[damaged]).unwrap_err()));
 }
 
 #[test]
@@ -275,6 +292,7 @@ fn list_gives_the_size_of_the_disk_without_reading_again() {
 
     let list = repository.backups().unwrap();
 
-    let size = 3 * u64::from(common::fixture::CHUNK_SIZE);
+    let tables = TABLE_SECTORS * u64::from(SECTOR_SIZE);
+    let size = 3 * u64::from(CHUNK_SIZE) + tables;
     assert!(list.valid.iter().all(|backup| backup.disk_bytes == size));
 }

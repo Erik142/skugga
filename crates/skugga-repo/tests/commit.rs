@@ -428,24 +428,30 @@ fn index_is_published_during_a_long_session() {
 fn refuses_a_manifest_above_its_limits() {
     let dir = tempfile::tempdir().unwrap();
     let repository = create(dir.path(), PACK_SIZE);
-    let range = OmittedRange {
-        offset: 0,
-        len: 1,
+    let mut long_label = content("", 1, NEVER_STORED);
+    long_label.info.label = "x".repeat(1025);
+
+    let count: u64 = (64 << 20) / 24 + 1;
+    let (len, region) = (count * 4096, 1024 * u64::from(CHUNK_SIZE));
+    let maps = vec![NEVER_STORED; len.div_ceil(region) as usize];
+    let mut above_64_mib = content_of("", len, maps);
+    let range = |index| OmittedRange {
+        offset: index * 4096,
+        len: 4096,
         reason: OmitReason::PageFile,
     };
-    let above_64_mib = vec![OmittedRanges {
+    above_64_mib.omitted = vec![OmittedRanges {
         stream_index: 0,
-        ranges: vec![range; (64 << 20) / 24 + 1],
+        ranges: (0..count).map(range).collect(),
     }];
-    for (label_len, omitted) in [(1025, vec![]), (0, above_64_mib)] {
-        let mut session = start(&repository);
-        let label = "x".repeat(label_len);
-        let mut content = store(&mut session, &label, &noise_chunks(0..1)).unwrap();
-        content.omitted = omitted;
-        let result = commit(session, content);
+    for (content, expected) in [
+        (long_label, "string is longer than 1 KiB"),
+        (above_64_mib, "manifest is larger than the limit"),
+    ] {
+        let result = commit(start(&repository), content);
         assert!(
-            matches!(result, Err(Error::InvalidArgument { .. })),
-            "label of {label_len}: {result:?}"
+            matches!(result, Err(Error::InvalidArgument { detail }) if detail == expected),
+            "{expected}: {result:?}"
         );
     }
     assert_eq!(backup_ids(&repository), []);

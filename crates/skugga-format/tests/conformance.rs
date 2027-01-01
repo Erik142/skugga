@@ -152,7 +152,6 @@ fn any_codes() -> impl Strategy<Value = Codes> {
             StreamContent::NotStored,
         ]),
         select(vec![
-            Consistency::NotApplicable,
             Consistency::Vss,
             Consistency::Locked,
             Consistency::StableRead,
@@ -168,12 +167,10 @@ fn any_codes() -> impl Strategy<Value = Codes> {
 
 /// A stream at the start of the disk with the maps it needs; `place` moves it to its position.
 fn unplaced_stream(identity: Identity, codes: Codes, len: u64, map_id: BlobId) -> Stream {
-    let (type_guid, partition_guid, attributes, volume_serial) = identity;
+    let (mut type_guid, partition_guid, attributes, volume_serial) = identity;
     let (content, consistency, encryption, file_system) = codes;
-    let regions = match content {
-        StreamContent::NotStored => 0,
-        StreamContent::AllSectors | StreamContent::UsedUnits => len.div_ceil(REGION),
-    };
+    // An entry with a type of zeros is unused.
+    type_guid[0] |= 1;
     Stream {
         index: 0,
         partition_number: 0,
@@ -189,7 +186,7 @@ fn unplaced_stream(identity: Identity, codes: Codes, len: u64, map_id: BlobId) -
         file_system,
         name: [0; 72],
         volume_serial,
-        map_ids: vec![map_id; regions as usize],
+        map_ids: vec![map_id; len.div_ceil(REGION) as usize],
     }
 }
 
@@ -203,41 +200,53 @@ fn any_stream() -> impl Strategy<Value = Stream> {
         any_blob_id(),
     );
     parts.prop_map(
-        |(identity, codes, sectors, allocation_unit, name, map_id)| Stream {
-            allocation_unit,
-            name,
-            ..unplaced_stream(identity, codes, sectors * SECTOR, map_id)
+        |(identity, codes, sectors, allocation_unit, name, map_id)| {
+            let stream = Stream {
+                allocation_unit,
+                name,
+                ..unplaced_stream(identity, codes, sectors * SECTOR, map_id)
+            };
+            match stream.content {
+                StreamContent::NotStored => without_content(stream),
+                StreamContent::AllSectors | StreamContent::UsedUnits => stream,
+            }
         },
     )
 }
 
-/// Puts the streams one after the other and returns the number of sectors they need. A disk has
-/// room for its tables around them.
+fn without_content(stream: Stream) -> Stream {
+    Stream {
+        allocation_unit: AllocationUnit::new(4096).unwrap(),
+        consistency: Consistency::NotApplicable,
+        encryption: Encryption::Unknown,
+        file_system: FileSystem::Unknown,
+        volume_serial: 0,
+        map_ids: vec![],
+        ..stream
+    }
+}
+
+/// Puts the streams one after the other, with room for the tables around them, and returns the
+/// number of sectors they need.
 fn place(streams: &mut [Stream], source: SourceKind) -> u64 {
-    let is_disk = source == SourceKind::Disk;
-    let room = if is_disk { TABLE_ROOM } else { 0 };
-    let mut end = room;
+    let mut end = TABLE_ROOM;
     for (index, stream) in streams.iter_mut().enumerate() {
         stream.index = index as u32 * 3;
-        if is_disk {
-            stream.partition_number = index as u32 + 1;
-            // An entry with a type of zeros is unused.
-            stream.type_guid[0] |= 1;
-        }
-        if stream.content == StreamContent::NotStored {
-            stream.consistency = Consistency::NotApplicable;
+        stream.partition_number = index as u32 + 1;
+        if source == SourceKind::ImageFile && stream.content != StreamContent::NotStored {
+            stream.consistency = Consistency::UnchangedFile;
         }
         stream.first_lba = end;
         end += stream.len / SECTOR;
     }
-    end + room
+    end + TABLE_ROOM
 }
 
 fn any_info() -> impl Strategy<Value = BackupInfo> {
     let text = || "\\PC{0,20}";
     let parts = (
         any::<u64>(),
-        select(vec![SourceKind::Disk, SourceKind::Volume]),
+        select(vec![SourceKind::Disk, SourceKind::ImageFile]),
         text(),
         text(),
         text(),
@@ -270,22 +279,24 @@ fn any_omitted() -> impl Strategy<Value = Vec<OmitReason>> {
     vec(select(reasons), 0..4)
 }
 
-type DiskDraw = ([u8; 16], u32, u32);
+/// The GUID and the physical sector size.
+type DiskDraw = ([u8; 16], u32);
+
+fn any_disk() -> impl Strategy<Value = DiskDraw> {
+    (any::<[u8; 16]>(), (9_u32..=20).prop_map(|log2| 1 << log2))
+}
 
 fn manifest_content(info: BackupInfo, mut streams: Vec<Stream>, disk: DiskDraw) -> ManifestContent {
-    let (guid, physical_sector_size, partition_count) = disk;
-    let total_sectors = place(&mut streams, info.source).max(1);
-    let partition_style = match info.source {
-        SourceKind::Disk | SourceKind::ImageFile => PartitionStyle::Gpt,
-        SourceKind::Volume => PartitionStyle::None,
-    };
+    let (guid, physical_sector_size) = disk;
+    let total_sectors = place(&mut streams, info.source);
+    let partition_count = streams.len() as u32;
     ManifestContent {
         info,
         disk: Disk {
             logical_sector_size: SECTOR as u32,
             physical_sector_size,
             total_sectors,
-            partition_style,
+            partition_style: PartitionStyle::Gpt,
             guid,
             partition_count,
         },
@@ -298,16 +309,18 @@ fn manifest_content(info: BackupInfo, mut streams: Vec<Stream>, disk: DiskDraw) 
     }
 }
 
-/// Ranges that cover the whole stream, one for each reason.
+/// The first units of the stream, one for each reason as far as there are enough.
 fn omitted_from(stream: &Stream, reasons: Vec<OmitReason>) -> OmittedRanges {
-    let range = |reason| OmittedRange {
-        offset: 0,
-        len: stream.len,
+    let unit = u64::from(stream.allocation_unit.bytes());
+    let offsets = (0..stream.len).step_by(unit as usize);
+    let range = |(offset, reason)| OmittedRange {
+        offset,
+        len: unit.min(stream.len - offset),
         reason,
     };
     OmittedRanges {
         stream_index: stream.index,
-        ranges: reasons.into_iter().map(range).collect(),
+        ranges: offsets.zip(reasons).map(range).collect(),
     }
 }
 
@@ -317,18 +330,18 @@ fn any_manifest() -> impl Strategy<Value = Manifest> {
         vec(any_stream(), 1..5),
         proptest::option::of(any_omitted()),
         proptest::option::of(any_statistics()),
-        any::<DiskDraw>(),
+        any_disk(),
     );
     parts.prop_map(|(info, streams, reasons, statistics, disk)| {
         let mut content = manifest_content(info, streams, disk);
-        let first = &content.streams[0];
-        content.omitted = reasons
-            .map(|reasons| omitted_from(first, reasons))
+        let mut streams = content.streams.iter();
+        let by_units = streams.find(|stream| stream.content == StreamContent::UsedUnits);
+        let omitted = by_units.zip(reasons);
+        content.omitted = omitted
+            .map(|(stream, reasons)| omitted_from(stream, reasons))
             .into_iter()
             .collect();
-        if content.disk.partition_style == PartitionStyle::Gpt {
-            with_tables(&mut content, 0);
-        }
+        with_tables(&mut content, 0);
         content.statistics = statistics;
         Manifest::new(REPOSITORY, OBJECT, content, CHUNK).unwrap()
     })
@@ -406,9 +419,7 @@ proptest! {
     ) {
         prop_assert_eq!(Config::parse(&config.encode()), Ok(config));
         prop_assert_eq!(parse_index(&index.encode()), Ok(index));
-        if manifest.content().disk.partition_style == PartitionStyle::Gpt {
-            assert_tables_match(manifest.content());
-        }
+        assert_tables_match(manifest.content());
         prop_assert_eq!(parse_manifest(&manifest.encode()), Ok(manifest));
         prop_assert_eq!(parse_tombstone(&tombstone.encode()), Ok(tombstone));
         prop_assert_eq!(RegionMap::parse(&map.encode(), &shape), Ok(map));
@@ -504,16 +515,12 @@ fn content(streams: Vec<Stream>) -> ManifestContent {
     content
 }
 
-/// The same streams as a volume backup, on a disk that ends with the last of them.
-fn volume_content(streams: Vec<Stream>) -> ManifestContent {
+/// The same streams as the backup of an image file.
+fn image_content(streams: Vec<Stream>) -> ManifestContent {
     let mut content = content(streams);
-    content.info.source = SourceKind::Volume;
-    content.disk.partition_style = PartitionStyle::None;
-    content.disk.total_sectors -= TABLE_ROOM;
-    content.disk.partition_count = 0;
-    content.raw_extents.clear();
+    content.info.source = SourceKind::ImageFile;
     for stream in &mut content.streams {
-        stream.partition_number = 0;
+        stream.consistency = Consistency::UnchangedFile;
     }
     content
 }
@@ -796,11 +803,13 @@ fn stream_length_limits() {
     rejects("sector multiple", parse_manifest(&odd), reason);
 }
 
-/// "Every range inside its file; records and streams must not overlap."
-fn range_limits() {
-    extent_range_limit();
-    // Two adjacent streams, the second ending with the volume, as does an omitted range.
-    let mut tight = volume_content(vec![stream(0, 0, MIB), stream(1, 2048, MIB)]);
+/// Two adjacent streams, the second ending with an omitted range. Behind it is room for the
+/// backup table.
+fn tight_content() -> ManifestContent {
+    let mut tight = content(vec![
+        stream(0, TABLE_ROOM, MIB),
+        stream(1, TABLE_ROOM + 2048, MIB),
+    ]);
     tight.omitted = vec![OmittedRanges {
         stream_index: 1,
         ranges: vec![OmittedRange {
@@ -809,13 +818,33 @@ fn range_limits() {
             reason: OmitReason::PageFile,
         }],
     }];
+    tight
+}
+
+/// "Every range inside its file; records and streams must not overlap."
+fn range_limits() {
+    extent_range_limit();
+    let tight = tight_content();
+    let last_start = tight.disk.total_sectors - 2048;
     let file = encoded(tight);
     accepts("ranges", parse_manifest(&file));
 
     // First LBA at 48, the omitted range at 8.
     for (row, tag, at, value, reason) in [
-        ("stream end", 4, 48, 2049, "stream is outside the disk"),
-        ("stream overlap", 4, 48, 2047, "streams overlap"),
+        (
+            "stream end",
+            4,
+            48,
+            last_start + 1,
+            "stream is outside the disk",
+        ),
+        (
+            "stream overlap",
+            4,
+            48,
+            TABLE_ROOM + 2047,
+            "streams overlap",
+        ),
         (
             "omitted",
             5,
@@ -961,19 +990,18 @@ fn sealed_samples() -> Vec<Vec<u8>> {
         stream_index: 1,
         ranges: vec![OmittedRange {
             offset: 0,
-            len: 512,
+            len: 4096,
             reason: OmitReason::PageFile,
         }],
     }];
-    // Without tables, so that more of the damage hits the other sections.
-    let mut volume = volume_content(streams);
-    volume.omitted = manifest.omitted.clone();
+    let mut image = image_content(streams);
+    image.omitted = manifest.omitted.clone();
     vec![
         sample_config().encode(),
         index.encode(),
         encoded(manifest),
         tombstone.encode(),
-        encoded(volume),
+        encoded(image),
     ]
 }
 

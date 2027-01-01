@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::Manifest;
+use skugga_format::manifest::{Consistency, Encryption, FileSystem, Manifest, StreamContent};
 use skugga_repo::error::{MissingObject, Remedy};
 use skugga_repo::prune::PruneReport;
 use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
@@ -70,12 +70,18 @@ fn assert_refused<T: std::fmt::Debug>(result: Result<T, Error>, case: &str) {
     assert!(result.as_ref().is_err_and(is_refused), "{case}: {result:?}");
 }
 
-/// A repository with one backup that needs no blob, so that nothing stops prune.
+/// A repository with one backup that needs no blob, so that nothing stops prune. Its partition is
+/// not stored.
 fn without_blobs() -> (TempDir, Repository) {
     let dir = tempfile::tempdir().unwrap();
     let repository = create(dir.path(), 0);
     let id = ObjectId::from_bytes([9; 16]);
-    let content = content_of("", 0, vec![]);
+    let mut content = content_of("", 4096, vec![]);
+    let stream = &mut content.streams[0];
+    stream.content = StreamContent::NotStored;
+    stream.consistency = Consistency::NotApplicable;
+    stream.encryption = Encryption::Unknown;
+    stream.file_system = FileSystem::Unknown;
     let manifest = Manifest::new(repository.id(), id, content, chunk_size()).unwrap();
     write_file(dir.path(), ObjectName::Manifest(id), &manifest.encode());
     (dir, repository)

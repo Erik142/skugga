@@ -1,14 +1,14 @@
 //! What is done with each partition of a disk (vss-backup BR-01).
 
-use skugga_format::gpt::{Gpt, Partition, SectorSize};
-use skugga_format::manifest::{Consistency, Encryption, FileSystem, Guid, Stream, StreamContent};
+use skugga_format::gpt::{Gpt, MICROSOFT_RESERVED, Partition, SectorSize};
+use skugga_format::manifest::{Encryption, FileSystem, Guid, Stream, StreamContent};
 use skugga_format::region_map::AllocationUnit;
 
 use super::bitmap::VolumeBitmap;
 use super::source::{Part, SnapshotSource};
 use super::{BitLocker, Volume};
 use crate::Error;
-use crate::backup::partitions::{Planned, RESERVED, skip, unknown};
+use crate::backup::partitions::{Planned, skip, unknown, without_content};
 use crate::ntfs::volume::Failure;
 use crate::probe::{self, BOOT_SECTOR_LEN};
 use crate::report::Warning;
@@ -73,7 +73,7 @@ fn treatment(
         partition: number,
         what,
     };
-    if partition.type_guid == RESERVED {
+    if partition.type_guid == MICROSOFT_RESERVED {
         return Ok(Treatment::Reserved);
     }
     if partition.type_guid != BASIC_DATA {
@@ -132,7 +132,7 @@ pub(super) fn plan<'a>(
                 warnings.push(Warning::PartitionExcluded {
                     partition: partition.number,
                 });
-                excluded(stream)
+                without_content(stream)
             }
         });
     }
@@ -200,14 +200,4 @@ fn with_encryption<'a>(
 pub(super) fn decrypted(partition: u32, volume: &Volume) -> Option<Warning> {
     let is_unlocked = volume.bitlocker == BitLocker::Unlocked;
     is_unlocked.then_some(Warning::StoredDecrypted { partition })
-}
-
-/// `stream` as [`unknown`] made it, without its content.
-fn excluded<'a>(stream: Stream) -> Planned<'a> {
-    let stream = Stream {
-        content: StreamContent::NotStored,
-        consistency: Consistency::NotApplicable,
-        ..stream
-    };
-    Planned { stream, used: None }
 }

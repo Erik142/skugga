@@ -94,17 +94,6 @@ fn disk() -> ManifestContent {
     disk_with(512)
 }
 
-fn volume() -> ManifestContent {
-    let mut content = disk();
-    content.info.source = SourceKind::Volume;
-    content.disk.partition_style = PartitionStyle::None;
-    content.raw_extents.clear();
-    for stream in &mut content.streams {
-        stream.partition_number = 0;
-    }
-    content
-}
-
 /// Writes the file as a faulty or hostile writer would, without any check.
 fn encode(content: &ManifestContent) -> Vec<u8> {
     let header = FileHeader::new(REPOSITORY, BACKUP);
@@ -226,15 +215,6 @@ const EXTENT_ROWS: &[Row] = &[
     ("backup at another offset", WRONG_POSITION, |c| {
         c.raw_extents[1].offset -= 512
     }),
-    (
-        "volume with an extent",
-        "a volume has no raw extents",
-        |c| {
-            let extents = std::mem::take(&mut c.raw_extents);
-            *c = volume();
-            c.raw_extents = extents[..1].to_vec();
-        },
-    ),
 ];
 
 /// That BR-01 is applied at all. The engine tests cover each of its items.
@@ -349,17 +329,10 @@ const OVERLAP_ROWS: &[Row] = &[
     }),
 ];
 
-const UNIT_ROWS: &[Row] = &[
-    ("unit of a partition", SMALL_UNIT, |c| {
-        *c = disk_with(4096);
-        c.streams[1].allocation_unit = AllocationUnit::new(2048).unwrap();
-    }),
-    ("unit of a volume", SMALL_UNIT, |c| {
-        *c = volume();
-        c.disk.logical_sector_size = 4096;
-        c.streams[1].allocation_unit = AllocationUnit::new(2048).unwrap();
-    }),
-];
+const UNIT_ROWS: &[Row] = &[("unit of a partition", SMALL_UNIT, |c| {
+    *c = disk_with(4096);
+    c.streams[1].allocation_unit = AllocationUnit::new(2048).unwrap();
+})];
 
 #[test]
 fn rejects_manifest_that_contradicts_its_gpt() {
@@ -374,7 +347,7 @@ fn rejects_manifest_that_contradicts_its_gpt() {
 /// The content that the refused rows start from, and what looks similar but is allowed.
 #[test]
 fn accepts_manifest_that_agrees_with_its_gpt() {
-    let rows: [(&str, Change); 6] = [
+    let rows: [(&str, Change); 5] = [
         ("unchanged", |_| ()),
         ("4096-byte sectors", |c| *c = disk_with(4096)),
         ("unit of one sector", |c| {
@@ -382,7 +355,6 @@ fn accepts_manifest_that_agrees_with_its_gpt() {
         }),
         ("backup table before the end", |c| c.disk.total_sectors += 1),
         ("backup extent first", |c| c.raw_extents.reverse()),
-        ("volume", |c| *c = volume()),
     ];
     for (name, change) in rows {
         let mut content = disk();

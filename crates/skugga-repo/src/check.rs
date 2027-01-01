@@ -2,16 +2,17 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::ops::Range;
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::config::ChunkSize;
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::{Manifest, Stream};
+use skugga_format::manifest::{Manifest, Stream, StreamContent};
 use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 
 use crate::cancel::CancelToken;
 use crate::error::Error;
-use crate::mem_index::BlobLocation;
+use crate::mem_index::{BlobLocation, EntryKey};
 use crate::reader::{BlobReader, check_still_there, missing_blob};
 use crate::repository::files;
 use crate::storage::{ObjectKind, ObjectName};
@@ -160,16 +161,10 @@ impl<'a> Region<'a> {
     /// Takes the content of the blob [`map_id`](Self::map_id). Whether an unusable map is damaged
     /// or from a newer version depends on the manifest, so backups that share it can differ.
     pub fn parse_map(&self, raw: &[u8]) -> Result<RegionMap, Error> {
-        let shape = self
-            .stream
-            .region_shape(self.number, self.chunk_size)
-            .ok_or(Error::InvalidArgument {
-                detail: "the manifest is not from this repository",
-            })?;
         // The bytes of the map match its id, so the backup refers to a wrong one.
         let name = ObjectName::Manifest(self.backup());
         self.manifest
-            .parse_map(raw, &shape)
+            .parse_map(raw, (self.stream, self.number), self.chunk_size)
             .map_err(|error| Error::format(name, error))
     }
 
@@ -210,6 +205,37 @@ impl<'a> Region<'a> {
     pub(crate) fn len(&self) -> u64 {
         let rest = self.stream.len.saturating_sub(self.start());
         rest.min(self.max_len())
+    }
+}
+
+/// A map, named by one copy, and what it must describe. Backups share maps, and one that fits one
+/// region need not fit another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MapUse {
+    map: EntryKey,
+    len: u64,
+    allocation_unit: u32,
+    all_used: bool,
+    /// Must be unused.
+    omitted: Vec<Range<u64>>,
+}
+
+impl MapUse {
+    pub(crate) fn new(map: EntryKey, region: &Region<'_>) -> Self {
+        let Region {
+            manifest,
+            stream,
+            number,
+            chunk_size,
+            ..
+        } = *region;
+        Self {
+            map,
+            len: region.len(),
+            allocation_unit: stream.allocation_unit.bytes(),
+            all_used: stream.content == StreamContent::AllSectors,
+            omitted: manifest.omitted_in(stream, number, chunk_size),
+        }
     }
 }
 

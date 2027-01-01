@@ -50,7 +50,7 @@ impl Verifier<'_> {
             return Ok(self.findings.add_unlisted(region.map_id));
         };
         let map_use = MapUse::new(first, region);
-        if !self.walked.insert(map_use) {
+        if !self.walked.insert(map_use.clone()) {
             return Ok(unreadable.get(&map_use).cloned().unwrap_or_default());
         }
         let causes = match self.read_map(&copies)?.map(|raw| region.parse_map(&raw)) {

@@ -130,24 +130,22 @@ pub(crate) fn read_pack(repository: &Repository, id: ObjectId) -> Result<Indexed
 
     let mut header = [0; HEADER_LEN];
     read_at(file.as_mut(), name, 0, &mut header)?;
-    // Judged first, because a damaged pack counts as empty.
-    let owner = FileHeader::parse(&header, FileKind::Pack).map(|it| it.repository_id);
-    if owner.is_ok_and(|owner| owner != repository.id()) {
-        return Err(Error::Foreign { object: name });
-    }
     let mut footer = [0; FOOTER_LEN];
     read_at(file.as_mut(), name, footer_offset, &mut footer)?;
     let outline = PackOutline::parse(&header, &footer, len).map_err(invalid)?;
-    outline
-        .header()
-        .expect_ids(repository.id(), id)
-        .map_err(invalid)?;
-
     let range = outline.directory_range();
     // The outline limits the directory to the entries of 2^20 blobs.
     let mut directory = vec![0; (range.end - range.start) as usize];
     read_at(file.as_mut(), name, range.start, &mut directory)?;
+    // Judged before the entries, which another chunk size makes invalid: a damaged pack counts as
+    // empty.
+    let owner = FileHeader::parse(&header, FileKind::Pack).map(|it| it.repository_id);
+    if owner.is_ok_and(|owner| owner != repository.id()) && outline.is_intact(&directory) {
+        return Err(Error::Foreign { object: name });
+    }
     let entries = outline.entries(&directory, chunk_size).map_err(invalid)?;
+    let ids = outline.header().expect_ids(repository.id(), id);
+    ids.map_err(invalid)?;
     IndexedPack::new(id, entries, chunk_size).map_err(invalid)
 }
 

@@ -33,7 +33,8 @@ pub enum Error {
         object: ObjectName,
         detail: &'static str,
     },
-    /// The header of the file names another repository, which may need it. It is never deleted.
+    /// The file is intact, but its header names another repository, which may need it. It is never
+    /// deleted.
     #[error("{object} belongs to another repository")]
     Foreign { object: ObjectName },
     #[error("missing: {object}")]

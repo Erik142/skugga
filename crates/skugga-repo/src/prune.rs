@@ -91,7 +91,8 @@ impl Repository {
     /// Everything that the backups need must be there. Otherwise this fails with
     /// [`Error::PruneStopped`] and changes nothing. The content of chunks is not read for that.
     /// A repository without backups is left as it is. One with a manifest, index file or tombstone
-    /// of a higher minor version than this program writes is refused with [`Error::Unsupported`].
+    /// of a higher major or minor version than this program writes is refused with
+    /// [`Error::Unsupported`].
     ///
     /// Holds the writer lock, so it fails like [`start_session`](Self::start_session).
     pub fn prune(&self, cancel: &CancelToken) -> Result<PruneReport, Error> {

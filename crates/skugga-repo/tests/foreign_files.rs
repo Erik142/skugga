@@ -1,22 +1,36 @@
-//! A file whose intact header names another repository is not damaged, and is never deleted
-//! (repository-maintenance FR-12, FR-13, FR-15, FR-17).
+//! An intact file of another repository is not damaged, and is never deleted
+//! (repository-maintenance FR-12, FR-13, FR-15, FR-17; format-freeze FR-03).
 
 mod common;
 
 use std::fs;
 use std::path::Path;
 
-use skugga_format::header::ObjectId;
-use skugga_format::index::Index;
+use skugga_format::blob::{Blob, BlobType};
+use skugga_format::config::ChunkSize;
+use skugga_format::header::{FileHeader, ObjectId};
+use skugga_format::index::{Index, IndexedPack};
+use skugga_format::pack::PackBuilder;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::error::Remedy;
 use skugga_repo::storage::{ObjectKind, ObjectName};
+use skugga_repo::verify::{DamagedObject, Finding, VerifyOptions};
 use skugga_repo::{Error, Repository};
 use tempfile::TempDir;
 
-use common::fixture::{back_up, create, files, flip, names, noise_chunks, read_chunks, write_file};
-use common::pruned::{age_tombstones, pack_ids, prune};
+use common::fixture::{
+    CHUNK_SIZE, back_up, create, files, flip, names, noise, noise_chunks, read_chunks, write_file,
+};
+use common::pruned::{age_tombstones, copy_repository, pack_ids, prune};
 use common::tombstoned::{TOMBSTONE, path, retire, write_tombstone};
+
+/// All kinds that can come from another repository.
+const KINDS: [ObjectKind; 4] = [
+    ObjectKind::Manifest,
+    ObjectKind::Index,
+    ObjectKind::Tombstone,
+    ObjectKind::Pack,
+];
 
 /// Two repositories, each with a backup.
 struct Two {
@@ -89,12 +103,8 @@ fn foreign_manifest_is_not_forgotten() {
     assert_stops_prune(&two, name);
     assert!(files(two.root()) == before);
 
-    // Its header still says whose it is.
+    // Nobody can use it any more, whatever its header says.
     flip(two.root(), name, 100);
-    assert_foreign(two.repository.forget(&[id]), name);
-
-    // The control: nothing says that anybody else needs it.
-    flip(two.root(), name, 0);
     two.repository.forget(&[id]).unwrap();
     assert!(!path(two.root(), name).exists());
 }
@@ -166,4 +176,100 @@ fn foreign_tombstone_permits_nothing_and_stays() {
     assert!(path(two.root(), TOMBSTONE).exists());
     assert_eq!(pack_ids(two.root()), packs);
     two.assert_complete();
+}
+
+fn verify(repository: &Repository) -> Vec<Finding> {
+    let report = repository.verify(&VerifyOptions::default(), &CancelToken::default());
+    report.unwrap().findings
+}
+
+fn error_of(findings: Vec<Finding>, name: ObjectName) -> Error {
+    let mut findings = findings.into_iter();
+    let finding = findings.find(|it| it.object == DamagedObject::File(name));
+    finding
+        .unwrap_or_else(|| panic!("{name} is not reported"))
+        .error
+}
+
+/// format-freeze AC-05.
+#[test]
+fn damaged_repository_id_is_damage() {
+    let two = Two::new();
+    write_tombstone(two.root(), &two.repository, vec![]);
+    for kind in KINDS {
+        let copy = copy_repository(two.root());
+        let name = names(copy.path(), kind)[0];
+        let path = path(copy.path(), name);
+        let mut file = fs::read(&path).unwrap();
+        file[16] ^= 1;
+        fs::write(&path, file).unwrap();
+        let repository = Repository::open(copy.path()).unwrap();
+
+        let error = error_of(verify(&repository), name);
+
+        let is_damage = matches!(error, Error::Corrupt { object, .. } if object == name);
+        assert!(is_damage, "{kind:?}: {error:?}");
+        if let ObjectName::Manifest(id) = name {
+            repository.forget(&[id]).unwrap();
+            assert!(!path.exists());
+        }
+    }
+}
+
+/// format-freeze AC-06. An index and a tombstone of this repository list the foreign pack.
+#[test]
+fn intact_foreign_file_stays_foreign() {
+    for kind in KINDS {
+        let two = Two::new();
+        let name = two.add(kind);
+        if let ObjectName::Pack(pack) = name {
+            write_tombstone(two.root(), &two.repository, vec![pack]);
+            let packs = common::indexes::existing_packs(two.root());
+            common::indexes::write_index(two.root(), &two.repository, (1, &[]), packs);
+        }
+        age_tombstones(two.root());
+        let before = files(two.root());
+
+        assert_foreign::<()>(Err(error_of(verify(&two.repository), name)), name);
+        let error = match prune(&two.repository) {
+            Err(Error::PruneStopped { source, .. }) => *source,
+            Ok(mut report) if kind == ObjectKind::Pack => report.damaged.remove(0).error,
+            Ok(mut report) => report.unusable_tombstones.remove(0).error,
+            Err(error) => panic!("{kind:?}: {error:?}"),
+        };
+        assert_foreign::<()>(Err(error), name);
+        if let ObjectName::Manifest(id) = name {
+            assert_foreign(two.repository.forget(&[id]), name);
+        }
+
+        assert!(files(two.root()) == before, "{kind:?}");
+        two.assert_complete();
+    }
+}
+
+/// Another chunk size makes the content of a foreign file invalid here, but not the file.
+#[test]
+fn foreign_files_with_larger_chunks_stay_foreign() {
+    let two = Two::new();
+    let (other, id) = (ObjectId::from_bytes([8; 16]), ObjectId::from_bytes([9; 16]));
+    let chunk_size = ChunkSize::new(4 * CHUNK_SIZE).unwrap();
+    let raw = noise(9, 4 * CHUNK_SIZE as usize);
+    let blob = Blob::new(BlobType::Data, &raw, chunk_size).unwrap();
+    let mut pack = Vec::new();
+    let mut builder = PackBuilder::start(FileHeader::new(other, id), &mut pack);
+    builder.append(&blob.compress(), &mut pack).unwrap();
+    let entries = builder.finish(&mut pack);
+    let listed = IndexedPack::new(id, entries, chunk_size).unwrap();
+    let index = Index::new(other, id, vec![], vec![listed]).unwrap();
+    write_file(two.root(), ObjectName::Pack(id), &pack);
+    write_file(two.root(), ObjectName::Index(id), &index.encode());
+
+    let report = two.repository.rebuild_index(&CancelToken::default());
+
+    let mut report = report.unwrap();
+    assert_eq!(report.superseded_indexes, []);
+    let pack = report.unreadable_packs.remove(0).error;
+    assert_foreign::<()>(Err(pack), ObjectName::Pack(id));
+    let index = report.unreadable_indexes.remove(0).error;
+    assert_foreign::<()>(Err(index), ObjectName::Index(id));
 }

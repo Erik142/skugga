@@ -107,8 +107,7 @@ fn seed_manifest_tables(paths: &[PathBuf]) {
     }
 }
 
-/// The golden manifests with two failed writers, which none of them has. Only that of the disk may
-/// have them.
+/// The golden manifests with two failed writers, which none of them has.
 fn seed_failed_writers(paths: &[PathBuf]) {
     let mut section = Vec::new();
     // Tag 7, not critical, with a body of 64 bytes: entry count, number of failed writers, and

@@ -118,17 +118,21 @@ pub(crate) fn warn_of_damage(object: &dyn Display, error: &Error) {
     let _ = writeln!(io::stderr(), "warning: {line}");
 }
 
+/// What an object is called that cannot be used. One of a newer version may be intact.
+pub(crate) const fn state(error: &Error) -> &'static str {
+    match error {
+        Error::Unsupported { .. } => "unsupported",
+        _ => "damaged",
+    }
+}
+
 pub(crate) fn print_damage(
     out: &mut dyn Write,
     object: &dyn Display,
     error: &Error,
     backups: &[ObjectId],
 ) -> io::Result<()> {
-    // An object of a newer version may be intact.
-    let state = match error {
-        Error::Unsupported { .. } => "unsupported",
-        _ => "damaged",
-    };
+    let state = state(error);
     writeln!(out, "{state}  {object}  {}", escape(&with_causes(error)))?;
     for backup in backups {
         writeln!(out, "affected backup: {backup}")?;

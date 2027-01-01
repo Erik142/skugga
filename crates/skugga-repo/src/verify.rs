@@ -15,11 +15,11 @@ use std::sync::Arc;
 
 use skugga_format::blob::{BlobId, BlobType};
 use skugga_format::header::ObjectId;
-use skugga_format::manifest::{Manifest, StreamContent};
+use skugga_format::manifest::Manifest;
 use skugga_format::region_map::RegionMap;
 
 use crate::cancel::CancelToken;
-use crate::check::Region;
+use crate::check::{MapUse, Region};
 use crate::error::Error;
 use crate::mem_index::{EntryKey, EntrySet, MemIndex};
 use crate::reader::{BlobReader, DamagedIndex, blame_file, check_still_there, expect_pack};
@@ -188,27 +188,6 @@ struct Verifier<'a> {
     backups: u64,
     blobs_read: u64,
     bytes_read: u64,
-}
-
-/// A map, named by its first copy, and what it must describe. Backups share maps, and one that
-/// fits one region need not fit another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct MapUse {
-    map: EntryKey,
-    len: u64,
-    allocation_unit: u32,
-    all_used: bool,
-}
-
-impl MapUse {
-    fn new(map: EntryKey, region: &Region<'_>) -> Self {
-        Self {
-            map,
-            len: region.len(),
-            allocation_unit: region.stream.allocation_unit.bytes(),
-            all_used: region.stream.content == StreamContent::AllSectors,
-        }
-    }
 }
 
 impl<'a> Verifier<'a> {

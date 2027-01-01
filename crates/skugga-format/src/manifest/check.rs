@@ -1,17 +1,21 @@
 //! Rules a manifest must keep beyond the types of its fields, for writing and reading alike.
 
 use super::{
-    BackupInfo, Consistency, Disk, ExtentRole, MAX_MANIFEST_LEN, ManifestContent, OmittedRanges,
-    PartitionStyle, RawExtent, SourceKind, Stream, StreamContent, UnreadableRange,
-    UnreadableRanges, writers,
+    BackupInfo, Consistency, Disk, Encryption, ExtentRole, FileSystem, MAX_MANIFEST_LEN,
+    ManifestContent, OmittedRange, OmittedRanges, RawExtent, SourceKind, Stream, StreamContent,
+    UnreadableRange, UnreadableRanges, writers,
 };
 use crate::config::ChunkSize;
 use crate::gpt::{
-    DiskSize, Gpt, MAX_PARTITION_LEN, MAX_PARTITIONS, MAX_TABLE_LEN, Partition, SectorSize,
+    DiskSize, Gpt, MAX_PARTITION_LEN, MAX_PARTITIONS, MAX_TABLE_LEN, MICROSOFT_RESERVED, Partition,
+    SectorSize,
 };
 use crate::region_map::region_len;
 
 const MAX_STRING_LEN: usize = 1024;
+const MAX_PHYSICAL_SECTOR_SIZE: u32 = 1 << 20;
+/// The allocation unit of a stream that is not stored.
+const NOT_STORED_UNIT: u32 = 4096;
 
 type Check = Result<(), &'static str>;
 
@@ -24,9 +28,12 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
         .checked_mul(disk.logical_sector_size.into())
         .ok_or("disk size overflows")?;
 
+    physical_sector_size(disk)?;
     strings(&content.info)?;
-    source_kind(content)?;
-    consistency(content)?;
+    for stream in &content.streams {
+        consistency(stream, content.info.source)?;
+        not_stored(stream)?;
+    }
     raw_extents(&content.raw_extents, disk_len)?;
     for stream in &content.streams {
         stream_size(stream, disk, chunk_size)?;
@@ -35,16 +42,17 @@ pub(super) fn content(content: &ManifestContent, chunk_size: ChunkSize) -> Check
     omitted(&content.omitted, &content.streams)?;
     failed_writers(content)?;
     unreadable(&content.unreadable, &content.streams, disk)?;
-    match disk.partition_style {
-        PartitionStyle::None => require(
-            content.raw_extents.is_empty(),
-            "a volume has no raw extents",
-        ),
-        PartitionStyle::Gpt => {
-            let len = disk_len;
-            partition_table(content, DiskSize { sector_size, len })
-        }
-    }
+    let len = disk_len;
+    partition_table(content, DiskSize { sector_size, len })
+}
+
+fn physical_sector_size(disk: &Disk) -> Check {
+    let limits = disk.logical_sector_size..=MAX_PHYSICAL_SECTOR_SIZE;
+    let physical = disk.physical_sector_size;
+    require(
+        physical.is_power_of_two() && limits.contains(&physical),
+        "physical sector size is no power of two from the logical one to 1 MiB",
+    )
 }
 
 fn strings(info: &BackupInfo) -> Check {
@@ -55,37 +63,47 @@ fn strings(info: &BackupInfo) -> Check {
     )
 }
 
-/// A volume backup has neither a partition table nor partition numbers; a disk has both.
-fn source_kind(content: &ManifestContent) -> Check {
-    let is_volume = content.info.source == SourceKind::Volume;
+/// Every stored stream of an image file has the consistency that only image files have, and one of
+/// a disk has another. A stream that is not stored has none.
+fn consistency(stream: &Stream, source: SourceKind) -> Check {
+    let is_unchanged_file = stream.consistency == Consistency::UnchangedFile;
+    let has_none = stream.consistency == Consistency::NotApplicable;
+    if stream.content == StreamContent::NotStored {
+        return require(has_none, "stream that is not stored has a consistency");
+    }
     require(
-        (content.disk.partition_style == PartitionStyle::None) == is_volume,
-        "partition style does not match the source kind",
+        is_unchanged_file == (source == SourceKind::ImageFile),
+        "consistency does not match the source kind",
     )?;
-    let mut streams = content.streams.iter();
-    require(
-        streams.all(|stream| (stream.partition_number == 0) == is_volume),
-        "partition number does not match the source kind",
-    )
+    require(!has_none, "stored stream of a disk has no consistency")
 }
 
-/// Every stored stream of an image file has the consistency that only image files have. A stream
-/// that is not stored has none.
-fn consistency(content: &ManifestContent) -> Check {
-    let is_image = content.info.source == SourceKind::ImageFile;
-    for stream in &content.streams {
-        match stream.content {
-            StreamContent::NotStored => require(
-                stream.consistency == Consistency::NotApplicable,
-                "stream that is not stored has a consistency",
-            )?,
-            StreamContent::AllSectors | StreamContent::UsedUnits => require(
-                (stream.consistency == Consistency::UnchangedFile) == is_image,
-                "consistency does not match the source kind",
-            )?,
-        }
+/// What is known about a partition that is not stored is not recorded, so that it has one encoding.
+fn not_stored(stream: &Stream) -> Check {
+    if stream.content != StreamContent::NotStored {
+        return Ok(());
     }
-    Ok(())
+    require(
+        stream.file_system == FileSystem::Unknown,
+        "stream that is not stored has a file system",
+    )?;
+    require(
+        stream.allocation_unit.bytes() == NOT_STORED_UNIT,
+        "stream that is not stored has an allocation unit other than 4096",
+    )?;
+    require(
+        stream.volume_serial == 0,
+        "stream that is not stored has a volume serial number",
+    )?;
+    let encryption = if stream.type_guid == MICROSOFT_RESERVED {
+        Encryption::None
+    } else {
+        Encryption::Unknown
+    };
+    require(
+        stream.encryption == encryption,
+        "encryption of a stream that is not stored does not match its type",
+    )
 }
 
 fn raw_extents(extents: &[RawExtent], disk_len: u64) -> Check {
@@ -171,13 +189,32 @@ fn omitted(omitted: &[OmittedRanges], streams: &[Stream]) -> Check {
             .find(|stream| stream.index == *stream_index)
             .ok_or("omitted ranges belong to no stream")?;
         require(
-            ranges
-                .iter()
-                .all(|range| is_inside(range.offset, range.len, stream.len)),
-            "omitted range is outside its stream",
+            stream.content == StreamContent::UsedUnits,
+            "omitted ranges belong to a stream that is not stored by used units",
         )?;
+        omitted_ranges(ranges, stream)?;
     }
     Ok(())
+}
+
+fn omitted_ranges(ranges: &[OmittedRange], stream: &Stream) -> Check {
+    let unit = u64::from(stream.allocation_unit.bytes());
+    for range in ranges {
+        require(range.len > 0, "omitted range is empty")?;
+        require(
+            is_inside(range.offset, range.len, stream.len),
+            "omitted range is outside its stream",
+        )?;
+        let end = range.offset + range.len;
+        require(
+            range.offset.is_multiple_of(unit) && (end.is_multiple_of(unit) || end == stream.len),
+            "omitted range does not consist of whole allocation units",
+        )?;
+    }
+    require(
+        ranges.is_sorted_by(|a, b| a.offset + a.len <= b.offset),
+        "omitted ranges overlap or are not in ascending order",
+    )
 }
 
 fn failed_writers(content: &ManifestContent) -> Check {

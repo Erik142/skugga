@@ -28,11 +28,7 @@ const STREAMS: [u32; 3] = [2, 5, 7];
 
 fn stream(position: u32, index: u32) -> Stream {
     let is_stored = position < 2;
-    let (content, consistency) = match is_stored {
-        true => (StreamContent::UsedUnits, Consistency::Vss),
-        false => (StreamContent::NotStored, Consistency::NotApplicable),
-    };
-    Stream {
+    let stored = Stream {
         index,
         partition_number: position + 1,
         type_guid: [3; 16],
@@ -41,13 +37,24 @@ fn stream(position: u32, index: u32) -> Stream {
         first_lba: 64 + u64::from(position) * 16,
         len: STREAM_LEN,
         allocation_unit: AllocationUnit::new(4096).unwrap(),
-        content,
-        consistency,
+        content: StreamContent::UsedUnits,
+        consistency: Consistency::Vss,
         encryption: Encryption::None,
         file_system: FileSystem::Ntfs,
         name: [0; 72],
         volume_serial: 0,
-        map_ids: vec![BlobId::from_bytes([4; 32]); usize::from(is_stored)],
+        map_ids: vec![BlobId::from_bytes([4; 32])],
+    };
+    if is_stored {
+        return stored;
+    }
+    Stream {
+        content: StreamContent::NotStored,
+        consistency: Consistency::NotApplicable,
+        encryption: Encryption::Unknown,
+        file_system: FileSystem::Unknown,
+        map_ids: vec![],
+        ..stored
     }
 }
 
