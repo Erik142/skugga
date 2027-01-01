@@ -130,12 +130,13 @@ jobs:
         # restore_disk_windows take about 4.5 minutes each and must not share a shard, so there is
         # one shard for each test.
         include:
-          - { shard: 1, shards: 6 }
-          - { shard: 2, shards: 6 }
-          - { shard: 3, shards: 6 }
-          - { shard: 4, shards: 6 }
-          - { shard: 5, shards: 6 }
-          - { shard: 6, shards: 6 }
+          - { shard: 1, shards: 7 }
+          - { shard: 2, shards: 7 }
+          - { shard: 3, shards: 7 }
+          - { shard: 4, shards: 7 }
+          - { shard: 5, shards: 7 }
+          - { shard: 6, shards: 7 }
+          - { shard: 7, shards: 7 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

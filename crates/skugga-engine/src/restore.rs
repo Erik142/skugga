@@ -31,7 +31,7 @@ use crate::target::{BlockTarget, DiskGeometry};
 pub use disk::{DiskRestore, TargetNotice, restore_to_disk};
 pub use found::{Found, FoundPartition};
 pub(crate) use partitions::partition_name;
-use partitions::{unreadable, unstored};
+use partitions::{holds_bitlocker, unreadable, unstored};
 use plan::Place;
 
 /// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
@@ -116,6 +116,7 @@ impl<'a> Opened<'a> {
             unstored: unstored(content),
             unreadable: unreadable(content),
             read_back: false,
+            bitlocker: holds_bitlocker(content),
             duration: self.started.elapsed(),
         })
     }
@@ -223,6 +224,7 @@ struct Window {
 
 impl Restore<'_> {
     fn write_all(&mut self, tables: &[RawExtent; 2]) -> Result<(), Error> {
+        let cleared = self.clear_unstored()?;
         let mut regions = Region::all_of(self.manifest, self.chunk_size).peekable();
         while regions.peek().is_some() {
             self.write_window(regions.by_ref().take(MAPS_PER_WINDOW))?;
@@ -239,7 +241,7 @@ impl Restore<'_> {
         self.progress.report();
         expect_not_cancelled(self.cancel)?;
         if let Some(erased) = self.target.erased_to_read_back() {
-            self.read_back(&erased)?;
+            self.read_back(&erased, &cleared)?;
         }
         let [backup, primary] = tables;
         self.write(backup.offset, &backup.bytes)?;

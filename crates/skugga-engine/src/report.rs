@@ -69,16 +69,21 @@ pub enum Warning {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreReport {
     /// Bytes of the data chunks and of both partition tables. On a disk also those of the chunks
-    /// of zeros, which an image file reads as zeros without having been written.
+    /// of zeros, which an image file reads as zeros without having been written, and of the zeros
+    /// at the ends of the partitions without content.
     pub written_bytes: u64,
     /// Partitions whose content the backup does not hold. In an image file they read as zeros. On
-    /// a disk they keep old content, like all other space that the backup does not hold.
+    /// a disk only their first and last MiB are zeros, and what lies between keeps old content,
+    /// like all other space that the backup does not hold.
     pub unstored: Vec<UnstoredPartition>,
     /// Partitions of which parts could not be read when the backup was made. Those are zeros.
     pub unreadable: Vec<UnreadablePartition>,
     /// Whether all that was written to a disk was read from it again and compared, before the
     /// partition tables were written.
     pub read_back: bool,
+    /// Whether the backup records a volume that BitLocker protects. Its content is restored
+    /// unencrypted.
+    pub bitlocker: bool,
     pub duration: Duration,
 }
 

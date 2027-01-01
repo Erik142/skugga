@@ -47,6 +47,13 @@ pub trait BlockTarget {
     /// seen to change the target.
     fn flush(&mut self) -> io::Result<()>;
 
+    /// Whether the target still holds its old content where the restore does not write. Then the
+    /// ends of each partition without content are filled with zeros, so that no old file system is
+    /// found there.
+    fn keeps_old_content(&self) -> bool {
+        false
+    }
+
     /// If what is written is to be read back before the partition tables are written: the ranges
     /// that [`Self::prepare`] filled with zeros. `None` if that is not asked for.
     fn erased_to_read_back(&self) -> Option<Vec<Range<u64>>> {
