@@ -3274,3 +3274,17 @@ started: 2027-01-01T14:41Z | finished: 2027-01-02T03:12Z | size: feature | diffi
 dispatches: 25 (task-planner:sonnet/high x2, implementer:opus/high x12, implementer:sonnet/high x3, implementer:sonnet/medium x2, security-auditor:opus/high x2, docs-writer:sonnet/medium x2, qa-verifier:sonnet/high x1, code-reviewer:opus/high x1), plus resumed agents | self-implemented tasks: 0
 gate reds: 3 (source search locally; CI 53218933986, 53224481067) | escalations: none | review findings: 0/0/5 (security: 0 high, 1 medium, 2 low, all closed)
 spec rounds: 0 | tokens: n/a
+
+## Feature: Restore refuses unsafe targets (disk-restore FR-22, FR-23)
+
+Spec: reqs/disk-restore.md 1.1 (AC-23 to AC-25), approved by the user 2027-01-02. Branch `bugfix/restore-refuses-unsafe-targets`.
+
+- [ ] T-122 (D3) failing VHDX tests AC-23 to AC-25; red in CI (`gh workflow run build.yml --ref <branch>`)
+- [ ] T-123 (D3) FR-22 serial matching in the guard, with fake-computer unit tests
+- [ ] T-124 (D3) FR-23 `Reason::WriteProtected` in `authorize`, with unit tests
+- [ ] T-125 (D1) docs: architecture section 4, usage, test-plan, follow-up list; CI green
+
+### Auto decisions
+id | step | gate/prompt | chosen | alternatives | rationale
+--|--|--|--|--|--
+D-7 | plan | Gate B | no separate question | ask | the approved card holds the design

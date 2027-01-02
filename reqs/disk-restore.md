@@ -1,7 +1,7 @@
 ## Feature: Restore a backup to a guarded disk
 status:            ready
 priority:          must
-version:           1.0
+version:           1.1
 
 ### Problem Statement
 A backup of a Windows disk proves its worth only when Windows accepts the restored disk: it mounts the volumes, `chkdsk` finds nothing, and the files are the same. An image file cannot show that. This feature writes a backup to a disk. A disk has no empty state and no owner to ask, so an interrupted restore must leave something that nobody can mistake for a complete disk, and a damaged backup must never cost the old content.
@@ -53,6 +53,8 @@ A restore has these phases:
 - FR-19 [Must]: When phase 4 has begun, the system shall ignore a cancel, and return `IncompleteTarget` if a write or flush fails.
 - FR-20 [Must]: The system shall overwrite the first and the last MiB of each partition that the backup records without content with zeros, or all of it if it is smaller than 2 MiB, so that no old file system is found there.
 - FR-21 [Must]: If another restore uses the target, then the system shall refuse it with `InvalidArgument`, from the moment the other one was authorised until it ends.
+- FR-22 [Must]: If a volume that holds the repository folder, or one of its `packs`, `index`, `manifests`, `tombstones` or `locks` folders, is a volume of this computer, then the system shall treat its disks as disks of the repository, whatever path leads to it. For a path on a server, the volume serial numbers are compared. A folder whose serial number cannot be read makes the place of the repository unknown.
+- FR-23 [Must]: If the target is write-protected, then the system shall refuse it in phase 1, before it is taken offline.
 
 **CLI**
 - FR-16 [Must]: Before phase 2, the CLI shall print the number, model, serial number and size of the target, the partitions found on it, and whether it has the disk GUID that the backup records.
@@ -86,6 +88,8 @@ A restore has these phases:
 |---|---|
 | Manifest, map or index damaged, pack missing | `Corrupt` or `Missing`; target unchanged and still online |
 | Guard refuses | `GuardRefused`; target unchanged |
+| Serial number of a repository folder cannot be read | `GuardRefused`, place of the repository unknown; target unchanged |
+| Target is write-protected, or this cannot be found out | `GuardRefused`; target unchanged and as online as before |
 | Other size or sector size | `InvalidArgument` naming both values; target unchanged |
 | No `--overwrite` | `InvalidArgument` saying what was found on the disk; target unchanged |
 | Target cannot be taken offline | `Target`; nothing written; still online |
@@ -128,6 +132,11 @@ One criterion = one test. V1 to V3 as in vss-backup. The *comparison tool* compa
 - AC-16 `read_back_finds_a_difference` [P] (FR-15): Given a target that changes one byte after a write, When restored with reading back, Then `Target` with the offset is returned And no table was written.
 - AC-17 `read_back_succeeds_on_a_disk` [R] (FR-15): Given an intact target, When restored with reading back, Then the restore succeeds And the report says that it was read back.
 
+**Targets that must not be written**
+- AC-23 `repository_behind_an_unknown_share_name_is_protected` [R] (FR-22): Given a repository on a VHDX, reached through a share of this computer, and a computer that does not know the share name, When that disk is to be authorised, Then `GuardRefused` says that it holds the repository And the disk is unchanged.
+- AC-24 `write_protected_disk_is_refused_unchanged` [R] (FR-23): Given a target set read-only, and one attached read-only, When restored with overwriting, Then `GuardRefused` names the write protection, And the content is unchanged and the disk as online as before.
+- AC-25 `linked_folder_behind_an_unknown_share_name_is_protected` [R] (FR-22): Given AC-23 with `packs` as a junction to a second VHDX, When that second disk is to be authorised, Then the same refusal.
+
 **CLI**
 - AC-18 `cli_names_the_target_and_what_to_do` [R] (FR-16, FR-17): Given a backup with a reserved partition, and as target once the disk it was made of, When restored, Then all items of FR-16 are printed before phase 2 And the closing message has each statement of BR-03 that applies.
 
@@ -139,7 +148,7 @@ One criterion = one test. V1 to V3 as in vss-backup. The *comparison tool* compa
 ### Verification
 | Requirement | Method |
 |---|---|
-| FR-01 to FR-21 | Test: the AC naming that FR |
+| FR-01 to FR-23 | Test: the AC naming that FR |
 | NFR-01 | Test with a counting allocator |
 | NFR-02, NFR-03 | Inspection |
 
@@ -162,6 +171,8 @@ Not verified here: that a restored system boots (M4), real disks, and power loss
 - An error between the two table writes can leave a valid backup table without a primary one. Some tools then offer a repair. The report says "incomplete".
 
 ### Assumptions
+- A-02: A serial number collision, or a repository on a share while the target holds a sector clone of its volume, only causes a refusal.
+- A-03: AC-23 and AC-25 hide only the share name; SMB, disks and volumes are real. A real DFS namespace is not tested. A link at `packs\xx` or a single pack that the server follows is not seen by the guard.
 - A-01: `chkdsk` without repair on a mounted volume can report errors that are none if something writes at the same time. The tests write nothing meanwhile.
 
 ### Open Questions
