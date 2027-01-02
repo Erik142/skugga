@@ -3259,4 +3259,4 @@ D-2 | plan | Gate B | approved as produced | wait | --auto
 D-3 | plan | Q-U AC-01 shadow-storage exception | apply in the test as vss-backup does; spec text unchanged, reported as open | amend spec now | the task brief expected the exception; a spec edit needs the user
 D-4 | plan | Q-V to Q-Y | planner defaults | - | Q-V is a document change the spec requires; Q-W only adds a search hit
 D-5 | plan | Q-Z (narrower compare than whole disk) | ask if it arises | - | would loosen a check
-- D-6 | T-120 | linked pack file | refuse a restore to a disk if any pack of the index is a link | ask the guard for each link; keep the second lookup only | the second lookup does not protect; refusing is narrower than the spec allows, changes nothing on the disk
+D-6 | T-120 | linked pack file | refuse a restore to a disk if any pack of the index is a link | ask the guard for each link; keep the second lookup only | the second lookup does not protect; refusing is narrower than the spec allows, changes nothing on the disk
