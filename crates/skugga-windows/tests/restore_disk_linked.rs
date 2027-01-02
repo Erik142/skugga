@@ -41,7 +41,7 @@ use common::restoring::{back_up, restore_to};
 use common::run::new_repository;
 use common::used_disk::UsedDisk;
 use common::vhdx::Harness;
-use common::vhdx::disks::{Disk, Kind};
+use common::vhdx::disks::Disk;
 use links::{junction, remove_directory_link, symlink};
 use skugga_engine::Error;
 use skugga_engine::progress::Progress;
@@ -49,7 +49,7 @@ use skugga_engine::source::MemorySource;
 use skugga_guard::{Place, Reason};
 use skugga_repo::storage::ObjectName;
 
-/// Windows may need a moment to give a volume its letter again.
+/// Windows may need a moment to mount a volume again.
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// The path of a pack below `packs/`.
@@ -58,10 +58,10 @@ fn below_packs(pack: ObjectName) -> PathBuf {
     path.strip_prefix("packs").unwrap().to_owned()
 }
 
-/// Gives the volume a letter, and copies the pack to it. Returns the folder that has it.
+/// Copies the pack to the volume. Returns the folder that has it. The way there is the volume path:
+/// with a drive letter, the image could not be detached at the end on the runner.
 fn copy_to_volume(disk: &Disk, packs: &Path, pack: &Path) -> PathBuf {
-    disk.change(Kind::AssignLetter).unwrap();
-    let copies = disk.letter_root().unwrap().join("packs");
+    let copies = disk.root().unwrap().join("packs");
     let copy = copies.join(pack);
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::copy(packs.join(pack), &copy).unwrap();
