@@ -143,6 +143,15 @@ pub trait Storage: fmt::Debug + Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Whether what has the name of this file is something else, such as a link. Also finds one behind
+    /// a linked directory, which [`list_irregular`](Self::list_irregular) refuses. Nothing that is
+    /// absent is.
+    ///
+    /// The default says no. Storage that can hold such entries must find them.
+    fn is_irregular(&self, _: &ObjectName) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// Whether the directory of the manifests is there. It is created with the first one and
     /// stays, so its absence beside packs means that backups were lost, or that the first one
     /// never finished.

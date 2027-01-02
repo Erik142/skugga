@@ -25,8 +25,9 @@ pub trait BlockTarget {
     /// from using the target, without changing its content. After an error other than
     /// [`Error::LeftOffline`], the target is as it was.
     ///
-    /// Returns whether files can be gone now, because they were on the target. Then the packs are
-    /// looked for again before the target is changed.
+    /// Returns whether the packs are to be looked for again before the target is changed, because it
+    /// cannot be undone. That notices packs that are gone by then. It does not show that none is on
+    /// the target, because the system can still answer for the files there for a while.
     fn reserve(&mut self) -> Result<bool, Error> {
         Ok(false)
     }

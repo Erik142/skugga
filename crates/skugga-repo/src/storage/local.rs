@@ -259,6 +259,14 @@ impl Storage for LocalStorage {
         Ok(others.map(|(name, _)| name).collect())
     }
 
+    fn is_irregular(&self, name: &ObjectName) -> io::Result<bool> {
+        let path = self.path(name);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            result => Ok(!name_path(result, &path)?.is_file()),
+        }
+    }
+
     fn has_manifest_directory(&self) -> io::Result<bool> {
         // Not `try_exists`, for which nothing exists on a share that disappeared.
         fs::metadata(&self.root)?;

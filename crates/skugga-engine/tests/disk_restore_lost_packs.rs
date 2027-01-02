@@ -1,5 +1,5 @@
-//! Packs that are gone once the target is offline, because a link led from the repository to it.
-//! Then nothing may be written (write-guard BR-08, disk-restore FR-12).
+//! Packs that a restore to a disk would lose, or has lost before the first write. Then nothing may be
+//! written (write-guard BR-02, BR-08, disk-restore FR-12).
 
 #[path = "support/backup_content.rs"]
 #[allow(dead_code, reason = "shared with other tests")]
@@ -43,7 +43,12 @@ use fake_target_disk::Event;
 use images::{Image, SECTOR, noise};
 use links::symlink;
 use skugga_engine::Error;
+use skugga_engine::backup::Control;
+use skugga_engine::progress::Progress;
+use skugga_engine::restore::restore;
 use skugga_engine::source::MemorySource;
+use skugga_engine::target_file::{Existing, TargetFile};
+use skugga_repo::cancel::CancelToken;
 use skugga_repo::error::{MissingObject, StorageOp};
 use skugga_repo::storage::{LocalStorage, ObjectKind, ObjectName, Storage};
 use stored_disk::{CHUNK, MIB, Stored};
@@ -144,10 +149,10 @@ fn move_behind_link(path: &Path, elsewhere: &Path) -> PathBuf {
 
 #[test]
 fn place_behind_a_link_that_went_offline_with_the_disk_is_noticed() {
-    for depth in 0..3 {
+    for depth in 1..3 {
         let stored = Stored::new(SECTOR);
         let pack = stored.root.path().join(packs(&stored)[0].to_string());
-        // The pack, its folder or the folder of all packs.
+        // The folder of the pack or the folder of all packs.
         let linked = pack.ancestors().nth(depth).unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let moved = move_behind_link(linked, elsewhere.path());
@@ -162,12 +167,11 @@ fn place_behind_a_link_that_went_offline_with_the_disk_is_noticed() {
             &case,
         );
 
-        let is_expected = match depth {
-            0 => matches!(error, Error::Missing { .. }),
-            // A link that leads nowhere does not say whether the packs exist.
-            _ => matches!(&error, Error::Storage { op, .. } if *op == StorageOp::Len),
-        };
-        assert!(is_expected, "{case}: {error:?}");
+        // A link that leads nowhere does not say whether the packs exist.
+        assert!(
+            matches!(&error, Error::Storage { op, .. } if *op == StorageOp::Len),
+            "{case}: {error:?}"
+        );
 
         // A link that stays is no obstacle.
         fs::rename(hidden, moved).unwrap();
@@ -175,15 +179,78 @@ fn place_behind_a_link_that_went_offline_with_the_disk_is_noticed() {
     }
 }
 
+/// Makes another backup. Returns the packs that only that one needs.
+fn packs_of_another_backup(stored: &Stored) -> Vec<ObjectName> {
+    let needed = packs(stored);
+    let image = Image::new(&[noise(77, 3 * CHUNK)]);
+    run(&MemorySource::new(image.bytes), &stored.repository).unwrap();
+    let mut others = packs(stored);
+    others.retain(|pack| !needed.contains(pack));
+    assert!(!others.is_empty());
+    others
+}
+
+/// Expects that the disk is not even taken offline, and that the error names the pack.
+fn expect_link_refused(stored: &Stored, pack: ObjectName, case: &str) {
+    let mut disk = stored.disk(SECTOR);
+
+    let error = stored.restore(&mut disk).expect_err(case);
+
+    assert!(matches!(error, Error::InvalidArgument { .. }), "{error:?}");
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("{pack} is a link")),
+        "{case}: {text}"
+    );
+    assert_eq!(disk.events, [], "{case}");
+    assert!(disk.is_online && disk.is_unchanged(), "{case}");
+}
+
+/// Nothing says where the link leads to, and Windows can still answer for a pack on a disk that it was
+/// just told to take offline.
+#[test]
+fn linked_pack_is_refused_before_the_disk_is_changed() {
+    let stored = Stored::new(SECTOR);
+    let needed = packs(&stored)[0];
+    // The restore does not read this one, but it would be lost too.
+    let other = packs_of_another_backup(&stored)[0];
+    for pack in [needed, other] {
+        let path = stored.root.path().join(pack.to_string());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let moved = move_behind_link(&path, elsewhere.path());
+        expect_link_refused(&stored, pack, "in a folder");
+
+        let image = elsewhere.path().join("image");
+        let mut target = TargetFile::open(&image, stored.root.path(), Existing::Refuse).unwrap();
+        let control = Control {
+            progress: &|_: Progress| {},
+            cancel: &CancelToken::default(),
+        };
+        // No image file can be the pack, which is compared with it.
+        restore(&stored.repository, &stored.id, &mut target, &control).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        fs::rename(moved, &path).unwrap();
+        stored.restore(&mut stored.disk(SECTOR)).unwrap();
+    }
+}
+
+#[test]
+fn linked_pack_behind_a_linked_folder_is_refused() {
+    let stored = Stored::new(SECTOR);
+    let pack = packs(&stored)[0];
+    let path = stored.root.path().join(pack.to_string());
+    let [first, second] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    move_behind_link(&path, first.path());
+    move_behind_link(&stored.root.path().join("packs"), second.path());
+
+    expect_link_refused(&stored, pack, "behind a linked folder");
+}
+
 #[test]
 fn pack_of_another_backup_is_not_looked_for() {
     let stored = Stored::new(SECTOR);
-    let needed = packs(&stored);
-    let image = Image::new(&[noise(77, 3 * CHUNK)]);
-    run(&MemorySource::new(image.bytes), &stored.repository).unwrap();
-    let all = packs(&stored).into_iter();
-    let others: Vec<_> = all.filter(|pack| !needed.contains(pack)).collect();
-    assert!(!others.is_empty());
+    let others = packs_of_another_backup(&stored);
     let mut disk = stored.disk(SECTOR);
     let root = stored.root.path().to_owned();
     disk.after_offline = Box::new(move || {

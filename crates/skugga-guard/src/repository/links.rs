@@ -15,8 +15,7 @@ const FOLDERS: [&str; 4] = ["packs", "index", "manifests", "locks"];
 /// found out for one of them.
 ///
 /// A link in place of a single pack is not found, because a search of up to 256 folders could take
-/// longer than a decision may. A restore notices it: once the target is offline, it looks for each
-/// pack again.
+/// longer than a decision may. The restore itself refuses every such link, wherever it leads.
 pub(super) fn places_behind<C: Computer>(computer: &C, folder: &str) -> io::Result<Vec<String>> {
     let mut places = Vec::new();
     for link in links_in(computer, folder)? {

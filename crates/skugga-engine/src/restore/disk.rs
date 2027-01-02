@@ -2,6 +2,7 @@
 
 use skugga_format::header::ObjectId;
 use skugga_repo::Repository;
+use skugga_repo::cancel::CancelToken;
 
 use super::Opened;
 use super::found::Found;
@@ -61,6 +62,7 @@ pub fn restore_to_disk<D: TargetDisk>(
             detail: detail.into(),
         });
     }
+    backup.expect_no_linked_pack(control.cancel)?;
     (to.notice)(&TargetNotice { disk, found });
     let report = backup.restore_to(&mut target, control)?;
     Ok(RestoreReport {
@@ -68,4 +70,21 @@ pub fn restore_to_disk<D: TargetDisk>(
         read_back: to.read_back,
         ..report
     })
+}
+
+impl Opened<'_> {
+    /// A linked pack can be on the target, which would then lose it. Whoever authorised the disk looks
+    /// only for links in place of the folders. Here, the target does not have to be known.
+    fn expect_no_linked_pack(&self, cancel: &CancelToken) -> Result<(), Error> {
+        let Some(pack) = self.blobs.find_irregular_pack(cancel)? else {
+            return Ok(());
+        };
+        let detail = format!(
+            "{pack} is a link or no regular file, so it may be on the disk to overwrite; put the \
+             pack itself in its place"
+        );
+        Err(Error::InvalidArgument {
+            detail: detail.into(),
+        })
+    }
 }

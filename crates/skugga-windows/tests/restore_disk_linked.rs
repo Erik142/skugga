@@ -47,7 +47,6 @@ use skugga_engine::Error;
 use skugga_engine::progress::Progress;
 use skugga_engine::source::MemorySource;
 use skugga_guard::{Place, Reason};
-use skugga_repo::error::{MissingObject, StorageOp};
 use skugga_repo::storage::ObjectName;
 
 /// Windows may need a moment to give a volume its letter again.
@@ -87,15 +86,14 @@ fn expect_protected(result: Result<(), Error>, case: &str) {
     );
 }
 
-/// The pack is seen by the checks, and gone once the disk is offline.
-fn expect_noticed(result: Result<(), Error>, pack: ObjectName) {
-    let is_expected = match &result {
-        Err(Error::Missing { object }) => *object == MissingObject::File(pack),
-        // What Windows says about a volume that is gone.
-        Err(Error::Storage { op, .. }) => *op == StorageOp::Len,
-        _ => false,
-    };
-    assert!(is_expected, "linked pack: {result:?}");
+/// Before the disk is taken offline. Windows can still answer for the pack after that, so looking for
+/// it then is no protection (CI run 53218933986).
+fn expect_link_refused(result: Result<(), Error>, pack: ObjectName) {
+    let names_pack = |detail: &str| detail.contains(&format!("{pack} is a link"));
+    assert!(
+        matches!(&result, Err(Error::InvalidArgument { detail }) if names_pack(detail)),
+        "linked pack: {result:?}"
+    );
 }
 
 #[test]
@@ -136,7 +134,7 @@ fn linked_packs_on_the_target_are_not_overwritten() {
     fs::create_dir(packs.join(first_folder)).unwrap();
     symlink(&on_target.join(&pack), &packs.join(&pack));
     wait_for(&packs.join(&pack));
-    expect_noticed(restore(), record.pack);
+    expect_link_refused(restore(), record.pack);
     used.expect_untouched(folder.path(), "one pack");
 
     // Links to another disk are no obstacle.

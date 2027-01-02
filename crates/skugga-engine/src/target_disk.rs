@@ -173,7 +173,6 @@ impl<D: TargetDisk> BlockTarget for DiskTarget<D> {
                 false => error,
             }
         })?;
-        // Links can lead from the repository to a volume of the disk.
         Ok(true)
     }
 

@@ -259,7 +259,8 @@ Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/d
 | Windows 11 | [VM] | NOT VERIFIED |
 | BitLocker | [VM] | NOT VERIFIED on a real volume |
 | Restore points and Previous Versions on a restored volume | [VM] | NOT VERIFIED |
-| A single linked pack reached through a loopback share: the SMB cache could still answer for it when the packs are looked up again | [R] | NOT VERIFIED |
+| A pack that Windows reaches on the target in a way that neither the guard nor the check for links sees, such as a share name that this computer does not have: the second look for the packs is no protection, because Windows can still answer for files of a disk that was just taken offline (run 53218933986) | - | NOT VERIFIED |
+| The check of every pack for a link, which asks the storage once for each, on a large repository on a slow NAS: how long it takes | - | NOT VERIFIED |
 | The extra folder listings for the links, on a slow NAS, within the 5 s limit of the guard | - | NOT VERIFIED |
 | A linked `tombstones/` | - | NOT VERIFIED; neither protected nor tested |
-| Restore with a linked repository on a virtual disk (`restore_disk_linked`, added after run 53210699811) | [R] | PENDING; not run in CI yet |
+| Restore with a linked repository on a virtual disk (`restore_disk_linked`) | [R] | PENDING. In run 53218933986, the links in place of `packs/` and `packs/xx` were refused, but a linked pack was overwritten; the check for links was added after that and has not run yet |

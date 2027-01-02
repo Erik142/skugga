@@ -12,7 +12,7 @@ use skugga_format::manifest::{Manifest, Stream, StreamContent};
 use skugga_format::region_map::{CHUNKS_PER_REGION, Chunk, RegionMap};
 
 use crate::cancel::CancelToken;
-use crate::error::Error;
+use crate::error::{Error, StorageOp};
 use crate::mem_index::{BlobLocation, EntryKey};
 use crate::reader::{BlobReader, check_still_there, expect_pack, missing_blob};
 use crate::repository::files;
@@ -100,8 +100,7 @@ impl BlobReader<'_> {
     }
 
     /// Checks again that these packs exist with the right length, which asks the storage once for
-    /// each. They can be gone if the storage has changed since, for example because a link led to
-    /// a disk that is offline now.
+    /// each. They can be gone if the storage has changed since.
     pub fn expect_packs(&self, packs: &NeededPacks, cancel: &CancelToken) -> Result<(), Error> {
         for &(pack, len) in &packs.0 {
             cancel.check()?;
@@ -109,6 +108,20 @@ impl BlobReader<'_> {
                 .map_err(|error| check_still_there(self.repository, error))?;
         }
         Ok(())
+    }
+
+    /// The first pack of the index that is a link or something else than a regular file, whatever
+    /// backup needs it. Asks the storage once for each pack.
+    pub fn find_irregular_pack(&self, cancel: &CancelToken) -> Result<Option<ObjectName>, Error> {
+        let storage = self.repository.storage();
+        let is_irregular = |name: &ObjectName| {
+            cancel.check()?;
+            let result = storage.is_irregular(name);
+            result.map_err(|source| Error::storage(StorageOp::Len, source))
+        };
+        let packs = self.index.packs().map(|(pack, _)| ObjectName::Pack(pack));
+        let mut found = packs.map(|name| Ok(is_irregular(&name)?.then_some(name)));
+        found.find_map(Result::transpose).transpose()
     }
 
     /// Returns the pack of the copy and its length.
