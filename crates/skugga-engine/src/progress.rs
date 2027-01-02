@@ -40,6 +40,8 @@ pub enum Phase {
     Check,
     /// Writing the content of all partitions to the target.
     Write,
+    /// Reading what was written to a disk and comparing it, if that was asked for.
+    ReadBack,
 }
 
 /// What has been done so far. One thread updates it while another one reads it.
@@ -79,13 +81,11 @@ impl<'a> Reporter<'a> {
         }
     }
 
-    /// Starts another phase with the same total. The limit of events applies to both together.
-    pub(crate) fn next_phase(self, phase: Phase) -> Self {
-        Self {
-            phase,
-            counts: Counts::default(),
-            ..self
-        }
+    /// Starts another phase with the same total. The limit of events applies to all phases
+    /// together.
+    pub(crate) fn start_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.counts = Counts::default();
     }
 
     pub(crate) const fn counts(&self) -> &Counts {

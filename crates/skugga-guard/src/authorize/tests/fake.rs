@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -10,17 +11,18 @@ use std::time::Duration;
 use skugga_os::{BackingImage, DiskDescription, DiskGeometry, DiskLayout, PartitionType};
 use tempfile::TempDir;
 
-use super::super::WritableDisk;
+use super::super::{DiskLocks, WritableDisk};
 use crate::collect::Disk;
 use crate::facts::BusType;
 use crate::ledger::{Entry, FileIdentity};
-use crate::places::{Computer, VolumeName};
+use crate::places::{Computer, FolderEntry, VolumeName};
 
 pub const NUMBER: u32 = 7;
 
 /// What the disk is asked. The order is that of the questions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
+    Lock,
     Open,
     OpenForWriting,
     Number,
@@ -35,8 +37,13 @@ pub enum Ask {
     Boot,
     PageFiles,
     Repository,
+    IsOnline,
     TakeOffline,
+    BringOnline,
+    Read,
     Write,
+    Flush,
+    RereadTable,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,13 +57,16 @@ pub enum Trouble {
 pub enum Done {
     OpenedForWriting,
     TakenOffline,
+    BroughtOnline,
     /// The position and the content.
     Written(u64, Vec<u8>),
+    Flushed,
 }
 
 /// What the disk is now. A test can change it at any time.
 pub struct State {
     pub troubles: Vec<(Ask, Trouble)>,
+    pub is_online: bool,
     pub size: u64,
     pub serial_number: Option<String>,
     pub guid: Option<[u8; 16]>,
@@ -156,10 +166,26 @@ impl Disk for Fake {
 }
 
 impl WritableDisk for Fake {
+    fn is_online(&self) -> io::Result<bool> {
+        let is_online = self.state().is_online;
+        self.answer(Ask::IsOnline, is_online)
+    }
+
     fn take_offline(&self) -> io::Result<()> {
         self.answer(Ask::TakeOffline, ())?;
         self.state().done.push(Done::TakenOffline);
         Ok(())
+    }
+
+    fn bring_online(&self) -> io::Result<()> {
+        self.answer(Ask::BringOnline, ())?;
+        self.state().done.push(Done::BroughtOnline);
+        Ok(())
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        buf.fill(content_at(offset));
+        self.answer(Ask::Read, ())
     }
 
     fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
@@ -168,6 +194,21 @@ impl WritableDisk for Fake {
         self.state().done.push(written);
         Ok(())
     }
+
+    fn flush(&self) -> io::Result<()> {
+        self.answer(Ask::Flush, ())?;
+        self.state().done.push(Done::Flushed);
+        Ok(())
+    }
+
+    fn reread_table(&self) -> io::Result<()> {
+        self.answer(Ask::RereadTable, ())
+    }
+}
+
+/// Every byte that is read from there.
+pub fn content_at(offset: u64) -> u8 {
+    u8::try_from(offset / 512).unwrap()
 }
 
 /// The computer with the disk. Each place is on a disk of its own.
@@ -175,6 +216,8 @@ impl WritableDisk for Fake {
 pub struct FakeComputer {
     troubles: Vec<(Ask, Trouble)>,
     pub disks: [(Ask, &'static str, u32); 4],
+    /// Whether a restore has the disk. Clones are the same computer.
+    pub in_use: Arc<AtomicBool>,
 }
 
 impl FakeComputer {
@@ -187,6 +230,7 @@ impl FakeComputer {
                 (Ask::PageFiles, r"D:\pagefile.sys", 2),
                 (Ask::Repository, r"E:\repository", 3),
             ],
+            in_use: Arc::default(),
         }
     }
 
@@ -228,8 +272,31 @@ impl Computer for FakeComputer {
         self.name(Ask::Repository)
     }
 
+    fn entries(&self, _: &Path) -> io::Result<Vec<FolderEntry>> {
+        Ok(Vec::new())
+    }
+
     fn shared_folder(&self, _: &str) -> io::Result<Option<String>> {
         unreachable!("the repository is on no server")
+    }
+}
+
+impl DiskLocks for FakeComputer {
+    fn lock(&self, disk: u32) -> io::Result<Option<Box<dyn Send + Sync>>> {
+        assert_eq!(disk, NUMBER);
+        answer(&self.troubles, Ask::Lock, ())?;
+        if self.in_use.swap(true, Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(Lock(Arc::clone(&self.in_use)))))
+    }
+}
+
+struct Lock(Arc<AtomicBool>);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -254,6 +321,7 @@ impl Images {
         let identity = FileIdentity::of(&path).unwrap().unwrap();
         Fake(Arc::new(Mutex::new(State {
             troubles: troubles.to_vec(),
+            is_online: true,
             size: 1 << 26,
             serial_number: None,
             guid: None,

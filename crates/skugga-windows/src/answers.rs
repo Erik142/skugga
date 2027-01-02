@@ -20,7 +20,7 @@ pub(crate) fn open_failed(error: io::Error) -> Error {
             code: hresult(&error),
         },
         Some(ERROR_FILE_NOT_FOUND) => Error::InvalidArgument {
-            detail: "there is no disk with this number",
+            detail: "there is no disk with this number".into(),
         },
         _ => Error::Source {
             offset: 0,
@@ -80,7 +80,7 @@ pub(crate) fn expect_outside(
     let holds = |volume: &Volume| repository.iter().any(|extent| overlaps(volume, extent));
     if volumes.iter().any(holds) {
         return Err(Error::InvalidArgument {
-            detail: "the repository is on a volume that is to be stored",
+            detail: "the repository is on a volume that is to be stored".into(),
         });
     }
     Ok(())

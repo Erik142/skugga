@@ -1,4 +1,4 @@
-//! The disks of a running Windows. Only administrators may read them.
+//! The disks of a running Windows. Only administrators may read or write them.
 
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
@@ -10,10 +10,15 @@ use skugga_engine::backup::Control;
 use skugga_engine::disk::{
     DiskBackup, DiskBackupOptions, DiskPartition, SourceDisk, SystemClock, partitions,
 };
-use skugga_engine::report::Report;
+use skugga_engine::report::{Report, RestoreReport};
+use skugga_engine::restore::{DiskRestore, restore_to_disk};
+use skugga_format::header::ObjectId;
 use skugga_repo::Repository;
-use skugga_windows::{Devices, VssSnapshots, WindowsDisk, disk_numbers, file_system};
+use skugga_windows::{
+    Devices, VssSnapshots, WindowsDisk, WindowsTarget, disk_numbers, file_system,
+};
 
+use super::DiskTarget;
 use super::text::{ListedDisk, print};
 use crate::backup::warn;
 use crate::failure::Failure;
@@ -78,4 +83,20 @@ pub(crate) fn back_up(
         .run(thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
         .inspect_err(|_| warn_of_names(&mut io::stderr(), &repository))?;
     Ok(report)
+}
+
+/// Only to a disk that the write guard accepts.
+pub(crate) fn restore(
+    repository: &Repository,
+    backup: &ObjectId,
+    to: &DiskTarget<'_>,
+    control: &Control<'_>,
+) -> Result<RestoreReport, Failure> {
+    let to = DiskRestore {
+        authorise: || WindowsTarget::authorise(to.number, repository),
+        overwrite: to.overwrite,
+        read_back: to.read_back,
+        notice: to.notice,
+    };
+    Ok(restore_to_disk(repository, backup, to, control)?)
 }

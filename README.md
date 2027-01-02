@@ -28,6 +28,8 @@ Deduplicated, compressed and verifiable.
 - **Back up a raw image of a GPT disk** into a repository, and restore it to an image file.
 - **Back up the NTFS data volumes of a running Windows disk** through VSS snapshots (`backup --disk`, `disks`,
   as administrator; see [usage](docs/usage.md#back-up-a-disk-of-a-running-windows) for the limits).
+- **Restore to a disk** (`restore --disk`, Windows, administrator) is built, but accepts only virtual disks of
+  the test harness, so it cannot write to your disks yet.
 - **Only what is used.** For a cleanly closed NTFS partition, free space is not stored.
 - **Deduplication and compression.** A chunk that the repository has is not stored again (BLAKE3, zstd).
 - **Verification.** Every chunk is checked before it is restored; `verify` reads backups back.

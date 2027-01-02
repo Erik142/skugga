@@ -50,7 +50,7 @@ skugga backup --disk 1 --repo D:\repo --exclude 3
 - The clusters of VSS's own shadow storage are stored too. Whether restore points and Previous Versions work
   after a restore is not tested.
 
-## Restore
+## Restore to an image file
 
 ```bash
 skugga restore 52889a6e restored.img --repo repo
@@ -60,6 +60,45 @@ skugga restore 52889a6e restored.img --repo repo
 - An existing file is only replaced with `--overwrite`, and its content is lost even if the restore fails.
 - The backup is checked before the target is touched.
 - After an error that says the target is incomplete, repeat with `--overwrite`.
+
+## Restore to a disk
+
+> Experimental, and **not usable on your own disks**: the write guard accepts only virtual disks that the test
+> harness recorded, and refuses every other disk ([architecture](architecture.md), section 9). Tested on a Windows
+> Server runner only ([test plan](test-plan.md), section 13).
+
+On Windows, as administrator:
+
+```bash
+skugga disks
+```
+
+```bash
+skugga restore 52889a6e --disk 2 --repo D:\repo --overwrite --read-back
+```
+
+- The disk needs exactly the size and the logical sector size of the original disk.
+- `--overwrite` is needed for every disk. Without it, the command says what it found on the disk and changes
+  nothing.
+- The guard refuses, among others, the disk with Windows, a page file or the repository.
+- Before the disk is changed, its number, size, model, serial number and partitions are printed. There is no
+  question to confirm.
+- `--read-back` reads what was written from the disk again and compares it before the partition tables are
+  written. The tables are not read back.
+- The disk is taken offline before it is written, and stays offline from the first write on, also if the restore
+  fails. If it ends before, a disk that was online is brought online again.
+- Only one restore at a time can have a disk.
+- Ctrl-C ends the process. Before the first write, the content is unchanged, but the disk can be left offline.
+  Later, the disk has no primary partition table, or is complete. Repeat with `--overwrite`.
+
+### After the restore
+
+- The disk is offline. Bring it online in Disk Management of Windows.
+- If the original disk is attached to the same Windows, disconnect one of the two first. Windows changes the
+  identity of a duplicate disk.
+- Space that was unused in the backup, and partitions without content, can still hold old data of the disk.
+  The first and last MiB of such a partition are cleared.
+- A backup of an unlocked BitLocker volume is restored **unencrypted**.
 
 ## Verify
 

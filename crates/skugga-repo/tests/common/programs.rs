@@ -101,6 +101,10 @@ pub enum Change<'a> {
     /// The only form of a deletion. `vssadmin` would refuse a snapshot for a backup, which is not
     /// of the type "client-accessible".
     DeleteSnapshot(SnapshotId),
+    /// Takes the disk offline if the value is true, and brings it online if not.
+    SetOffline(AttachedDisk<'a>, bool),
+    /// Reports what is wrong with the file system, and repairs nothing.
+    CheckVolume(&'a VolumeName),
 }
 
 /// What is started for a request or a change.
@@ -120,6 +124,8 @@ pub enum Start {
     /// `vssadmin` with these arguments.
     VssAdmin(Vec<OsString>),
     PowerShell(String),
+    /// `chkdsk` with these arguments.
+    ChkDsk(Vec<OsString>),
     /// No program, but the [`Deletion`] of the harness.
     DeleteSnapshot(SnapshotId),
 }
@@ -159,6 +165,9 @@ impl Change<'_> {
                 ])
             }
             Change::DeleteSnapshot(id) => Start::DeleteSnapshot(*id),
+            Change::SetOffline(disk, offline) => disk.set_offline(*offline),
+            // Without a parameter it changes nothing.
+            Change::CheckVolume(volume) => Start::ChkDsk(vec![volume.device().into()]),
         }
     }
 }
@@ -247,6 +256,7 @@ impl Programs {
             Start::MountVol(arguments) => self.program("mountvol", &arguments),
             Start::FsUtil(arguments) => self.program("fsutil", &arguments),
             Start::VssAdmin(arguments) => self.program("vssadmin", &arguments),
+            Start::ChkDsk(arguments) => self.program("chkdsk", &arguments),
             Start::DeleteSnapshot(id) => {
                 let delete = self.deletion.ok_or("this harness deletes no snapshot")?;
                 STARTED.set(STARTED.get() + 1);

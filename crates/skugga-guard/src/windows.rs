@@ -1,19 +1,20 @@
 //! The disks and volumes of this computer. This is the only file of the program that opens one.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use skugga_os::{
     BackingImage, DiskDescription, DiskGeometry, DiskLayout, VolumeExtent, disk, offline,
 };
 
-use crate::authorize::WritableDisk;
+use crate::aligned;
+use crate::authorize::{DiskLocks, WritableDisk};
 use crate::collect::Disk;
 use crate::facts::BusType;
 use crate::ledger::{self, Entry};
-use crate::places::{Computer, VolumeName, Volumes};
+use crate::places::{Computer, FolderEntry, VolumeName, Volumes};
 
 pub(crate) struct OpenDisk(File);
 
@@ -24,10 +25,13 @@ impl OpenDisk {
     }
 
     /// Only for a disk that has passed the decision. Taking it offline needs both kinds of access.
+    /// Reads and writes go past the cache of Windows.
     pub(crate) fn for_writing(number: u32) -> io::Result<Self> {
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
         let mut options = OpenOptions::new();
-        let opened = options.read(true).write(true).open(disk_path(number));
-        opened.map(Self)
+        options.read(true).write(true);
+        options.custom_flags(FILE_FLAG_NO_BUFFERING);
+        options.open(disk_path(number)).map(Self)
     }
 }
 
@@ -102,14 +106,32 @@ impl Disk for OpenDisk {
 }
 
 impl WritableDisk for OpenDisk {
+    fn is_online(&self) -> io::Result<bool> {
+        offline::is_online(&self.0)
+    }
+
     fn take_offline(&self) -> io::Result<()> {
         offline::take_offline(&self.0)
     }
 
+    fn bring_online(&self) -> io::Result<()> {
+        offline::bring_online(&self.0)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        aligned::read(offset, buf, |at, piece| self.0.seek_read(piece, at))
+    }
+
     fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        let mut disk = &self.0;
-        disk.seek(SeekFrom::Start(offset))?;
-        disk.write_all(data)
+        aligned::write(offset, data, |at, piece| self.0.seek_write(piece, at))
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
+    fn reread_table(&self) -> io::Result<()> {
+        offline::reread_table(&self.0)
     }
 }
 
@@ -147,8 +169,27 @@ impl Computer for ThisComputer {
         skugga_os::final_path(&folder)
     }
 
+    fn entries(&self, folder: &Path) -> io::Result<Vec<FolderEntry>> {
+        let entry = |entry: io::Result<fs::DirEntry>| {
+            let entry = entry?;
+            Ok(FolderEntry {
+                // With a replaced character, the name leads nowhere, so that a link is refused.
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_link: entry.file_type()?.is_symlink(),
+            })
+        };
+        fs::read_dir(folder)?.map(entry).collect()
+    }
+
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>> {
         skugga_os::shared_folder(name)
+    }
+}
+
+impl DiskLocks for ThisComputer {
+    fn lock(&self, disk: u32) -> io::Result<Option<Box<dyn Send + Sync>>> {
+        let lock = skugga_os::lock_disk(disk)?;
+        Ok(lock.map(|lock| Box::new(lock) as Box<dyn Send + Sync>))
     }
 }
 

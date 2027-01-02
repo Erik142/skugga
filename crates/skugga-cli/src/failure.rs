@@ -221,6 +221,7 @@ const fn code(error: &Error) -> u8 {
         Error::Locked => LOCKED,
         Error::Unverified { source, .. }
         | Error::IncompleteTarget { source }
+        | Error::LeftOffline { source }
         | Error::PartlyForgotten { source, .. }
         | Error::PruneStopped { source, .. } => code(source),
         Error::Unsupported { .. }
@@ -229,6 +230,7 @@ const fn code(error: &Error) -> u8 {
         | Error::Source { .. }
         | Error::Snapshot { .. }
         | Error::Target { .. }
+        | Error::GuardRefused { .. }
         | Error::EncryptedVolume { .. }
         | Error::Cancelled
         | Error::UnsupportedFormat { .. }

@@ -7,6 +7,9 @@ pub mod attempt;
 #[path = "../../../skugga-repo/tests/common/child.rs"]
 pub mod child;
 pub mod compare;
+pub mod compare_disk;
+#[cfg(windows)]
+pub mod damaging;
 #[cfg(windows)]
 pub mod deletion;
 #[cfg(windows)]
@@ -28,10 +31,16 @@ pub mod listing;
 pub mod reader;
 pub mod reference;
 #[cfg(windows)]
+pub mod restoring;
+#[cfg(windows)]
+pub mod round_trip;
+#[cfg(windows)]
 pub mod run;
 pub mod seam;
 #[cfg(windows)]
 pub mod stored;
+#[cfg(windows)]
+pub mod used_disk;
 #[cfg(windows)]
 #[path = "../../../skugga-repo/tests/common/vhdx.rs"]
 pub mod vhdx;

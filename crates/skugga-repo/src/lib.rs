@@ -27,6 +27,6 @@ pub mod session;
 pub mod storage;
 pub mod verify;
 
-pub use check::Region;
+pub use check::{NeededPacks, Region};
 pub use error::Error;
 pub use repository::{CreateOptions, Repository};

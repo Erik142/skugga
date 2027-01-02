@@ -94,7 +94,7 @@ impl DiskBackup<'_> {
         let description = self.disk.describe()?;
         if !description.is_online {
             return Err(Error::InvalidArgument {
-                detail: "the disk is offline",
+                detail: "the disk is offline".into(),
             });
         }
         Ok(description)
@@ -179,7 +179,7 @@ fn without_snapshots<'a>(
 ) -> Result<SnapshotSource<'a>, Error> {
     let sector_size = SectorSize::new(description.logical_sector_size);
     let sector_size = sector_size.ok_or(Error::InvalidArgument {
-        detail: "sector size is neither 512 nor 4096",
+        detail: "sector size is neither 512 nor 4096".into(),
     })?;
     Ok(SnapshotSource {
         disk,

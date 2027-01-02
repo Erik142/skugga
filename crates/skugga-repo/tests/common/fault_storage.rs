@@ -356,6 +356,10 @@ impl Storage for FaultStorage {
         self.inner.list_irregular(kind)
     }
 
+    fn is_irregular(&self, name: &ObjectName) -> io::Result<bool> {
+        self.inner.is_irregular(name)
+    }
+
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.faults.begin(Op::Len(*name))?;
         self.inner.len(name)

@@ -39,7 +39,7 @@ pub(super) fn decide(
     let is_listed = |number: &u32| gpt.partitions.iter().any(|it| it.number == *number);
     if !exclude.iter().all(is_listed) {
         return Err(Error::InvalidArgument {
-            detail: "an excluded partition is not in the partition table",
+            detail: "an excluded partition is not in the partition table".into(),
         });
     }
     let sector_size = u64::from(gpt.sector_size.bytes());
@@ -55,7 +55,7 @@ pub(super) fn decide(
     let is_stored = |it: &Treatment| matches!(it, Treatment::Stored(_));
     if !treatments.iter().any(is_stored) {
         return Err(Error::InvalidArgument {
-            detail: "no partition is left to store",
+            detail: "no partition is left to store".into(),
         });
     }
     Ok(treatments)

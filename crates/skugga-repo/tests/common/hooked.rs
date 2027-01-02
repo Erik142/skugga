@@ -234,6 +234,10 @@ impl Storage for HookedStorage {
         self.call().list_irregular(kind)
     }
 
+    fn is_irregular(&self, name: &ObjectName) -> io::Result<bool> {
+        self.call().is_irregular(name)
+    }
+
     fn len(&self, name: &ObjectName) -> io::Result<u64> {
         self.call().len(name)
     }

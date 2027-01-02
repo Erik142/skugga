@@ -1,28 +1,37 @@
 //! Restoring a backup to an image of the original disk (`docs/architecture.md` section 4).
 
+mod disk;
+mod found;
+mod partitions;
 mod plan;
+mod read_back;
 
 use std::time::Instant;
 
 use skugga_format::blob::BlobId;
 use skugga_format::config::ChunkSize;
+use skugga_format::gpt::{DiskSize, SectorSize};
 use skugga_format::header::ObjectId;
 use skugga_format::manifest::{
-    ExtentRole, Manifest, ManifestContent, RawExtent, StreamContent, UnreadableRanges,
+    ExtentRole, Guid, Manifest, ManifestContent, RawExtent, StreamContent,
 };
 use skugga_format::region_map::Chunk;
 use skugga_repo::cancel::CancelToken;
 use skugga_repo::read_ahead::{Record, Stored};
 use skugga_repo::reader::BlobReader;
 use skugga_repo::storage::ObjectName;
-use skugga_repo::{Region, Repository};
+use skugga_repo::{NeededPacks, Region, Repository};
 
 use crate::Error;
 use crate::backup::Control;
 use crate::error::TargetOp;
 use crate::progress::{Phase, Reporter};
-use crate::report::{RestoreReport, UnreadablePartition, UnstoredPartition};
+use crate::report::RestoreReport;
 use crate::target::{BlockTarget, DiskGeometry};
+pub use disk::{DiskRestore, TargetNotice, restore_to_disk};
+pub use found::{Found, FoundPartition, MbrPartition};
+pub(crate) use partitions::partition_name;
+use partitions::{holds_bitlocker, unreadable, unstored};
 use plan::Place;
 
 /// How many region maps are planned together. The chunks of these, 4 GiB of the disk with the
@@ -35,59 +44,145 @@ const MAPS_PER_WINDOW: usize = 16;
 /// Before the target is modified, the whole backup is checked, except for the content of its data
 /// blobs. Each of those is checked before it is written.
 ///
-/// The partition tables are written last, after everything else was flushed. Success means that
-/// they were flushed too. After [`Error::IncompleteTarget`] the target is not usable; after any
-/// other error it is as it was. Once the first table is being written, a cancel has no effect.
+/// The partition tables are written last, after everything else was flushed, and read back if the
+/// target asks for it. Success means that the tables were flushed too. After
+/// [`Error::IncompleteTarget`] the target is not usable; after any other error it is as it was. Once
+/// the first table is being written, a cancel has no effect.
 pub fn restore(
     repository: &Repository,
     backup: &ObjectId,
     target: &mut dyn BlockTarget,
     control: &Control<'_>,
 ) -> Result<RestoreReport, Error> {
-    let started = Instant::now();
-    // Its lock keeps everything that the manifest refers to from being removed.
-    let blobs = repository.reader()?;
-    let manifest = repository.manifest(backup)?;
-    let content = manifest.content();
-    let tables = tables_in_write_order(content)?;
+    Opened::new(repository, backup)?.restore_to(target, control)
+}
 
-    let progress = Reporter::new(control.progress, Phase::Check, stored_len(content));
-    blobs.check_backup(&manifest, control.cancel, |len| {
-        progress.counts().update(len, 0);
-        progress.report_if_due();
-    })?;
-    progress.report();
-    expect_not_cancelled(control.cancel)?;
+/// A backup that is to be restored.
+struct Opened<'a> {
+    started: Instant,
+    repository: &'a Repository,
+    /// Its lock keeps everything that the manifest refers to from being removed.
+    blobs: BlobReader<'a>,
+    manifest: Manifest,
+    /// In the order in which they are written.
+    tables: [RawExtent; 2],
+}
 
-    if let Some(directory) = repository.directory() {
-        target.expect_outside(directory)?;
+impl<'a> Opened<'a> {
+    fn new(repository: &'a Repository, backup: &ObjectId) -> Result<Self, Error> {
+        let started = Instant::now();
+        let blobs = repository.reader()?;
+        let manifest = repository.manifest(backup)?;
+        let tables = tables_in_write_order(manifest.content())?.map(Clone::clone);
+        Ok(Self {
+            started,
+            repository,
+            blobs,
+            manifest,
+            tables,
+        })
     }
-    // The checks can take long. From here on a lost lock no longer matters, because each chunk is
-    // checked before it is written.
-    blobs.check_lock()?;
-    target.prepare(geometry(content))?;
-    let mut restore = Restore {
-        blobs: &blobs,
-        manifest: &manifest,
-        chunk_size: ChunkSize::new(repository.chunk_size())
-            .expect("the configuration of an open repository has a valid chunk size"),
-        target,
-        cancel: control.cancel,
-        progress: progress.next_phase(Phase::Write),
-        written_bytes: 0,
-        unwritten_chunks: 0,
-    };
-    restore
-        .write_all(tables)
-        .map_err(|error| Error::IncompleteTarget {
-            source: Box::new(error),
+
+    fn restore_to(
+        &self,
+        target: &mut dyn BlockTarget,
+        control: &Control<'_>,
+    ) -> Result<RestoreReport, Error> {
+        let content = self.manifest.content();
+        let (mut progress, packs) = self.check(control)?;
+        if let Some(directory) = self.repository.directory() {
+            target.expect_outside(directory)?;
+        }
+        let may_be_gone = target.reserve()?.then_some(&packs);
+        let prepared = self.prepare(target, may_be_gone, control.cancel);
+        prepared.map_err(|error| match error {
+            Error::IncompleteTarget { .. } => error,
+            _ => target.release(error),
         })?;
-    Ok(RestoreReport {
-        written_bytes: restore.written_bytes,
-        unstored: unstored(content),
-        unreadable: unreadable(content),
-        duration: started.elapsed(),
-    })
+        progress.start_phase(Phase::Write);
+        let mut restore = Restore {
+            blobs: &self.blobs,
+            manifest: &self.manifest,
+            chunk_size: self.chunk_size(),
+            target,
+            cancel: control.cancel,
+            progress,
+            written_bytes: 0,
+            unwritten_chunks: 0,
+        };
+        restore.write_all(&self.tables).map_err(Error::incomplete)?;
+        Ok(RestoreReport {
+            written_bytes: restore.written_bytes,
+            unstored: unstored(content),
+            unreadable: unreadable(content),
+            read_back: false,
+            bitlocker: holds_bitlocker(content),
+            duration: self.started.elapsed(),
+        })
+    }
+
+    /// Checks the whole backup except for the content of its data blobs. Returns the packs that it
+    /// needs.
+    fn check<'c>(&self, control: &Control<'c>) -> Result<(Reporter<'c>, NeededPacks), Error> {
+        let total = stored_len(self.manifest.content());
+        let progress = Reporter::new(control.progress, Phase::Check, total);
+        let checked = |len| {
+            progress.counts().update(len, 0);
+            progress.report_if_due();
+        };
+        let packs = self
+            .blobs
+            .find_packs(&self.manifest, control.cancel, checked)?;
+        progress.report();
+        expect_not_cancelled(control.cancel)?;
+        Ok((progress, packs))
+    }
+
+    /// The last checks and the first change of the target. Looks for the packs that may be gone.
+    fn prepare(
+        &self,
+        target: &mut dyn BlockTarget,
+        may_be_gone: Option<&NeededPacks>,
+        cancel: &CancelToken,
+    ) -> Result<(), Error> {
+        if let Some(packs) = may_be_gone {
+            self.blobs.expect_packs(packs, cancel)?;
+        }
+        // The checks can take long. From here on a lost lock no longer matters, because each chunk
+        // is checked before it is written.
+        self.blobs.check_lock()?;
+        expect_not_cancelled(cancel)?;
+        target.prepare(self.geometry())
+    }
+
+    fn geometry(&self) -> DiskGeometry {
+        let disk = &self.manifest.content().disk;
+        let sector_size = disk.logical_sector_size;
+        DiskGeometry {
+            // The manifest is valid, so neither this nor the position of a stream overflows.
+            len: disk.total_sectors * u64::from(sector_size),
+            sector_size,
+        }
+    }
+
+    /// As the parser of partition tables takes it. A disk to restore to has the same.
+    fn disk_size(&self) -> DiskSize {
+        let DiskGeometry { len, sector_size } = self.geometry();
+        DiskSize {
+            sector_size: SectorSize::new(sector_size)
+                .expect("a valid manifest has a valid sector size"),
+            len,
+        }
+    }
+
+    fn disk_guid(&self) -> &Guid {
+        &self.manifest.content().disk.guid
+    }
+
+    fn chunk_size(&self) -> ChunkSize {
+        ChunkSize::new(self.repository.chunk_size())
+            .expect("the configuration of an open repository has a valid chunk size")
+    }
 }
 
 /// Size of all partitions whose content is stored.
@@ -97,15 +192,6 @@ fn stored_len(content: &ManifestContent) -> u64 {
         .filter(|stream| stream.content != StreamContent::NotStored)
         .map(|stream| stream.len)
         .sum()
-}
-
-fn geometry(content: &ManifestContent) -> DiskGeometry {
-    let sector_size = content.disk.logical_sector_size;
-    DiskGeometry {
-        // The manifest is valid, so neither this nor the position of a stream overflows.
-        len: content.disk.total_sectors * u64::from(sector_size),
-        sector_size,
-    }
 }
 
 fn expect_not_cancelled(cancel: &CancelToken) -> Result<(), Error> {
@@ -147,7 +233,8 @@ struct Window {
 }
 
 impl Restore<'_> {
-    fn write_all(&mut self, tables: [&RawExtent; 2]) -> Result<(), Error> {
+    fn write_all(&mut self, tables: &[RawExtent; 2]) -> Result<(), Error> {
+        let cleared = self.clear_unstored()?;
         let mut regions = Region::all_of(self.manifest, self.chunk_size).peekable();
         while regions.peek().is_some() {
             self.write_window(regions.by_ref().take(MAPS_PER_WINDOW))?;
@@ -163,6 +250,9 @@ impl Restore<'_> {
             .map_err(Error::target(TargetOp::Flush))?;
         self.progress.report();
         expect_not_cancelled(self.cancel)?;
+        if let Some(erased) = self.target.erased_to_read_back() {
+            self.read_back(&erased, &cleared)?;
+        }
         let [backup, primary] = tables;
         self.write(backup.offset, &backup.bytes)?;
         // Otherwise a power failure could keep the primary table and lose this one.
@@ -196,7 +286,7 @@ impl Restore<'_> {
 
     fn plan_region(&self, region: &Region<'_>, window: &mut Window) -> Result<(), Error> {
         let map = region.parse_map(&self.blobs.read_blob(region.map_id)?)?;
-        let mut offset = region.stream.first_lba * self.sector_size() + region.start();
+        let mut offset = self.start_of(region);
         for (chunk, len) in region.chunks(&map) {
             let place = Place { offset, len };
             match chunk {
@@ -217,6 +307,11 @@ impl Restore<'_> {
             entry: copy.entry,
             needed_for: place,
         })
+    }
+
+    /// Where a region is on the disk, in bytes from its start.
+    fn start_of(&self, region: &Region<'_>) -> u64 {
+        region.stream.first_lba * self.sector_size() + region.start()
     }
 
     fn sector_size(&self) -> u64 {
@@ -280,64 +375,5 @@ impl Restore<'_> {
             .map_err(Error::target(TargetOp::Write { offset }))?;
         self.written_bytes += bytes.len() as u64;
         Ok(())
-    }
-}
-
-fn unstored(content: &ManifestContent) -> Vec<UnstoredPartition> {
-    let streams = content.streams.iter();
-    streams
-        .filter(|stream| stream.content == StreamContent::NotStored)
-        .map(|stream| UnstoredPartition {
-            number: stream.partition_number,
-            name: partition_name(&stream.name),
-        })
-        .collect()
-}
-
-fn unreadable(content: &ManifestContent) -> Vec<UnreadablePartition> {
-    let of_stream = |ranges: &UnreadableRanges| {
-        let mut streams = content.streams.iter();
-        let stream = streams.find(|stream| stream.index == ranges.stream_index)?;
-        Some(UnreadablePartition {
-            number: stream.partition_number,
-            name: partition_name(&stream.name),
-            bytes: ranges.total_len(),
-        })
-    };
-    // A valid manifest has the stream of each.
-    content.unreadable.iter().filter_map(of_stream).collect()
-}
-
-/// The UTF-16LE text before the first zero. What is not valid text is replaced.
-pub(crate) fn partition_name(name: &[u8; 72]) -> String {
-    let (units, _) = name.as_chunks();
-    let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
-    let text: Vec<_> = units.take_while(|&unit| unit != 0).collect();
-    String::from_utf16_lossy(&text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partition_name_ends_at_the_first_zero_and_is_always_text() {
-        let encoded = |units: &[u16]| {
-            let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-            let mut name = [0; 72];
-            name[..bytes.len()].copy_from_slice(&bytes);
-            name
-        };
-        let cases: [(&[u16], &str); 5] = [
-            (&[], ""),
-            (&[0x45, 0x46, 0x49], "EFI"),
-            (&[0x45, 0, 0x49], "E"),
-            // A surrogate without its other half.
-            (&[0x45, 0xD800, 0x49], "E\u{FFFD}I"),
-            (&[0xE9; 36], &"\u{E9}".repeat(36)),
-        ];
-        for (units, expected) in cases {
-            assert_eq!(partition_name(&encoded(units)), expected, "{units:?}");
-        }
     }
 }

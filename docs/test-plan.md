@@ -11,7 +11,7 @@ Status: approved. Rule for every milestone report: a check that did not run is l
 | T1 | Mac, `cargo test` | Format, repository, pipeline, GPT and NTFS parsing, raw-image backup and restore (M2), guard policy (M3), with fakes and image files. Every change |
 | T2 | Mac, cargo-fuzz (nightly) | Parsers |
 | T3 | Local arm64 Linux VM on the Mac (to be made) and CI (x86_64) | Portable core on Linux |
-| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 5 nextest shards, and the tests with snapshots, binaries `vss_*`, in 5 jobs of their own); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
+| CI | GitHub runners `windows-latest` (Windows Server) and `ubuntu-latest`, on every pull request and every push to `main` | Format, lint and tests on each system (on Windows the tests in 8 nextest shards; the tests with snapshots, binaries `vss_*`, in 5 jobs and those that restore to a disk, binaries `restore_disk_*`, in 7 jobs of their own); on Windows also loopback shares and VHDX files. The VSS spike ran on a runner |
 | T4 | Windows 11 x86_64 VM under KVM on the rented host, over SSH | From M3, VSS, NTFS bitmap, disk ioctls, virtdisk, chkdsk, BitLocker; with Samba and a firewall on the host, SMB tests and fault injection |
 | T5 | Second KVM VM on the rented host | Boots restored and cloned disks; WinPE |
 | Fallback | QEMU x86_64 emulation on the Mac (UTM or CLI) | T5 boot check only. Works in principle: the installed QEMU 11.1.2 has x86_64 OVMF firmware, `ich9-ahci` and `nvme`. `swtpm` is not installed. Expect it to be very slow |
@@ -194,8 +194,8 @@ The [R] criteria of [write-guard.md](https://github.com/Erik142/skugga/blob/main
 | Refusal without administrator rights | NOT VERIFIED (fake only; the runner is administrator) |
 | Real Storage Spaces and dynamic disks | NOT VERIFIED |
 | DFS and other routes that lead back to this computer | NOT VERIFIED; another share name is not recognised |
-| Disk swapped between the last check and the write | PENDING (disk-restore AC-13) |
-| Exit code 1 of `GuardRefused` | NOT VERIFIED; no command calls the guard yet |
+| Disk swapped between the last check and the write | Before the first write: refused by the identity check (write-guard AC-11). Between two writes: disk-restore AC-13 passed (run 53199338472), no write reached the other disk |
+| Exit code 1 of `GuardRefused` | Mapping tested [P]; NOT VERIFIED with a refusal by a real guard through the CLI |
 
 Known gaps, found in review and not fixed (low):
 
@@ -237,3 +237,29 @@ Known gaps, found in review and not fixed (low):
 
 The security review ran no secret scanner and no check of the dependencies for known vulnerabilities.
 
+
+## 13. Milestone 3 part 4: disk restore, not verified
+
+Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/disk-restore.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files; the last run of all of them is 53239191828, which includes the links to a target disk (`restore_disk_linked`).
+
+### How two kinds of check compare
+
+- AC-01 leaves the content of VSS's shadow storage clusters out of the comparison with the snapshot, and only of these, as in section 12. The criterion itself does not name this exception.
+- AC-06 and AC-19 compare the whole disk with a FAT32 volume on it, not NTFS, because NTFS writes to its log on every mount.
+
+### Not verified
+
+| Item | Environment | State |
+|---|---|---|
+| AC-04 `windows_11_accepts_the_restored_volume` | [VM] | PENDING, NOT VERIFIED (no VM run) |
+| AC-05 `restored_bitlocker_volume_is_readable` | [VM] | PENDING, NOT VERIFIED (the text of the statement is tested [P] only) |
+| A restored system boots | - | NOT VERIFIED |
+| Real disks | - | NOT VERIFIED (the guard refuses them) |
+| Power loss while writing | - | NOT VERIFIED |
+| Windows 11 | [VM] | NOT VERIFIED |
+| BitLocker | [VM] | NOT VERIFIED on a real volume |
+| Restore points and Previous Versions on a restored volume | [VM] | NOT VERIFIED |
+| A pack that Windows reaches on the target in a way that neither the guard nor the check for links sees, such as a share name that this computer does not have: the second look for the packs is no protection, because Windows can still answer for files of a disk that was just taken offline (run 53218933986) | - | NOT VERIFIED |
+| The check of every pack for a link, which asks the storage once for each, on a large repository on a slow NAS: how long it takes | - | NOT VERIFIED |
+| The extra folder listings for the links, on a slow NAS, within the 5 s limit of the guard | - | NOT VERIFIED |
+| Data of an open file that Windows had not written yet does not land on the restored disk after it was taken offline (`restore_disk_cached`) | [R] | Passed in run 53239191828: none of 32768 sectors that were only in memory reached the restored disk. Memory-mapped files are not covered |

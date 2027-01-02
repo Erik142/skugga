@@ -130,7 +130,7 @@ impl SourceDisk for WindowsDisk {
     /// Also refuses a repository whose place is not known.
     fn expect_outside(&self, volumes: &[Volume], repository: &Path) -> Result<(), Error> {
         let unknown = Error::InvalidArgument {
-            detail: "Windows does not say on which volume the repository is",
+            detail: "Windows does not say on which volume the repository is".into(),
         };
         let Ok(Some(id)) = read_id(repository) else {
             return Err(unknown);
@@ -143,7 +143,7 @@ impl SourceDisk for WindowsDisk {
 }
 
 /// The id of the repository in a folder. `None` if there is none.
-fn read_id(folder: &Path) -> io::Result<Option<[u8; 16]>> {
+pub(crate) fn read_id(folder: &Path) -> io::Result<Option<[u8; 16]>> {
     match Repository::open(folder) {
         Ok(repository) => Ok(Some(*repository.id().as_bytes())),
         Err(skugga_repo::Error::NotARepository) => Ok(None),

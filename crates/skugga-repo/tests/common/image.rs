@@ -149,6 +149,12 @@ impl<'a> AttachedDisk<'a> {
         ))
     }
 
+    /// Takes the disk offline, or brings it online.
+    pub(super) fn set_offline(self, offline: bool) -> Start {
+        let find = self.find_expected();
+        Start::PowerShell(format!("{find}$disk[0] | Set-Disk -IsOffline ${offline}"))
+    }
+
     /// Finds the disk, and stops unless it is the one that was checked.
     fn find_expected(self) -> String {
         let (find, number) = (self.find(), self.number);

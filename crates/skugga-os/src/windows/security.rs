@@ -158,7 +158,7 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
 }
 
 /// A valid security descriptor that Windows allocated.
-struct Descriptor(PSECURITY_DESCRIPTOR);
+pub(super) struct Descriptor(pub(super) PSECURITY_DESCRIPTOR);
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
@@ -169,7 +169,7 @@ impl Drop for Descriptor {
 
 impl Descriptor {
     /// `text` must not contain a zero.
-    fn parse(text: &str) -> io::Result<Self> {
+    pub(super) fn parse(text: &str) -> io::Result<Self> {
         let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let mut descriptor = ptr::null_mut();
         // SAFETY: the text ends with a zero, `descriptor` is writable, and the size of the

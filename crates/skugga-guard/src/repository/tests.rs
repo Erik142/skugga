@@ -4,18 +4,21 @@ use skugga_os::BackingImage;
 
 use super::*;
 use crate::facts::BusType;
-use crate::places::VolumeName;
+use crate::places::{FolderEntry, VolumeName};
 
 const ID: [u8; 16] = [1; 16];
 
 /// A computer whose volume `\\?\Volume{7}` is on disk 7. What it does not know is an error.
 #[derive(Default)]
 struct Fake {
-    /// Where paths lead to. One that starts with a volume leads to itself, if it is not listed.
+    /// Where paths lead to: to another path, or to a server or a file that is `gone` or `absent`. One
+    /// that starts with a volume leads to itself, if it is not listed.
     links: Vec<(&'static str, &'static str)>,
     shares: Vec<(&'static str, &'static str)>,
     /// The files of the virtual disks.
     images: Vec<(u32, &'static str)>,
+    /// The folders with something in them. A name that ends with `>` is that of a link.
+    folders: Vec<(&'static str, Vec<&'static str>)>,
     /// Says nothing about its shares.
     hides_shares: bool,
 }
@@ -59,12 +62,29 @@ impl Computer for Fake {
         if path.contains("gone") {
             return Err(ErrorKind::HostUnreachable.into());
         }
+        if path.contains("absent") {
+            return Err(ErrorKind::NotFound.into());
+        }
         let known = self.links.iter().find(|(from, _)| *from == path);
         match known {
+            Some((_, "gone")) => Err(ErrorKind::HostUnreachable.into()),
+            Some((_, "absent")) => Err(ErrorKind::NotFound.into()),
             Some((_, to)) => Ok((*to).to_owned()),
             None if path.starts_with(r"\\?\Volume{") => Ok(path.to_owned()),
             None => Err(ErrorKind::NotFound.into()),
         }
+    }
+
+    fn entries(&self, folder: &Path) -> io::Result<Vec<FolderEntry>> {
+        let folder = folder.to_str().unwrap();
+        assert!(!folder.contains("gone"), "{folder} is not there");
+        let found = self.folders.iter().find(|(it, _)| *it == folder);
+        let names = found.map(|(_, names)| names.clone()).unwrap_or_default();
+        let entry = |name: &str| FolderEntry {
+            name: name.trim_end_matches('>').to_owned(),
+            is_link: name.ends_with('>'),
+        };
+        Ok(names.into_iter().map(entry).collect())
     }
 
     fn shared_folder(&self, name: &str) -> io::Result<Option<String>> {
@@ -268,5 +288,107 @@ fn repository_that_cannot_be_found_is_unknown() {
         assert_eq!(disks(&fake, r"X:\same"), Some(vec![6]), "{what}");
         spoil(&mut fake);
         assert_eq!(disks(&fake, r"X:\same"), None, "{what}");
+    }
+}
+
+/// Has the repository in `root`, in which `link` leads to `target`.
+fn with_link(root: &str, link: &str, target: &'static str) -> Fake {
+    const NAMES: [(&str, &[&str]); 6] = [
+        (
+            "",
+            &[
+                "repo.cfg",
+                "packs",
+                "index",
+                "manifests",
+                "tombstones",
+                "locks",
+                "tmp",
+            ],
+        ),
+        (r"\packs", &["ab", "cd", "readme"]),
+        (r"\index", &["a.idx"]),
+        (r"\manifests", &["a.man"]),
+        (r"\tombstones", &["a.tomb"]),
+        (r"\locks", &["readers"]),
+    ];
+    let mut fake = with_shares();
+    let path = |below: &str| -> &'static str { format!("{root}{below}").leak() };
+    for (folder, names) in NAMES {
+        let mark = |name: &&'static str| match format!(r"{folder}\{name}") == link {
+            true => &*format!("{name}>").leak(),
+            false => *name,
+        };
+        let names = names.iter().map(mark).collect();
+        fake.folders.push((path(folder), names));
+    }
+    fake.links.push((path(link), target));
+    fake.images = vec![(7, r"\\?\Volume{8}\a.vhdx")];
+    fake
+}
+
+/// What is behind such a link would be lost to the repository, so that disk may not be written either.
+#[test]
+fn every_place_that_may_not_be_lost_is_a_part_of_the_repository() {
+    const ROOT: &str = r"\\?\Volume{5}\same";
+    for link in [
+        r"\repo.cfg",
+        r"\packs",
+        r"\packs\ab",
+        r"\packs\cd",
+        r"\index",
+        r"\index\a.idx",
+        r"\manifests",
+        r"\manifests\a.man",
+        r"\tombstones",
+        r"\tombstones\a.tomb",
+        r"\locks",
+        r"\locks\readers",
+    ] {
+        for (target, expected) in [
+            (r"\\?\Volume{7}\x", Some(vec![5, 7, 8])),
+            (r"\\?\Volume{9}\x", Some(vec![5, 9])),
+            (r"\\?\Volume{5}\x", Some(vec![5])),
+            // A share of this computer, if it has something there.
+            (r"\\?\UNC\server\data\x", Some(vec![5, 6])),
+            (r"\\?\UNC\server\data\absent", Some(vec![5])),
+            (r"\\?\UNC\server\elsewhere\x", Some(vec![5])),
+            // It cannot be found out where these lead to.
+            (r"\\?\UNC\server\data\gone", None),
+            (r"\\?\UNC\wsl.localhost\data\x", None),
+            (r"\Device\", None),
+            ("gone", None),
+            ("absent", None),
+        ] {
+            let fake = with_link(ROOT, link, target);
+            assert_eq!(disks(&fake, ROOT), expected, "{link} to {target}");
+        }
+    }
+    let fake = with_link(ROOT, r"\tmp", r"\\?\Volume{7}\x");
+    assert_eq!(
+        disks(&fake, ROOT),
+        Some(vec![5]),
+        "tmp holds only leftovers"
+    );
+}
+
+#[test]
+fn links_of_a_repository_on_a_server_are_followed_too() {
+    const ELSEWHERE: &str = r"\\?\UNC\server\elsewhere\same";
+    const HERE: &str = r"\\?\Volume{6}\shared\same";
+    for link in [r"\packs", r"\packs\ab"] {
+        let mut fake = with_link(ELSEWHERE, link, r"\\?\Volume{7}\x");
+        fake.links.push((r"X:\", ELSEWHERE));
+        assert_eq!(disks(&fake, r"X:\"), Some(vec![7, 8]), "{link}");
+
+        // The server followed this one, and the repository is not on this computer.
+        let itself = format!("{ELSEWHERE}{link}").leak();
+        let mut fake = with_link(ELSEWHERE, link, itself);
+        fake.links.push((r"X:\", ELSEWHERE));
+        assert_eq!(disks(&fake, r"X:\"), Some(Vec::new()), "{link}");
+
+        let mut fake = with_link(HERE, link, r"\\?\Volume{7}\x");
+        fake.links.push((r"X:\", r"\\?\UNC\server\data\same"));
+        assert_eq!(disks(&fake, r"X:\"), Some(vec![6, 7, 8]), "{link}");
     }
 }

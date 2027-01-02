@@ -66,6 +66,10 @@ pub enum Query {
     Parent,
     #[error("the marker against writing to physical disks")]
     Marker,
+    #[error("whether it is online")]
+    Online,
+    #[error("whether another restore uses it")]
+    InUse,
 }
 
 /// Something whose disk is never written.
