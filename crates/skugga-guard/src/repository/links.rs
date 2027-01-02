@@ -1,4 +1,4 @@
-//! The links in the folder of a repository, through which a restore reads what is elsewhere.
+//! The links in the folder of a repository, behind which parts of it are elsewhere.
 
 use std::io;
 use std::path::Path;
@@ -6,10 +6,11 @@ use std::path::Path;
 use super::follow;
 use crate::places::{Computer, LEVELS};
 
-/// The files and folders of a repository that a restore reads. Each folder is searched too, so
-/// that a link in place of a folder of packs is found.
+/// The files and folders of a repository that may not be lost. A restore does not read the
+/// tombstones, but later backups do. Each folder is searched too, so that a link in place of a folder
+/// of packs is found.
 const FILE: &str = "repo.cfg";
-const FOLDERS: [&str; 4] = ["packs", "index", "manifests", "locks"];
+const FOLDERS: [&str; 5] = ["packs", "index", "manifests", "tombstones", "locks"];
 
 /// Where the links of the repository in `folder` lead to on this computer. Fails if that cannot be
 /// found out for one of them.

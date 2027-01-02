@@ -293,14 +293,23 @@ fn repository_that_cannot_be_found_is_unknown() {
 
 /// Has the repository in `root`, in which `link` leads to `target`.
 fn with_link(root: &str, link: &str, target: &'static str) -> Fake {
-    const NAMES: [(&str, &[&str]); 5] = [
+    const NAMES: [(&str, &[&str]); 6] = [
         (
             "",
-            &["repo.cfg", "packs", "index", "manifests", "locks", "tmp"],
+            &[
+                "repo.cfg",
+                "packs",
+                "index",
+                "manifests",
+                "tombstones",
+                "locks",
+                "tmp",
+            ],
         ),
         (r"\packs", &["ab", "cd", "readme"]),
         (r"\index", &["a.idx"]),
         (r"\manifests", &["a.man"]),
+        (r"\tombstones", &["a.tomb"]),
         (r"\locks", &["readers"]),
     ];
     let mut fake = with_shares();
@@ -318,9 +327,9 @@ fn with_link(root: &str, link: &str, target: &'static str) -> Fake {
     fake
 }
 
-/// A restore reads through such a link, so the disk behind it may not be written either.
+/// What is behind such a link would be lost to the repository, so that disk may not be written either.
 #[test]
-fn every_place_that_a_restore_reads_is_a_part_of_the_repository() {
+fn every_place_that_may_not_be_lost_is_a_part_of_the_repository() {
     const ROOT: &str = r"\\?\Volume{5}\same";
     for link in [
         r"\repo.cfg",
@@ -331,6 +340,8 @@ fn every_place_that_a_restore_reads_is_a_part_of_the_repository() {
         r"\index\a.idx",
         r"\manifests",
         r"\manifests\a.man",
+        r"\tombstones",
+        r"\tombstones\a.tomb",
         r"\locks",
         r"\locks\readers",
     ] {
@@ -354,7 +365,11 @@ fn every_place_that_a_restore_reads_is_a_part_of_the_repository() {
         }
     }
     let fake = with_link(ROOT, r"\tmp", r"\\?\Volume{7}\x");
-    assert_eq!(disks(&fake, ROOT), Some(vec![5]), "a restore reads no tmp");
+    assert_eq!(
+        disks(&fake, ROOT),
+        Some(vec![5]),
+        "tmp holds only leftovers"
+    );
 }
 
 #[test]
