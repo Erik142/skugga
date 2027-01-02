@@ -240,7 +240,7 @@ The security review ran no secret scanner and no check of the dependencies for k
 
 ## 13. Milestone 3 part 4: disk restore, not verified
 
-Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/disk-restore.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files; the last of them, AC-18, passed in run 53210699811.
+Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/disk-restore.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files; the last run of all of them is 53225807633, which includes the links to a target disk (`restore_disk_linked`).
 
 ### How two kinds of check compare
 
@@ -263,4 +263,3 @@ Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/d
 | The check of every pack for a link, which asks the storage once for each, on a large repository on a slow NAS: how long it takes | - | NOT VERIFIED |
 | The extra folder listings for the links, on a slow NAS, within the 5 s limit of the guard | - | NOT VERIFIED |
 | A linked `tombstones/` | - | NOT VERIFIED; neither protected nor tested |
-| Restore with a linked repository on a virtual disk (`restore_disk_linked`) | [R] | PENDING. In run 53218933986, the links in place of `packs/` and `packs/xx` were refused, but a linked pack was overwritten; the check for links was added after that and has not run yet |

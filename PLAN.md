@@ -3250,6 +3250,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01 P5: CI 53210699811 green, AC-18 passes; Windows test 1/6 took 9.0 min after merging main.
 - 2027-01-01 T-121 done. T-120: 1 medium (links below the repository root are not protected by the guard), 2 low; all three being fixed.
 - 2027-01-01 CI 53218933986: a single linked pack was still readable after take_offline, so the restore wrote over it (test VHDX). Fixed by refusing linked pack files (D-6).
+- 2027-01-02 CI 53225807633 green, every job under 10 minutes, restore_disk_linked passes. Independent QA and review started.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
