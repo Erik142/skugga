@@ -25,5 +25,6 @@
 # Design
 
 - [Architecture](architecture.md)
+- [GUI design](gui.md)
 - [Repository format](format.md)
 - [Test plan](test-plan.md)
