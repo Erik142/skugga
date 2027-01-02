@@ -4,6 +4,10 @@
 
 #![forbid(unsafe_code)]
 
+// The harness for disk images names this crate, also in the unit tests that use it.
+#[cfg(all(windows, test))]
+extern crate self as skugga_guard;
+
 #[cfg(any(windows, test))]
 mod aligned;
 #[cfg(any(windows, test))]

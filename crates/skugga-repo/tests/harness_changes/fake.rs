@@ -100,7 +100,9 @@ impl Machine for Fake {
             Request::Create(image)
             | Request::CreateLarge(image)
             | Request::CreateSized { image, .. } => fs::write(image.path(), "").unwrap(),
-            Request::Attach(image) => self.0.borrow_mut().attach(image.path()),
+            Request::Attach(image) | Request::AttachReadOnly(image) => {
+                self.0.borrow_mut().attach(image.path())
+            }
             Request::Detach(image) => self.0.borrow_mut().detach(image.path()),
             Request::Selected(disk) => {
                 self.note("selected");
@@ -190,9 +192,11 @@ impl Machine for Fake {
 
 /// What the script that sets the state of a disk asks for.
 fn state_set_by(script: &str) -> &'static str {
-    match script.ends_with("$true") {
-        true => "offline",
-        false => "online",
+    match script.rsplit(' ').take(2).collect::<Vec<_>>()[..] {
+        ["$true", "-IsOffline"] => "offline",
+        ["$false", "-IsOffline"] => "online",
+        ["$true", "-IsReadOnly"] => "read-only",
+        _ => panic!("{script}"),
     }
 }
 

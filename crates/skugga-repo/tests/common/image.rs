@@ -155,6 +155,12 @@ impl<'a> AttachedDisk<'a> {
         Start::PowerShell(format!("{find}$disk[0] | Set-Disk -IsOffline ${offline}"))
     }
 
+    /// Windows then refuses every write to the disk, and keeps using its volumes.
+    pub(super) fn set_read_only(self) -> Start {
+        let find = self.find_expected();
+        Start::PowerShell(format!("{find}$disk[0] | Set-Disk -IsReadOnly $true"))
+    }
+
     /// Finds the disk, and stops unless it is the one that was checked.
     fn find_expected(self) -> String {
         let (find, number) = (self.find(), self.number);

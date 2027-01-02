@@ -55,7 +55,7 @@ impl Disks {
                 assert!(parent.path().exists(), "no parent");
                 fs::write(child.path(), "child").unwrap();
             }
-            Request::Attach(image) => {
+            Request::Attach(image) | Request::AttachReadOnly(image) => {
                 let listed = self.accepts_unlisted || is_listed(image.path());
                 assert!(listed, "attached before it was recorded");
                 self.attached.push(image.path().to_owned());

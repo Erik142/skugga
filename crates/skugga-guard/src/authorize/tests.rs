@@ -11,6 +11,8 @@ use fake::{Ask, Done, Fake, FakeComputer, Images, NUMBER, State, Trouble};
 mod fake;
 mod in_use;
 mod online;
+#[cfg(windows)]
+mod unknown_share;
 mod writes;
 
 /// As in write-guard NFR-02.

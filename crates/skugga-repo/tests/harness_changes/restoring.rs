@@ -104,16 +104,20 @@ fn restore_changes_name_only_their_objects() {
     let path = directory.path().join("a.vhdx");
     let image = Image::new(directory.path(), path.clone()).unwrap();
     let disk = AttachedDisk::new(&image, 5);
-    for (offline, value) in [(true, "$true"), (false, "$false")] {
-        let Start::PowerShell(script) = Change::SetOffline(disk, offline).start() else {
+    for (change, expected) in [
+        (Change::SetOffline(disk, true), "-IsOffline $true"),
+        (Change::SetOffline(disk, false), "-IsOffline $false"),
+        (Change::SetReadOnly(disk), "-IsReadOnly $true"),
+    ] {
+        let Start::PowerShell(script) = change.start() else {
             panic!("no script");
         };
         assert!(script.contains(&path.display().to_string()), "{script}");
         let refused = "if ($disk.Count -ne 1 -or $disk[0].Number -ne 5 \
                        -or $disk[0].BusType -ne 'File Backed Virtual') { throw ";
         assert!(script.contains(refused), "{script}");
-        let change = format!("; $disk[0] | Set-Disk -IsOffline {value}");
-        assert!(script.ends_with(&change), "{script}");
+        let end = format!("; $disk[0] | Set-Disk {expected}");
+        assert!(script.ends_with(&end), "{script}");
         assert!(!script.contains('"'), "{script}");
     }
     let own = volume_of(5);

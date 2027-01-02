@@ -252,9 +252,18 @@ impl Vhdx<'_> {
     }
 
     pub fn attach(&self) -> Result<(), String> {
+        self.attach_by(Request::Attach(&self.image))
+    }
+
+    /// Windows can then write neither to the disk nor to the image.
+    pub fn attach_read_only(&self) -> Result<(), String> {
+        self.attach_by(Request::AttachReadOnly(&self.image))
+    }
+
+    fn attach_by(&self, request: Request) -> Result<(), String> {
         // Also if it fails, because it may do so after the image was attached.
         self.may_be_attached.set(true);
-        self.run(Request::Attach(&self.image))
+        self.run(request)
     }
 
     pub fn detach(&self) -> Result<(), String> {

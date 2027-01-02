@@ -53,7 +53,8 @@ fn kinds<'a>(folder: &'a Path, volume: &'a VolumeName) -> impl Iterator<Item = K
         Kind::LimitShadowStorage => Some(Kind::DeleteSnapshot(snapshot_of(5))),
         Kind::DeleteSnapshot(_) => Some(Kind::AddVolume(ntfs(None, 4096))),
         Kind::AddVolume(_) => Some(Kind::CheckVolume(volume)),
-        Kind::CheckVolume(_) => None,
+        Kind::CheckVolume(_) => Some(Kind::ReadOnly),
+        Kind::ReadOnly => None,
     })
 }
 
@@ -157,6 +158,7 @@ fn guard_is_asked_right_before_each_change() {
             Kind::Offline => &["check 5", "check 5", "offline"],
             Kind::Online => &["check 5", "check 5", "online"],
             Kind::CheckVolume(_) => &["check 5", "check 5", "chk"],
+            Kind::ReadOnly => &["check 5", "check 5", "read-only"],
             Kind::Format => &["check 5", "selected", "check 5", "format", "volumes"],
             Kind::Mount(_) | Kind::AssignLetter => &["check 5", "check 5", "mount"],
             Kind::RemoveLetter => &["check 5", "check 5", "remove"],

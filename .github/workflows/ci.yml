@@ -77,7 +77,7 @@ jobs:
           save-if: ${{ matrix.shard == 1 }}
           shared-key: test
       # One run shows the failures of every test.
-      - run: cargo nextest run --locked --profile ci -E 'not (binary(#vss_*) + binary(#restore_disk_*))' --partition slice:${{ matrix.shard }}/${{ matrix.shards }}
+      - run: cargo nextest run --locked --profile ci -E 'not (binary(#vss_*) + binary(#restore_disk_*) + (package(skugga-guard) & test(unknown_share_name)))' --partition slice:${{ matrix.shard }}/${{ matrix.shards }}
       - if: ${{ !cancelled() && matrix.shard == 1 }}
         run: cargo test --locked --no-fail-fast --doc
 
@@ -139,12 +139,15 @@ jobs:
           - { shard: detached, filter: "binary(restore_disk_detached) + binary(restore_disk_skeleton)" }
           - { shard: linked, filter: "binary(restore_disk_linked)" }
           - { shard: cached, filter: "binary(restore_disk_cached)" }
+          # With the unit tests of the guard that need such images and a share.
+          - { shard: refused, filter: "binary(restore_disk_write_protected) + (package(skugga-guard) & test(unknown_share_name))" }
           - shard: others
             filter: >-
               binary(#restore_disk_*) - binary(restore_disk_content) - binary(restore_disk_windows)
               - binary(restore_disk_processes) - binary(restore_disk_failures)
               - binary(restore_disk_detached) - binary(restore_disk_skeleton)
               - binary(restore_disk_linked) - binary(restore_disk_cached)
+              - binary(restore_disk_write_protected)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

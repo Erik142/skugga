@@ -46,6 +46,8 @@ pub enum Request<'a> {
         parent: &'a Image,
     },
     Attach(&'a Image),
+    /// Windows then writes neither to the disk nor to the image.
+    AttachReadOnly(&'a Image),
     Detach(&'a Image),
     /// Lists the attached images of the computer with their paths.
     List,
@@ -74,6 +76,10 @@ impl Request<'_> {
                 vec![format!("create vdisk file=\"{child}\" parent=\"{parent}\"")]
             }
             Request::Attach(image) => return Start::PowerShell(image.disk_image("Mount")),
+            Request::AttachReadOnly(image) => {
+                let mount = image.disk_image("Mount");
+                return Start::PowerShell(format!("{mount} -Access ReadOnly"));
+            }
             Request::Detach(image) => return Start::PowerShell(image.disk_image("Dismount")),
             Request::List => vec!["list vdisk".to_owned()],
             Request::Selected(disk) => return disk.selected(),
@@ -103,6 +109,7 @@ pub enum Change<'a> {
     DeleteSnapshot(SnapshotId),
     /// Takes the disk offline if the value is true, and brings it online if not.
     SetOffline(AttachedDisk<'a>, bool),
+    SetReadOnly(AttachedDisk<'a>),
     /// Reports what is wrong with the file system, and repairs nothing.
     CheckVolume(&'a VolumeName),
 }
@@ -166,6 +173,7 @@ impl Change<'_> {
             }
             Change::DeleteSnapshot(id) => Start::DeleteSnapshot(*id),
             Change::SetOffline(disk, offline) => disk.set_offline(*offline),
+            Change::SetReadOnly(disk) => disk.set_read_only(),
             // Without a parameter it changes nothing.
             Change::CheckVolume(volume) => Start::ChkDsk(vec![volume.device().into()]),
         }
@@ -292,7 +300,9 @@ impl Machine for Programs {
         let output = self.start(request.start())?;
         #[cfg(windows)]
         match request {
-            Request::Attach(image) => windows_disks::wait_for_disks(image, 1),
+            Request::Attach(image) | Request::AttachReadOnly(image) => {
+                windows_disks::wait_for_disks(image, 1);
+            }
             Request::Detach(image) => windows_disks::wait_for_disks(image, 0),
             _ => {}
         }

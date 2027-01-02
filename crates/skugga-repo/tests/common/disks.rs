@@ -36,6 +36,8 @@ pub enum Kind<'a> {
     /// Brings the disk online. One that has volumes from before a restore took it offline is
     /// refused, because they are gone: ask with a new [`Disk`].
     Online,
+    /// Makes Windows refuse every write to the disk, which stays online.
+    ReadOnly,
     /// Checks a volume without repair. It may be one that was not made here, as after a restore,
     /// but has to lie on this disk alone.
     CheckVolume(&'a VolumeName),
@@ -92,6 +94,7 @@ impl<'a> Disk<'a> {
             Kind::AddVolume(new) => self.add_volume(new),
             Kind::Offline => self.set_offline(true),
             Kind::Online => self.set_offline(false),
+            Kind::ReadOnly => self.set_read_only(),
             Kind::CheckVolume(volume) => self.check_volume(volume),
         }
     }
@@ -209,6 +212,11 @@ impl<'a> Disk<'a> {
             self.letter.set(None);
         }
         Ok(())
+    }
+
+    fn set_read_only(&self) -> Result<(), String> {
+        let disk = AttachedDisk::new(&self.vhdx.image, self.number);
+        self.start(Change::SetReadOnly(disk))
     }
 
     fn check_volume(&self, volume: &VolumeName) -> Result<(), String> {

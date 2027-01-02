@@ -69,11 +69,16 @@ fn images_are_attached_and_detached_by_the_path_of_the_file() {
     let path = directory.join("a.vhdx").display().to_string();
     let path = path.replace('\'', "''");
     let cases = [
-        (Request::Attach(&image), "Mount"),
-        (Request::Detach(&image), "Dismount"),
+        (Request::Attach(&image), "Mount", ""),
+        (
+            Request::AttachReadOnly(&image),
+            "Mount",
+            " -Access ReadOnly",
+        ),
+        (Request::Detach(&image), "Dismount", ""),
     ];
-    for (request, verb) in cases {
-        let script = format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHDX");
+    for (request, verb, access) in cases {
+        let script = format!("{verb}-DiskImage -ImagePath '{path}' -StorageType VHDX{access}");
         assert_eq!(request.start(), Start::PowerShell(script));
     }
     assert!(Image::nested(directory, PathBuf::from("/other/a.vhdx")).is_err());

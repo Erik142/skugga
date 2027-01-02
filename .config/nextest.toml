@@ -19,10 +19,10 @@ test-group = "vhdx"
 # They start first, because the others can run beside them.
 priority = 60
 
-# Tests that take snapshots or restore to a disk use such images too. What they print about Windows is
-# shown also if they pass.
+# Tests that take snapshots or restore to a disk use such images too, and so do two unit tests of the
+# guard. What they print about Windows is shown also if they pass.
 [[profile.ci.overrides]]
-filter = "binary(#vss_*) + binary(#restore_disk_*)"
+filter = "binary(#vss_*) + binary(#restore_disk_*) + (package(skugga-guard) & test(unknown_share_name))"
 test-group = "vhdx"
 success-output = "immediate"
 
