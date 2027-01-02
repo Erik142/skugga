@@ -3249,6 +3249,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01 T-119 done: CLI merged, main (#14) merged in; local fmt, clippy (host and Windows), actionlint and tests green. AC-18 waits for CI (P5).
 - 2027-01-01 P5: CI 53210699811 green, AC-18 passes; Windows test 1/6 took 9.0 min after merging main.
 - 2027-01-01 T-121 done. T-120: 1 medium (links below the repository root are not protected by the guard), 2 low; all three being fixed.
+- 2027-01-01 CI 53218933986: a single linked pack was still readable after take_offline, so the restore wrote over it (test VHDX). Fixed by refusing linked pack files (D-6).
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
@@ -3258,3 +3259,4 @@ D-2 | plan | Gate B | approved as produced | wait | --auto
 D-3 | plan | Q-U AC-01 shadow-storage exception | apply in the test as vss-backup does; spec text unchanged, reported as open | amend spec now | the task brief expected the exception; a spec edit needs the user
 D-4 | plan | Q-V to Q-Y | planner defaults | - | Q-V is a document change the spec requires; Q-W only adds a search hit
 D-5 | plan | Q-Z (narrower compare than whole disk) | ask if it arises | - | would loosen a check
+- D-6 | T-120 | linked pack file | refuse a restore to a disk if any pack of the index is a link | ask the guard for each link; keep the second lookup only | the second lookup does not protect; refusing is narrower than the spec allows, changes nothing on the disk
