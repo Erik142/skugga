@@ -240,7 +240,7 @@ The security review ran no secret scanner and no check of the dependencies for k
 
 ## 13. Milestone 3 part 4: disk restore, not verified
 
-Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/disk-restore.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files; the last run of all of them is 53225807633, which includes the links to a target disk (`restore_disk_linked`).
+Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/disk-restore.md). Everything with the tag [R] ran on a Windows Server runner only, on VHDX files; the last run of all of them is 53239191828, which includes the links to a target disk (`restore_disk_linked`).
 
 ### How two kinds of check compare
 
@@ -262,4 +262,4 @@ Criteria of [disk-restore.md](https://github.com/Erik142/skugga/blob/main/reqs/d
 | A pack that Windows reaches on the target in a way that neither the guard nor the check for links sees, such as a share name that this computer does not have: the second look for the packs is no protection, because Windows can still answer for files of a disk that was just taken offline (run 53218933986) | - | NOT VERIFIED |
 | The check of every pack for a link, which asks the storage once for each, on a large repository on a slow NAS: how long it takes | - | NOT VERIFIED |
 | The extra folder listings for the links, on a slow NAS, within the 5 s limit of the guard | - | NOT VERIFIED |
-| Data of an open file that Windows had not written yet does not land on the restored disk after it was taken offline (`restore_disk_cached`) | [R] | PENDING; not run in CI yet |
+| Data of an open file that Windows had not written yet does not land on the restored disk after it was taken offline (`restore_disk_cached`) | [R] | Passed in run 53239191828: none of 32768 sectors that were only in memory reached the restored disk. Memory-mapped files are not covered |

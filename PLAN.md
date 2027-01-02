@@ -3169,7 +3169,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - Verification: GATE; `cargo test --locked -p skugga-cli --test cli_disk_args`; RUNNER at P5
 - Gate: host [P], runner [R]    Risk/notes: AC-05 [VM] stays PENDING.
 
-#### T-120 — Security review          [ ] todo
+#### T-120 — Security review          [x] done
 - Type: security
 - Requirements: FR-05, FR-21, write-guard FR-05 to FR-08, BR-06, BR-07
 - Agent: security-auditor    Priority: P0    Size: M    Parallel group: -
@@ -3251,6 +3251,7 @@ Critical path: T-107 -> T-110 -> T-112 -> T-113 -> T-114 -> T-115 -> T-116 -> T-
 - 2027-01-01 T-121 done. T-120: 1 medium (links below the repository root are not protected by the guard), 2 low; all three being fixed.
 - 2027-01-01 CI 53218933986: a single linked pack was still readable after take_offline, so the restore wrote over it (test VHDX). Fixed by refusing linked pack files (D-6).
 - 2027-01-02 CI 53225807633 green, every job under 10 minutes, restore_disk_linked passes. Independent QA and review started.
+- 2027-01-02 T-120 done: security re-check closed all three findings; CI 53239191828 green, cached data of the old volume did not reach the restored disk. QA: 20 criteria pass, AC-04/05 pending; review: 0 blockers, 0 majors.
 
 ### Auto decisions
 id | step | gate/prompt | chosen | alternatives | rationale
@@ -3261,3 +3262,15 @@ D-3 | plan | Q-U AC-01 shadow-storage exception | apply in the test as vss-backu
 D-4 | plan | Q-V to Q-Y | planner defaults | - | Q-V is a document change the spec requires; Q-W only adds a search hit
 D-5 | plan | Q-Z (narrower compare than whole disk) | ask if it arises | - | would loosen a check
 D-6 | T-120 | linked pack file | refuse a restore to a disk if any pack of the index is a link | ask the guard for each link; keep the second lookup only | the second lookup does not protect; refusing is narrower than the spec allows, changes nothing on the disk
+
+### Open follow-ups
+- Before physical disks: refuse a write-protected disk in phase 1 (it is now taken offline and reported incomplete); a repository on the target through a share name this computer does not have (DFS) is not seen.
+- Review minors: keep the reason in `LeftOffline`; delete the unused `reread_table`; pass an authorised disk instead of a closure; simplify the disk-only hooks of `BlockTarget`; one enum for file or disk in the CLI.
+- QA: AC-01 takes up to 274 s of the 300 s test limit; no test checks `RestoreReport.unreadable`; the CLI restores even if the target description cannot be printed.
+- Spec: AC-01 lacks the shadow-storage exception; write-guard BR-08 names only the repository path; disk-restore does not name the refusal of linked packs (D-6).
+
+### Metrics
+started: 2027-01-01T14:41Z | finished: 2027-01-02T03:12Z | size: feature | difficulty: D3
+dispatches: 25 (task-planner:sonnet/high x2, implementer:opus/high x12, implementer:sonnet/high x3, implementer:sonnet/medium x2, security-auditor:opus/high x2, docs-writer:sonnet/medium x2, qa-verifier:sonnet/high x1, code-reviewer:opus/high x1), plus resumed agents | self-implemented tasks: 0
+gate reds: 3 (source search locally; CI 53218933986, 53224481067) | escalations: none | review findings: 0/0/5 (security: 0 high, 1 medium, 2 low, all closed)
+spec rounds: 0 | tokens: n/a
