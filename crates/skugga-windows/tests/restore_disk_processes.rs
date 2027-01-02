@@ -169,7 +169,7 @@ fn killed_disk_restore_can_be_repeated() {
 
     let random = RandomState::new();
     let mut states = vec![State::Complete];
-    for kill in 1..KILLS {
+    for kill in 1..=KILLS {
         let moment = Moment::random(kill, all, &random);
         let Moment { step, delay } = moment;
         let case = format!("kill {kill}, {delay:?} after step {step} of {all}");
@@ -178,7 +178,7 @@ fn killed_disk_restore_can_be_repeated() {
 
     for state in [State::Unchanged, State::Incomplete, State::Complete] {
         let count = states.iter().filter(|it| **it == state).count();
-        println!("{state:?} after {count} of {KILLS} kills");
+        println!("{state:?} after {count} of {} kills", states.len());
     }
     println!("{:?}", started.elapsed());
     assert!(states.contains(&State::Incomplete));
