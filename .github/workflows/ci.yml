@@ -138,12 +138,13 @@ jobs:
           - { shard: failures, filter: "binary(restore_disk_failures)" }
           - { shard: detached, filter: "binary(restore_disk_detached) + binary(restore_disk_skeleton)" }
           - { shard: linked, filter: "binary(restore_disk_linked)" }
+          - { shard: cached, filter: "binary(restore_disk_cached)" }
           - shard: others
             filter: >-
               binary(#restore_disk_*) - binary(restore_disk_content) - binary(restore_disk_windows)
               - binary(restore_disk_processes) - binary(restore_disk_failures)
               - binary(restore_disk_detached) - binary(restore_disk_skeleton)
-              - binary(restore_disk_linked)
+              - binary(restore_disk_linked) - binary(restore_disk_cached)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

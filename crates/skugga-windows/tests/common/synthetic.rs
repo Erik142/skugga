@@ -53,13 +53,17 @@ pub fn small() -> (Image, Vec<u8>) {
     (image, expected)
 }
 
-/// An image with one partition of an unknown type, without zeros or anything that repeats itself.
-/// It is the only one that is this large, so it is built in place.
+/// As [`filled`], with so many GiB.
 pub fn large(gib: u32) -> Image {
+    filled((gib as usize) << 30)
+}
+
+/// An image with one partition of an unknown type, without zeros or anything that repeats itself. A
+/// restore writes every sector of the disk. It can be large, so it is built in place.
+pub fn filled(len: usize) -> Image {
     const BLOCK: usize = 4 * MIB;
     const STAMP_INTERVAL: usize = 64 << 10;
 
-    let len = (gib as usize) << 30;
     let partition = MIB..len - MIB;
     let sectors = (len / SECTOR) as u64;
     let table = GptImage::new(SECTOR, sectors, vec![Some(entry(&partition))]);
